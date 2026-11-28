@@ -137,11 +137,11 @@ def test_exclusion_keys_in_full_bounded_gui_change_counts_without_curation(
         original, _ = view._get_correlograms_data()
         view.dock.raise_()
         qtbot.mouseClick(view.canvas, Qt.LeftButton, pos=QPoint(20, 20))
-        qtbot.waitUntil(
-            view.canvas.hasFocus if isinstance(view.canvas, QWidget) else view.canvas.isActive
-        )
-        if not isinstance(view.canvas, QWidget):
+        if isinstance(view.canvas, QWidget):
+            qtbot.waitUntil(view.canvas.hasFocus)
+        else:
             view.canvas.requestActivate()
+            qtbot.waitUntil(view.canvas.isActive)
             qtbot.waitUntil(lambda: QApplication.focusWindow() == view.canvas)
         qtbot.keyClick(view.canvas, auto_key)
         qtbot.waitUntil(lambda: view.exclude_auto)

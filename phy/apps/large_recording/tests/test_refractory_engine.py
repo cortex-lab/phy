@@ -1,5 +1,6 @@
 """Current-membership, cancellation, source-integrity and cache regressions."""
 
+import os
 from concurrent.futures import CancelledError
 
 import numpy as np
@@ -110,6 +111,10 @@ def test_cancel_reuses_authenticated_readers_and_rejects_warm_mutation(tmp_path)
         amp = np.load(source / 'amplitudes.npy', mmap_mode='r+')
         amp[0] += 1
         amp.flush()
+        # The guard compares stat signatures. Windows may defer the mtime update of a mapped
+        # write, so set it explicitly to keep the test OS-independent.
+        stat = (source / 'amplitudes.npy').stat()
+        os.utime(source / 'amplitudes.npy', ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
         with pytest.raises(ValueError, match='changed'):
             engine.resolve(expressions)
 

@@ -44,7 +44,7 @@ def test_exact_disk_and_minimum_memory_boundaries():
 def test_dtype_and_native_grid_scratch_are_accounted():
     manifest = geometry(3, 2)
     baseline = plan_refractory_summaries(manifest, batch_size=10000000)
-    manifest['source_array_inventory'] = {'amplitudes.npy': {'dtype': 'float128'}}
+    manifest['source_array_inventory'] = {'amplitudes.npy': {'dtype': 'complex128'}}
     wide = plan_refractory_summaries(manifest, native_grid_bytes=4096, batch_size=10000000)
     assert wide.fixed_bytes == baseline.fixed_bytes + 4096
     assert wide.row_bytes > baseline.row_bytes
