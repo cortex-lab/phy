@@ -13,6 +13,7 @@ behavior they verify rather than listed separately.
 
 ### Documentation
 
+- Added software citation metadata for GitHub's “Cite this repository” option.
 - Documented uv-first installation of exact previous phy releases in separate
   environments, including how to intentionally replace a tool installation.
 

@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use phy in your research, please cite the software."
+type: software
+title: phy
+authors:
+  - family-names: Rossant
+    given-names: Cyrille
+repository-code: "https://github.com/cortex-lab/phy"
+license: BSD-3-Clause
