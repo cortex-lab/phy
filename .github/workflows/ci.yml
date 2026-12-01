@@ -54,10 +54,13 @@ jobs:
       run: uv sync --frozen --dev --extra recluster --python ${{ matrix.python-version }}
 
     - name: Lint with ruff
-      run: uv run --frozen ruff check phy scripts/diagnose_graphics.py scripts/tests
+      run: uv run --frozen --extra recluster ruff check phy scripts/diagnose_graphics.py scripts/tests
 
     - name: Check formatting with ruff
-      run: uv run --frozen ruff format --check phy scripts/diagnose_graphics.py scripts/tests
+      run: uv run --frozen --extra recluster ruff format --check phy scripts/diagnose_graphics.py scripts/tests
+
+    - name: Verify reclustering backends
+      run: uv run --no-sync python -c "import isosplit, sklearn"
 
     - name: Test with pytest
       run: uv run --no-sync pytest --cov=phy --cov-report=xml phy scripts/tests
