@@ -13576,6 +13576,15 @@ Return the list of similar clusters to a given cluster.
 
 ---
 
+#### TemplateController.template_similarity_scores
+
+
+**`TemplateController.template_similarity_scores(self, cluster_id, candidates)`**
+
+Rescore a bounded candidate union using the current bounded evidence.
+
+---
+
 ### phy.apps.template.TemplateModel
 
 Object holding all data of a KiloSort/phy dataset.
