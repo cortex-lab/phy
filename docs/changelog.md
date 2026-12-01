@@ -13,6 +13,7 @@ behavior they verify rather than listed separately.
 
 ### Documentation
 
+- Added software citation metadata for GitHub's “Cite this repository” option.
 - Documented uv-first installation of exact previous phy releases in separate
   environments, including how to intentionally replace a tool installation.
 
@@ -25,6 +26,7 @@ behavior they verify rather than listed separately.
   rejected pickle caches report their path and remain on disk. Trace-prefetch
   cleanup also tolerates docks already destroyed during GUI teardown.
 
+- Cluster View shows how many clusters match the filter alongside the total.
 - Select the preceding Similarity View batch with `Control+Shift+Space`, using
   the same saved batch size as `Control+Space`.
 - Drag the blue reference row anywhere in Merge View while preserving its
@@ -126,6 +128,9 @@ behavior they verify rather than listed separately.
   selection.
 
 ### Fixed
+
+- Require PyQt5-sip 12.20.1 or later to avoid native shutdown crashes when
+  Qt cleanup callbacks create or destroy wrapped objects.
 
 - Settle pending table selections before curation actions and discard obsolete
   candidate updates after reference changes. Moving the final selected cluster
