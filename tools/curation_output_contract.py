@@ -3,6 +3,10 @@
 This checker does not call the bounded assignment projector or metadata event
 interpreter. It checks native files, full row identities, and cumulative action
 semantics against the original source and explicit final curator expectations.
+
+Inherited (v5) restores require the authenticated immediate predecessor as
+``source``. Older original-source cumulative histories cannot supply the
+predecessor partition capability and are rejected.
 """
 
 import ast
@@ -209,7 +213,7 @@ def _predicate(value, arrays):
         raise ValueError('Unsupported threshold predicate schema')
 
 
-def _event_schema(event, record, arrays):
+def _event_schema(event, record, arrays, parent_history=None):
     operation = event.get('operation')
     keys = {
         'merge': {'version', 'operation', 'parents', 'target', 'metadata'},
@@ -226,15 +230,26 @@ def _event_schema(event, record, arrays):
         },
         'label': {'version', 'operation', 'field', 'ids', 'value'},
     }
-    if operation == 'restore_parents' and event.get('version') == 4:
+    if operation == 'restore_parents' and event.get('version') in (4, 5):
         keys[operation].add('parent_references')
+    if operation == 'restore_parents' and event.get('version') == 5:
+        keys[operation].update({'partition_binding', 'recursive'})
     if (
         operation not in keys
         or set(event) != keys[operation]
         or type(event['version']) is not int
-        or event['version'] not in ((3, 4) if operation == 'restore_parents' else (2,))
+        or event['version'] not in ((3, 4, 5) if operation == 'restore_parents' else (2,))
     ):
         raise ValueError('Malformed current journal event schema')
+    if operation == 'restore_parents' and event['version'] == 5:
+        if (
+            parent_history is None
+            or event['partition_binding'] != parent_history['binding']
+            or type(event['recursive']) is not bool
+        ):
+            raise ValueError(
+                'Inherited restore requires authenticated immediate predecessor binding'
+            )
     if operation == 'label':
         return
     metadata = event['metadata']
@@ -280,7 +295,7 @@ def _history(source, curated, journal, manifest, expected_labels):
     for event_index, (event, record) in enumerate(
         zip(journal, history[len(inherited) :], strict=True)
     ):
-        _event_schema(event, record, source.arrays)
+        _event_schema(event, record, source.arrays, source.parent_history)
         operation = event['operation']
         if operation != record['operation']:
             raise ValueError('Journal operation/version disagrees with history')
@@ -298,9 +313,12 @@ def _history(source, curated, journal, manifest, expected_labels):
             origin = event['merge_event_index']
             valid = (
                 type(origin) is int
-                and 0 <= origin < event_index
-                and journal[origin]['operation'] == 'merge'
-                and event['merge_prefix_sha256'] == _json_hash(journal[: origin + 1])
+                and (
+                    (0 <= origin < event_index and journal[origin]['operation'] == 'merge')
+                    or (event['version'] == 5 and origin < 0)
+                )
+                and event['merge_prefix_sha256']
+                == _json_hash(journal[: origin + 1] if origin >= 0 else [])
                 and record['parents'] == [event['target']]
                 and record['children'] == event['children']
                 and record.get('parent_references') == event.get('parent_references')
@@ -348,6 +366,31 @@ def _history(source, curated, journal, manifest, expected_labels):
     merge_origins = {}
     component_nodes = {unit: (unit, -1, None) for unit in active}
     merge_components = {}
+    if source.parent_history is not None:
+
+        def historical_node(node):
+            parts = (
+                tuple(historical_node(part) for part in node['parts'])
+                if node['parts'] is not None
+                else None
+            )
+            key = (source.revision, node['index']) if parts is not None else None
+            if key is not None:
+                merge_components[key] = parts
+                merge_origins[key] = [
+                    (source.revision, p[1]) if p[2] is not None else None for p in parts
+                ]
+            return node['unit'], node['index'], parts
+
+        for unit, tree in source.parent_history['units'].items():
+            node = historical_node(tree)
+            component_nodes[int(unit)] = node
+            origins[int(unit)] = (source.revision, node[1])
+    restore_options = {
+        (event['source_revision'], index): event
+        for index, event in enumerate(journal)
+        if event['operation'] == 'restore_parents'
+    }
     next_id = source.next_cluster_id
     retired = dict(source.retired_units)
     explicit = {}
@@ -442,6 +485,7 @@ def _history(source, curated, journal, manifest, expected_labels):
                     raise ValueError('Restore does not reference its unchanged live merge origin')
                 parts = merge_components[reference]
                 component_nodes.pop(parents[0])
+                options = restore_options.get(key, {})
                 if 'parent_references' in record:
                     pending = list(reversed(parts))
                     leaves = []
@@ -451,7 +495,8 @@ def _history(source, curated, journal, manifest, expected_labels):
                             leaves.append(node)
                         else:
                             pending.extend(reversed(node[2]))
-                    parts = leaves
+                    if options.get('recursive', True):
+                        parts = leaves
                     refs = record['parent_references']
                     if refs != [{'unit': node[0], 'event_index': node[1]} for node in parts]:
                         raise ValueError(
@@ -465,14 +510,26 @@ def _history(source, curated, journal, manifest, expected_labels):
                         or type(ref['unit']) is not int
                         or type(ref['event_index']) is not int
                         or ref['unit'] < 0
-                        or ref['event_index'] < -1
-                        or ref['event_index'] >= record['merge_event_index']
+                        or (
+                            options.get('version') != 5
+                            and (
+                                ref['event_index'] < -1
+                                or ref['event_index'] >= record['merge_event_index']
+                            )
+                        )
                         for ref in refs
                     ):
                         raise ValueError('Invalid recursive historical reference')
                     if len({(ref['event_index'], ref['unit']) for ref in refs}) != len(refs):
                         raise ValueError('Repeated recursive historical reference')
-                    origins.update(dict.fromkeys(children))
+                    origins.update(
+                        {
+                            child: (record['source_revision'], node[1])
+                            if node[2] is not None
+                            else None
+                            for child, node in zip(children, parts, strict=True)
+                        }
+                    )
                 else:
                     if len(children) != len(merge_origins[reference]):
                         raise ValueError('Restore loses an immediate historical parent')
@@ -557,6 +614,19 @@ def _assignment_oracle(source, curated, history, chunk_size):
         if r['operation'] == 'restore_parents'
         for ref in r.get('parent_references', [])
     }
+    inherited_references = {}
+    if source.parent_history is not None:
+
+        def visit(root, node):
+            inherited_references[(source.revision, node['index'], node['unit'])] = (
+                root,
+                node['tokens'],
+            )
+            for part in node['parts'] or []:
+                visit(root, part)
+
+        for unit, tree in source.parent_history['units'].items():
+            visit(int(unit), tree)
     # Retain only referenced pre-merge parent masks, and bound their aggregate
     # scratch space independently of the number of source spikes or restores.
     slots = sum(
@@ -571,12 +641,21 @@ def _assignment_oracle(source, curated, history, chunk_size):
         expected = np.array(original[start:stop], dtype=np.int64, copy=True)
         snapshots = {}
         leaf_masks = {}
+        if inherited_references:
+            tokens = source.arrays['_phy_parent_history/tokens.npy'][start:stop]
+            for reference in leaf_references & inherited_references.keys():
+                unit, selected_tokens = inherited_references[reference]
+                leaf_masks[reference] = (expected == unit) & np.isin(tokens, selected_tokens)
         last_revision = object()
         for event_index, record in enumerate(history):
             revision = record.get('source_revision')
             if revision is not None and revision != last_revision:
                 for rev, created, unit in leaf_references:
-                    if rev == revision and created == -1:
+                    if (
+                        rev == revision
+                        and created == -1
+                        and (rev, created, unit) not in leaf_masks
+                    ):
                         leaf_masks[(rev, created, unit)] = expected == unit
                 last_revision = revision
             if record['operation'] == 'label':
@@ -587,6 +666,13 @@ def _assignment_oracle(source, curated, history, chunk_size):
                 if key in references:
                     snapshots[key] = [expected == parent for parent in parents]
                 expected[np.isin(expected, parents)] = children[0]
+                reference = (
+                    record.get('source_revision'),
+                    record.get('event_index', event_index),
+                    children[0],
+                )
+                if reference in leaf_references:
+                    leaf_masks[reference] = expected == children[0]
                 continue
             if record['operation'] == 'restore_parents':
                 key = (record.get('source_revision'), record['merge_event_index'])
@@ -782,6 +868,8 @@ def compare_file_contract(
             'metadata_provenance',
             'metadata_policy',
         }
+        if curated.parent_history is not None:
+            lineage_keys.add('parent_history_binding')
         if set(lineage) != lineage_keys:
             raise ValueError('Unexpected lineage fields')
         proposition_hashes = {
@@ -875,7 +963,7 @@ def compare_file_contract(
                 raise ValueError(f'Unmapped ordinary metadata units: {field}')
         for path in (left, right):
             _parameters(path, source)
-        immutable = set(source.arrays) - {'spike_clusters.npy'}
+        immutable = set(source.arrays) - {'spike_clusters.npy', '_phy_parent_history/tokens.npy'}
         immutable.update(
             n
             for n in ('_phy_spikes_subset.manifest.json', 'timestamps.json', 'curation.json')
@@ -938,6 +1026,8 @@ def compare_file_contract(
             }
             | set(right_schema)
         )
+        if curated.parent_history is not None:
+            right_required.add('_phy_parent_history')
         if (source.path / 'curation.json').exists():
             right_required.add('curation_review.json')
         left_required = immutable | {'spike_clusters.npy', 'params.py'} | native_tables
@@ -967,6 +1057,16 @@ def compare_file_contract(
             )
             if role == 'ordinary':
                 optional.update({'curation_review.json', '_phy_merge_parents.npz'})
+                if (path / '_phy_parent_history').exists():
+                    if source.parent_history is None or any(
+                        _hash(path / name) != _hash(source.path / name)
+                        for name in (
+                            '_phy_parent_history/catalog.json',
+                            '_phy_parent_history/tokens.npy',
+                        )
+                    ):
+                        raise ValueError('Native parent history snapshot changed')
+                    optional.add('_phy_parent_history')
                 for name in (
                     '_phy_cluster_metadata.json',
                     '_phy_cluster_metadata_schema.json',
@@ -983,7 +1083,14 @@ def compare_file_contract(
                 raise ValueError(f'Unexpected {role} files: {sorted(names - required - optional)}')
             for name in names:
                 item = path / name
-                if item.is_symlink() or (item.is_dir() and name != '.phy'):
+                if name == '_phy_parent_history':
+                    if {p.name for p in item.iterdir()} != {'catalog.json', 'tokens.npy'} or any(
+                        not p.is_file() or p.is_symlink() for p in item.iterdir()
+                    ):
+                        raise ValueError('Unexpected parent history assets')
+                if item.is_symlink() or (
+                    item.is_dir() and name not in ('.phy', '_phy_parent_history')
+                ):
                     raise ValueError(f'Unexpected non-file output asset: {name}')
             if (path / 'cluster_info.tsv').exists():
                 _, summary = _table(path / 'cluster_info.tsv')
@@ -1004,7 +1111,15 @@ def compare_file_contract(
             inventories[role] = {
                 'required': sorted(required),
                 'state_artifacts': sorted(names - required),
-                'sha256': {name: _hash(path / name) for name in sorted(required)},
+                'sha256': {
+                    name: _hash(path / name)
+                    for asset in sorted(required)
+                    for name in (
+                        ('_phy_parent_history/catalog.json', '_phy_parent_history/tokens.npy')
+                        if asset == '_phy_parent_history'
+                        else (asset,)
+                    )
+                },
             }
         return (
             {

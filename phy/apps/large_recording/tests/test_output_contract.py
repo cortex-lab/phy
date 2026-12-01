@@ -790,3 +790,130 @@ def test_gui_provenance_history_is_an_ordinary_auxiliary_file(contract_pair, rol
         assert 'Unexpected replay files' in result['error']
     assert history.read_bytes() == original_history
     assert _inventory(pair.source) == pair.original
+
+
+@pytest.mark.parametrize('recursive', [False, True])
+@pytest.mark.parametrize('keep_history', [False, True])
+def test_authenticated_predecessor_v5_output_contract(tmp_path, recursive, keep_history):
+    from phy.apps.large_recording.source import Source
+    from phy.apps.large_recording.tests.test_parent_history import (
+        first_round,
+        prepare_with_history,
+    )
+
+    params, source, labels, amplitudes = first_round(tmp_path)
+    bounded = prepare_with_history(source / 'params.py', tmp_path / 'second')
+    expected = np.load(source / 'spike_clusters.npy').astype(np.int64)
+    with BoundedSession(bounded) as session:
+        children = [104, 105, 106] if recursive else [104, 105]
+        session.record_restore_parents(103, children, recursive=recursive)
+        event = session.events[-1]
+        assert event['version'] == 5
+        session.save()
+    if recursive:
+        expected[(labels == 0) & (amplitudes < 4)] = 104
+        expected[labels == 1] = 105
+        expected[labels == 2] = 106
+    else:
+        expected[expected == 103] = 104
+        expected[labels == 2] = 105
+    right = apply_curation(
+        source / 'params.py',
+        bounded,
+        tmp_path / 'replay',
+        batch_size=2,
+        keep_parent_history=keep_history,
+    )
+    np.testing.assert_array_equal(np.load(right / 'spike_clusters.npy'), expected)
+    if not recursive:
+        from tools.verify_parent_restore_replay import verify
+
+        scenario = {
+            'initial_parents': [0],
+            'threshold': 4.0,
+            'split_remainder': 100,
+            'final_merged': 104,
+            'included_originals': [1],
+            'excluded_original': 2,
+            'excluded_live': 105,
+            'new_candidate': 999,
+            'unrelated_inputs': [99],
+            'unrelated_result': 99,
+        }
+        assert verify(params.parent, [right], scenario, batch_size=2)['assignments_exact']
+    ordinary = tmp_path / 'ordinary'
+    shutil.copytree(source, ordinary)
+    np.save(ordinary / 'spike_clusters.npy', expected)
+    with Source(source / 'params.py') as original:
+        metadata = {
+            field: {u: value for u, value in values.items() if u != 103}
+            for field, values in original.metadata.items()
+        }
+        for values in metadata.values():
+            values.update(dict.fromkeys(children))
+        # Ordinary outputs expose canonical TSV fields alongside source snapshots.
+        for field, values in metadata.items():
+            (ordinary / f'cluster_{field}.tsv').write_text(
+                'cluster_id\t'
+                + field
+                + '\n'
+                + ''.join(f'{u}\t{_native_cell(v)}\n' for u, v in sorted(values.items()))
+            )
+    report = comparison.compare_outputs(
+        ordinary,
+        right,
+        source=source,
+        bounded_dir=bounded,
+        chunk_size=2,
+    )
+    assert report['ok'], report.get('error', report)
+    if keep_history:
+        return  # Catalog/journal binding validation is covered by Source regressions.
+    journal_path = right / '_phy_curation_journal.json'
+    original_journal = journal_path.read_text()
+    lineage_path = right / '_phy_curation_lineage.json'
+    original_lineage = lineage_path.read_text()
+    for key, value, error in (
+        ('partition_binding', '0' * 64, 'predecessor binding'),
+        ('recursive', 1, 'predecessor binding'),
+        ('source_revision', 'forged', 'source revision'),
+        ('merge_prefix_sha256', '0' * 64, 'Journal details'),
+        ('parent_references', [{'unit': 99, 'event_index': -1}], 'merge ancestry'),
+    ):
+        journal = json.loads(original_journal)
+        lineage = json.loads(original_lineage)
+        journal[0][key] = value
+        record = lineage['metadata_provenance']['history'][-1]
+        if key in record:
+            record[key] = value
+        journal_path.write_text(json.dumps(journal) + '\n')
+        lineage['journal_sha256'] = _journal_hash(journal)
+        lineage_path.write_text(json.dumps(lineage) + '\n')
+        report = comparison.compare_outputs(ordinary, right, source=source, chunk_size=2)
+        assert not report['ok'] and error in report['error'], report
+
+
+def _native_cell(value):
+    return '' if value is None else str(value)
+
+
+@pytest.mark.parametrize('version', [3, 4])
+def test_legacy_restore_event_contract_schema(version):
+    from tools.curation_output_contract import _event_schema
+
+    event = {
+        'version': version,
+        'operation': 'restore_parents',
+        'target': 100,
+        'children': [101, 102],
+        'merge_event_index': 0,
+        'merge_prefix_sha256': '0' * 64,
+        'source_revision': 'source',
+        'metadata': {'group': {'101': None, '102': None}},
+    }
+    if version == 4:
+        event['parent_references'] = [
+            {'unit': 0, 'event_index': -1},
+            {'unit': 1, 'event_index': -1},
+        ]
+    _event_schema(event, {'parent_metadata': {}}, {})

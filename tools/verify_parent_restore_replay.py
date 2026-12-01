@@ -7,6 +7,10 @@ finite amplitude comparisons; no Phy journal/projector is imported.
 Optional ``included_originals`` identifies whole source units added through
 nested merges and retained in the final combination. Omitting it preserves the
 original immediate-parent scenario contract.
+
+This assignment-only oracle also accepts v5 inherited-restore outputs: it reads
+no event schema or history sidecars. Use ``curation_output_contract`` with the
+authenticated immediate predecessor to validate v5 partition/source bindings.
 """
 
 import argparse
