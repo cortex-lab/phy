@@ -2047,7 +2047,7 @@ def test_supervisor_multi_cluster_reference_is_explicit_and_blue(supervisor):
 
     # The first Cluster View row is the explicit Similarity reference and owns
     # the blue positional color slot.
-    assert requested == [10]
+    assert requested == [10, 30]
     assert supervisor.selected == [10, 30, 20]
 
     def rgb(color):
@@ -3482,3 +3482,97 @@ def test_multi_suggestion_preflight_failure_does_not_change_assignments(
     np.testing.assert_array_equal(supervisor.clustering.spike_clusters, original)
     assert supervisor.selection.snapshot() == snapshot
     assert not supervisor.merge_propositions.catalog.reviews
+
+
+def test_combined_similarity_numeric_table_and_merge_seeds(supervisor):
+    calls = []
+    pairs = {
+        10: [(10, 1), (30, 1), (20, 0.90041), (11, -0.10041), (999, 1)],
+        30: [(1, 0.90049), (20, 0.90040), (0, -0.10049), (2, float('nan'))],
+        20: [(2, 0.99), (1, 0.8)],
+    }
+
+    def provider(seed):
+        assert isinstance(seed, (int, np.integer))
+        calls.append(seed)
+        return pairs.get(seed, [])
+
+    supervisor.similarity = provider
+    view = supervisor.similarity_view
+    resets = []
+    view._model.modelReset.connect(lambda: resets.append(True))
+    _select(supervisor, [10, 30])
+    assert calls == [10, 30]
+    assert len(resets) == 1
+    assert view.get_ids() == [1, 20, 11, 0]
+    score_col = view.columns.index('similarity')
+    index = view._proxy.index(0, score_col)
+    assert view._proxy.data(index, Qt.DisplayRole) == '0.900'
+    assert view._proxy.data(index, Qt.EditRole) == 0.90049
+    closest_col = view.columns.index('closest_to')
+    assert view._model.headerData(closest_col, Qt.Horizontal) == 'Closest to'
+    assert view._model.row_by_id(1)['closest_to'] == 30
+    assert view._model.row_by_id(20)['closest_to'] == 10
+    widths = [view.table_view.columnWidth(i) for i in range(len(view.columns))]
+    view.sort_by('closest_to', 'asc')
+    view.filter('similarity > 0')
+    supervisor.n_similar_clusters_to_select = 1
+    expected = view.get_navigable_ids()[0]
+    supervisor.select_first_similar()
+    supervisor.block()
+    assert supervisor.selected_similar == [expected]
+    assert calls == [10, 30]  # Exploratory rows never seed discovery.
+    supervisor.toggle_merge_mode()
+    assert set(calls[2:]) == {10, 30, expected}
+    assert view.get_current_sort() == ['closest_to', 'asc']
+    assert view._filter_text == 'similarity > 0'
+    assert [view.table_view.columnWidth(i) for i in range(len(view.columns))] == widths
+    before = list(view._model._rows)
+    calls.clear()
+    supervisor.reorder_merge((30,), 0)
+    assert calls == []
+    assert view._model._rows == before
+    supervisor.remove_from_merge(expected)
+    assert set(calls) == {10, 30}
+    assert view._model.row_by_id(expected) is not None
+
+
+def test_combined_similarity_first_scalar_responder_wins(qtbot, gui):
+    view = SimilarityView(gui, sort=('similarity', 'desc'))
+    _wait_until_table_ready(qtbot, view)
+
+    def first(sender, seed):
+        if seed == 99:
+            return []
+        return [{'id': 8, 'similarity': 0.5}, {'id': seed, 'similarity': 1}]
+
+    def second(sender, seed):
+        return [{'id': 9, 'similarity': 1}]
+
+    connect(first, event='request_similar_clusters', sender=view)
+    connect(second, event='request_similar_clusters', sender=view)
+    try:
+        view.reset([20, 10], reference_id=20)
+        assert view.get_ids() == [8]
+        assert view._model.row_by_id(8)['closest_to'] == 10
+        view.reset([10, 20], reference_id=20)
+        assert view._model.row_by_id(8)['closest_to'] == 10
+        view.reset([99])
+        assert view.get_ids() == []
+    finally:
+        unconnect(first, second)
+
+
+def test_singleton_similarity_preserves_scalar_plugin_ranking(supervisor):
+    supervisor.similarity = lambda seed: [(20, -0.5), (1, 0.90041), (11, 0.90049), (20, 1)]
+    assignments = supervisor.clustering.spike_clusters.copy()
+    _select(supervisor, [10])
+    view = supervisor.similarity_view
+    assert view.get_ids() == [20, 1, 11]
+    assert view._model.row_by_id(20)['similarity'] == -0.5
+    assert view._model.row_by_id(20)['closest_to'] == 10
+    view.sort_by('id', 'asc')
+    assert view.get_ids() == [1, 11, 20]
+    view.sort_by('similarity', 'desc')
+    assert view.get_ids() == [20, 1, 11]
+    np.testing.assert_array_equal(supervisor.clustering.spike_clusters, assignments)

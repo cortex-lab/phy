@@ -6,7 +6,7 @@
 # ------------------------------------------------------------------------------
 
 import logging
-from operator import itemgetter
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +15,7 @@ from phylib.io.traces import MtscompEphysReader
 from phylib.utils import Bunch, connect
 
 from phy._provenance import _add_log_file, _software_info
+from phy.cluster.similarity import ranked_template_similarity, template_similarity_scores
 from phy.cluster.views import ScatterView
 from phy.gui import create_app, run_app
 
@@ -117,7 +118,13 @@ class TemplateController(WaveformMixin, FeatureMixin, TemplateMixin, TraceMixin,
 
     def _set_similarity_functions(self):
         super()._set_similarity_functions()
-        self.similarity_functions['template'] = self.template_similarity
+        provider = partial(self.template_similarity)
+        if (
+            getattr(self.template_similarity, '__func__', None)
+            is TemplateController.template_similarity
+        ):
+            provider.score_candidates = self.template_similarity_scores
+        self.similarity_functions['template'] = provider
         self.similarity = 'template'
 
     def _get_template_features(self, cluster_ids, load_all=False):
@@ -238,18 +245,21 @@ class TemplateController(WaveformMixin, FeatureMixin, TemplateMixin, TraceMixin,
 
     def template_similarity(self, cluster_id):
         """Return the list of similar clusters to a given cluster."""
-        # Templates of the cluster.
-        temp_i = np.nonzero(self.get_template_counts(cluster_id))[0]
-        # The similarity of the cluster with each template.
-        sims = np.max(self.model.similar_templates[temp_i, :], axis=0)
+        return ranked_template_similarity(
+            self.model.similar_templates,
+            lambda cluster: np.nonzero(self.get_template_counts(cluster))[0],
+            self.supervisor.clustering.cluster_ids,
+            cluster_id,
+        )
 
-        def _sim_ij(cj):
-            temp_j = np.nonzero(self.get_template_counts(cj))[0]
-            return float(np.max(sims[temp_j]))
-
-        out = [(cj, _sim_ij(cj)) for cj in self.supervisor.clustering.cluster_ids]
-        # NOTE: hard-limit to 100 for performance reasons.
-        return sorted(out, key=itemgetter(1), reverse=True)[:100]
+    def template_similarity_scores(self, cluster_id, candidates):
+        """Rescore a bounded candidate union using the current bounded evidence."""
+        return template_similarity_scores(
+            self.model.similar_templates,
+            lambda cluster: np.nonzero(self.get_template_counts(cluster))[0],
+            cluster_id,
+            candidates,
+        )
 
     def get_template_amplitude(self, template_id):
         """Return the maximum amplitude of a template's waveforms across all channels."""
