@@ -32,7 +32,7 @@ dependencies = [
     "colorcet",
     "h5py",
     "joblib",
-    "matplotlib",
+    "matplotlib>=3.6",
     "mtscomp",
     "numpy",
     "pillow",

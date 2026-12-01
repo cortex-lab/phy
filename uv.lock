@@ -1515,7 +1515,7 @@ requires-dist = [
     { name = "h5py" },
     { name = "ipykernel" },
     { name = "joblib" },
-    { name = "matplotlib" },
+    { name = "matplotlib", specifier = ">=3.6" },
     { name = "memory-profiler", marker = "extra == 'dev'" },
     { name = "mkdocs", marker = "extra == 'dev'" },
     { name = "mtscomp" },
