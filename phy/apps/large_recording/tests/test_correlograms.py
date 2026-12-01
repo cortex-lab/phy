@@ -145,6 +145,17 @@ def test_unknown_units_and_empty_batches_do_not_create_pairs():
     assert len(acc.tail_ticks) == 0
 
 
+def test_unrepresentable_grid_and_unsigned_counts_fail_before_mutation():
+    with pytest.raises(ValueError, match='rational clock'):
+        CorrelogramGrid(1e-50)
+    counts = np.zeros(2, dtype=np.int64)
+    with pytest.raises(OverflowError):
+        checked_add(counts, np.array([0, 2**64 - 1], dtype=np.uint64))
+    with pytest.raises(ValueError, match='Integer increments'):
+        checked_add(counts, np.array([0.5, 1.0]))
+    assert counts.tolist() == [0, 0]
+
+
 def test_native_buffer_bounds_and_overflow():
     native = pytest.importorskip('phy.apps.large_recording._correlograms')
     ticks = np.array([0, 4], dtype=np.int64)

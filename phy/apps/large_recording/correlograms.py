@@ -42,6 +42,7 @@ class CorrelogramGrid:
             raise ValueError('Correlogram grid exceeds supported bounds.')
         if (
             self.numerator > MAX_INT // 2
+            or self.denominator > MAX_INT
             or 2 * self.max_lag * self.denominator + self.numerator > MAX_INT
         ):
             raise ValueError('Correlogram rational clock arithmetic exceeds int64.')
@@ -73,6 +74,11 @@ def _ticks(values):
 def checked_add(target, increments):
     """Add nonnegative counts, refusing wraparound before changing the array."""
     increments = np.asarray(increments)
+    if target.dtype != np.dtype('int64') or increments.dtype.kind not in 'iu':
+        raise ValueError('Integer increments and an int64 count target required.')
+    if increments.dtype.kind == 'u' and np.any(increments > np.uint64(MAX_INT)):
+        raise OverflowError('Correlogram counts exceed int64.')
+    increments = increments.astype(np.int64, copy=False)
     if np.any(increments < 0) or np.any(target > MAX_INT - increments):
         raise OverflowError('Correlogram counts exceed int64.')
     target += increments
