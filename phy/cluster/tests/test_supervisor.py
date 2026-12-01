@@ -226,6 +226,17 @@ def test_cluster_view_filter_count(qtbot, gui):
     assert cv._count_label.text() == '1 of 5 clusters'
     cv.filter('')
     assert cv._count_label.text() == '5 of 5 clusters'
+    cv.filter('n_spikes > 3')
+    cv.change([{'id': 5, 'n_spikes': 6}])
+    assert cv._count_label.text() == '2 of 5 clusters'
+    cv.change([{'id': 5, 'n_spikes': 1}])
+    assert cv._count_label.text() == '1 of 5 clusters'
+    cv.remove([4])
+    assert cv._count_label.text() == '0 of 4 clusters'
+    cv.remove([0])
+    assert cv._count_label.text() == '0 of 3 clusters'
+    cv.remove_all()
+    assert cv._count_label.text() == '0 of 0 clusters'
 
 
 def test_cluster_view_1(qtbot, gui, data):
