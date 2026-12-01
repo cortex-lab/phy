@@ -210,6 +210,35 @@ def data():
     return _data
 
 
+def test_cluster_view_filter_count(qtbot, gui):
+    cv = ClusterView(gui, data=[{'id': i, 'n_spikes': i} for i in range(3)])
+    _wait_until_table_ready(qtbot, cv)
+    assert cv._count_label.text() == '3 of 3 clusters'
+    cv.filter('n_spikes > 0')
+    assert cv._count_label.text() == '2 of 3 clusters'
+    cv.select([1])
+    assert cv._count_label.text() == '2 of 3 clusters'
+    cv.filter('n_spikes > 3')
+    assert cv._count_label.text() == '0 of 3 clusters'
+    cv.add([{'id': 4, 'n_spikes': 4}])
+    assert cv._count_label.text() == '1 of 4 clusters'
+    cv.add([{'id': 5, 'n_spikes': 1}])
+    assert cv._count_label.text() == '1 of 5 clusters'
+    cv.filter('')
+    assert cv._count_label.text() == '5 of 5 clusters'
+    cv.filter('n_spikes > 3')
+    cv.change([{'id': 5, 'n_spikes': 6}])
+    assert cv._count_label.text() == '2 of 5 clusters'
+    cv.change([{'id': 5, 'n_spikes': 1}])
+    assert cv._count_label.text() == '1 of 5 clusters'
+    cv.remove([4])
+    assert cv._count_label.text() == '0 of 4 clusters'
+    cv.remove([0])
+    assert cv._count_label.text() == '0 of 3 clusters'
+    cv.remove_all()
+    assert cv._count_label.text() == '0 of 0 clusters'
+
+
 def test_cluster_view_1(qtbot, gui, data):
     cv = ClusterView(gui, data=data)
     _wait_until_table_ready(qtbot, cv)

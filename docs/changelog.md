@@ -19,6 +19,7 @@ behavior they verify rather than listed separately.
 
 ### Added
 
+- Cluster View shows how many clusters match the filter alongside the total.
 - Select the preceding Similarity View batch with `Control+Shift+Space`, using
   the same saved batch size as `Control+Space`.
 - Drag the blue reference row anywhere in Merge View while preserving its
