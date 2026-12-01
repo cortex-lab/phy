@@ -63,9 +63,9 @@ Click one row in the Cluster View. Then click a highly ranked row in the
 Similarity View. The other views should now compare the two clusters using
 different colors.
 
-Press `H` at any time to show the effective keyboard shortcuts. Menus also show
-their shortcuts, and hovering over an action shows its command name in the status
-bar.
+Press `H` or choose **Help > Show shortcuts and commands** to open a searchable reference
+of the effective keyboard shortcuts and command aliases. Menus also show their shortcuts, and
+hovering over an action shows its command name in the status bar.
 
 ## 3. Inspect one cluster
 
@@ -78,6 +78,14 @@ Start with one Cluster View row and ask a few concrete questions:
   discontinuity?
 - Do the raw traces, when available, agree with the extracted waveforms?
 
+The Amplitude View's default vertical range includes every finite displayed
+amplitude of the selected units, with a small margin. Grey background outliers do
+not set that range. Display budgets still subsample large clusters: a spike absent
+from the sample cannot affect the range or appear in the plot. Changing this range
+does not load all spikes or change which spikes a split selects. Manual zoom is
+still available; plugins can opt into percentile scaling with
+`AmplitudeView.quantile = 0.99`.
+
 No single plot proves that a cluster is a well-isolated neuron. Low spike counts
 also make correlograms noisy. Treat the views as complementary evidence and use a
 curation policy agreed for your experiment.
@@ -86,16 +94,19 @@ Useful first-session keys include:
 
 | Action | Default shortcut |
 | --- | --- |
-| Show all shortcuts | `H` |
+| Show shortcuts and commands | `H` |
 | Select the next similarity candidate | `Space` |
+| Select the next / preceding similarity batch | `Ctrl+Space` / `Ctrl+Shift+Space` |
 | Return to only the Cluster View selection | `Backspace` |
+| Enter or cancel Merge mode | `V` |
 | Merge selected clusters | `G` |
 | Split a feature selection | `K` |
 | Undo / redo | `Ctrl+Z` / `Ctrl+Shift+Z` |
 | Save | `Ctrl+S` |
 
 On macOS, menu labels may use platform-native key names. The help window is the
-authoritative list for the running build.
+authoritative list for the running build. Press `:` to open the command prompt in the
+status bar; it shows Enter/Escape guidance while active.
 
 ## 4. Compare a possible merge
 
@@ -112,6 +123,33 @@ Compare at least:
 If the evidence strongly supports one unit split by the sorter, select the
 clusters and press `G` to merge. phy gives the result a new cluster ID. Press
 `Ctrl+Z` immediately if the result is not what you intended.
+
+For a longer comparison, press `V` first. Merge View keeps the candidates staged while you
+continue exploring Similarity View. Its status shows exactly how many clusters `G` will merge.
+After `G`, Merge mode closes and the merged result becomes the sole Cluster View selection, ready
+to assign to `good`, `mua`, or `noise`. The Cluster View filter is cleared, its sort is preserved,
+and the result is scrolled into view. Press `V` again if it needs another merge. Before the commit,
+`V` or closing Merge View cancels without changing the clustering. Reopening uses the same dock
+and restores its previous placement and size. `Ctrl+Z` directly undoes the latest commit and
+restores its pre-merge workspace.
+
+If the Template GUI dataset includes an AIND/SpikeInterface format-version 2
+`curation.json` with merge suggestions, use the persistent **Merge Propositions**
+view to review them. Its button-free rows have source-order labels (`P1`, `P2`,
+...), compactly show the proposed units and any `⇒ new_unit_id`, and retain their
+labels while filtered or reviewed. Hover for full details and lifecycle status.
+Click a pending
+row to stage its ordered IDs in Merge View (the first is blue), replacing any
+active merge workspace. `Alt+Down`/`Alt+Up` move through pending rows in the
+current visible order and wrap; `Alt+Backspace` rejects and advances, while
+`Alt+Shift+Backspace` resets the highlighted completed review and reopens it.
+These shortcuts are suppressed while typing in a text input. Use `G` to accept;
+an edited merge is recorded as `accepted_modified`. A successful merge returns
+to Cluster View with the result visible for quality assignment. Press `Alt+Down`
+when ready to open the next pending row. A failed merge leaves the current review
+unchanged. A proposition whose source clusters were changed becomes stale rather
+than being remapped. phy leaves `curation.json` unchanged and atomically saves
+decisions to `curation_review.json` with the rest of the curation results.
 
 Splitting requires selecting spikes in a view that supports lasso or polygon
 selection, commonly the Feature View, and pressing `K`. It is worth learning
@@ -148,10 +186,14 @@ dataset directory are:
 - other `cluster_<field>.tsv` files for additional labels;
 - `cluster_info.tsv`: a convenient snapshot of the columns currently exported
   from the Cluster View.
+- `curation_review.json`: accepted and rejected Merge Propositions decisions,
+  when that workflow is in use.
 
 The original `spike_templates.npy` is not changed by merges or splits.
 `cluster_info.tsv` is a derived summary; use `spike_clusters.npy` and the
 `cluster_<field>.tsv` files as the primary curation results.
+`curation.json`, when present, remains producer-owned input and is never
+overwritten.
 
 phy does **not** automatically make a backup before overwriting these files.
 Keep the pre-curation copy made above, and consider dated snapshots or version
@@ -201,3 +243,27 @@ Python and phy versions, installation method, and whether plugins are enabled.
 - [Customization](customization.md) introduces configuration and plugins.
 - [Troubleshooting](troubleshooting.md) covers common startup, state, and graphics
   problems.
+
+## Curation provenance
+
+The dataset's `phy.log` uses full UTC dates and records the phy and phylib
+versions and available Git revisions at startup. For an editable phy checkout,
+`phy --version` also includes its short commit and a `.dirty` suffix when tracked
+files have local changes. Released installations without a checkout report the
+release version; they do not borrow a revision from the current directory.
+
+Each successful curation save appends one JSON object to
+`phy_curation_history.jsonl` in the dataset directory. Keep this file with your
+curated output and copy the relevant record into downstream export provenance.
+It contains a schema version, session ID, dataset path, session start and save
+UTC timestamps, and `software.phy` / `software.phylib` objects with `version`,
+full `commit`, and `dirty` fields. Git fields are `null` when no source checkout
+can be identified. Software identity is captured when the controller starts;
+restart phy after changing its source or installed packages. `dirty` describes
+tracked changes; it does not archive those changes or untracked files.
+
+A failed save does not append a successful-save record. If curation data saves
+but the history cannot be written, phy reports a provenance warning in the log.
+The history describes saves, not individual edits, and does not make the existing
+multi-file curation save atomic. It also cannot reconstruct the provenance of
+older curations. An existing launcher-generated `phy_sessions.jsonl` is left untouched.
