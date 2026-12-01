@@ -38,6 +38,7 @@ from ._propositions import PropositionStatus
 from ._selection import CurationSelectionController, SelectionChange
 from ._utils import create_cluster_meta
 from .clustering import Clustering
+from .similarity import SimilarityRows, combined_similarity
 
 logger = logging.getLogger(__name__)
 
@@ -401,7 +402,8 @@ class SimilarityView(ClusterView):
 
     """
 
-    _required_columns = ('n_spikes', 'similarity')
+    _required_columns = ('n_spikes', 'similarity', 'closest_to')
+    _column_labels = {'closest_to': 'Closest to'}
     _view_name = 'similarity_view'
 
     def __init__(self, *args, **kwargs):
@@ -421,20 +423,34 @@ class SimilarityView(ClusterView):
         reference_id = cluster_ids[-1] if reference_id is None else reference_id
         if reference_id not in cluster_ids:
             raise ValueError('The similarity reference must be selected in the Cluster View.')
-        similar = emit('request_similar_clusters', self, reference_id)
-        # Clear the table.
-        if similar:
-            rows = [cl for cl in similar[0] if cl['id'] not in cluster_ids]
-            fit_columns = bool(rows) and not self._similarity_columns_fitted
-            self.remove_all_and_add(rows, fit_columns=fit_columns)
-            if fit_columns:
-                # The first real similarity payload establishes stable widths for subsequent
-                # populated and empty refreshes.
-                self.table_view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-                self._similarity_columns_fitted = True
-        else:  # pragma: no cover
-            self.remove_all_and_add([], fit_columns=False)
-        return similar
+        responses = {}
+        for seed in cluster_ids:
+            similar = emit('request_similar_clusters', self, seed)
+            # Keep the first scalar responder authoritative, including an empty response.
+            responses[seed] = similar[0] if similar else []
+        rows_by_id = {row['id']: row for rows in responses.values() for row in rows}
+        scorers = [getattr(rows, 'score_candidates', None) for rows in responses.values()]
+        scorer = scorers[0] if scorers and all(s == scorers[0] for s in scorers) else None
+        ranked = combined_similarity(
+            cluster_ids,
+            lambda seed: [(row['id'], row['similarity']) for row in responses[seed]],
+            live_ids=getattr(self, '_live_cluster_ids', lambda: rows_by_id)(),
+            score_candidates=scorer,
+        )
+        rows = [
+            dict(rows_by_id[candidate], similarity=score, closest_to=seed)
+            for candidate, score, seed in ranked
+        ]
+        if len(responses) == 1:
+            for rank, row in enumerate(rows):
+                row['_similarity_rank'] = rank
+        fit_columns = bool(rows) and not self._similarity_columns_fitted
+        self.remove_all_and_add(rows, fit_columns=fit_columns)
+        if fit_columns:
+            # Fit once; subsequent discovery must preserve the user's column widths.
+            self.table_view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+            self._similarity_columns_fitted = True
+        return list(responses.values())
 
 
 class MergeView(Table):
@@ -1026,12 +1042,10 @@ class Supervisor:
         sim = self.similarity(cluster_id) or []
         # Only keep existing clusters.
         clusters_set = set(self.clustering.cluster_ids)
-        data = [
-            dict(similarity=f'{s:.3f}', **self.get_cluster_info(c))
-            for c, s in sim
-            if c in clusters_set
-        ]
-        return data
+        return SimilarityRows(
+            [dict(self.get_cluster_info(c), similarity=s) for c, s in sim if c in clusters_set],
+            score_candidates=getattr(self.similarity, 'score_candidates', None),
+        )
 
     @staticmethod
     def _table_workflow_state(view):
@@ -1113,6 +1127,7 @@ class Supervisor:
             sort=('similarity', 'desc'),
             skip_masked=self.skip_masked_clusters,
         )
+        self.similarity_view._live_cluster_ids = lambda: self.clustering.cluster_ids
         connect(
             self._get_similar_clusters,
             event='request_similar_clusters',

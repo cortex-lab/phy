@@ -405,6 +405,12 @@ class _TableModel(QAbstractTableModel):
             # spike counts easier to scan in the cluster and similarity tables.
             if role == Qt.DisplayRole and column == 'n_spikes' and isinstance(value, int):
                 return f'{value:,}'
+            if (
+                role == Qt.DisplayRole
+                and column == 'similarity'
+                and isinstance(value, (int, float))
+            ):
+                return f'{value:.3f}'
             return value
         if role == Qt.ToolTipRole:
             return row.get(f'_{column}_tooltip') or row.get('_tooltip')
@@ -470,6 +476,11 @@ class _TableProxyModel(QSortFilterProxyModel):
         column = self._table.columns[left.column()]
         left_row = self.sourceModel()._rows[left.row()]
         right_row = self.sourceModel()._rows[right.row()]
+        if column == 'similarity' and all(
+            '_similarity_rank' in row for row in (left_row, right_row)
+        ):
+            # Scalar providers own their ranking; descending shows their original order.
+            return left_row['_similarity_rank'] > right_row['_similarity_rank']
         left_value = left_row.get(column)
         right_value = right_row.get(column)
         if left_value is None and right_value is None:
