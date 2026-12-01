@@ -526,3 +526,26 @@ def test_each_successive_round_preserves_only_its_immediate_history(tmp_path, re
         full / 'params.py', third, tmp_path / 'round-three-output', batch_size=2
     )
     np.testing.assert_array_equal(np.load(output / 'spike_clusters.npy').reshape(-1), expected)
+
+
+def test_local_nested_merge_survives_partial_restore_and_round_boundary(tmp_path):
+    _, first, original, _ = first_round(tmp_path, split=False)
+    second = prepare_with_history(first / 'params.py', tmp_path / 'second')
+    with BoundedSession(second) as session:
+        session.record_restore_parents(103, [104, 105, 106], recursive=True)
+        session.record_merge([104, 105], 107)
+        session.record_merge([107, 106], 108)
+        session.record_restore_parents(108, [109, 110])
+        session.save()
+    full = apply_curation(
+        first / 'params.py', second, tmp_path / 'full', keep_parent_history=True, batch_size=2
+    )
+    third = prepare_with_history(full / 'params.py', tmp_path / 'third')
+    with BoundedSession(third) as session:
+        assert sorted(session.restore_parent_counts(109).values()) == [3, 4]
+        session.record_restore_parents(109, [111, 112])
+        session.save()
+    output = apply_curation(full / 'params.py', third, tmp_path / 'final', batch_size=2)
+    expected = np.where(original == 0, 111, np.where(original == 1, 112, 110))
+    expected[original == 99] = 99
+    np.testing.assert_array_equal(np.load(output / 'spike_clusters.npy').reshape(-1), expected)

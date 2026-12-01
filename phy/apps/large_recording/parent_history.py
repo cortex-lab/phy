@@ -35,6 +35,7 @@ def _round_lineage(unit_ids, events):
     from .curation import _flatten_parent_nodes
 
     active = {int(unit): (int(unit), -1, None) for unit in unit_ids}
+    local = {(-1, int(unit)): node for unit, node in active.items()}
     for index, event in enumerate(events):
         operation = event['operation']
         if operation == 'merge':
@@ -46,7 +47,15 @@ def _round_lineage(unit_ids, events):
         elif operation == 'restore_parents':
             target = active.pop(event['target'])
             if event['version'] == 5:
-                parts = [(child, index, None) for child in event['children']]
+                # Imported components are opaque at this round boundary, but
+                # restores of locally created merges retain their local tree.
+                # Aliases keep historical node IDs, as the runtime does.
+                parts = [
+                    local.get((ref['event_index'], ref['unit']), (child, index, None))
+                    for child, ref in zip(
+                        event['children'], event['parent_references'], strict=True
+                    )
+                ]
             else:
                 parts = target[2]
                 if event['version'] == 4:
@@ -54,6 +63,10 @@ def _round_lineage(unit_ids, events):
             active.update(dict(zip(event['children'], parts, strict=True)))
         elif operation not in ('label', 'metadata_policy'):
             raise ValueError('Unsupported parent-history journal operation.')
+        if operation in ('merge', 'threshold_split', 'restore_parents'):
+            children = [event['target']] if operation == 'merge' else event['children']
+            for child in children:
+                local[index, child] = active[child]
     return active
 
 
