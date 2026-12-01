@@ -4,6 +4,7 @@ from collections import OrderedDict
 from sys import getsizeof
 
 import numpy as np
+from matplotlib.layout_engine import LayoutEngine
 from phylib.utils import Bunch, connect, unconnect
 
 from phy.cluster.views import ManualClusteringView
@@ -14,10 +15,29 @@ from phy.utils.color import selected_cluster_color
 from .refractory_service import RefractoryService
 
 
+class _StabilityCanvas(PlotCanvasMpl):
+    # Opt out before even the initial default axis is configured.
+    legacy_navigation = False
+
+
+class _StabilityLayout(LayoutEngine):
+    """Measure decorations before rendering, without scheduling another draw."""
+
+    _adjust_compatible = False
+    _colorbar_gridspec = False
+
+    def __init__(self, view):
+        super().__init__()
+        self.view = view
+
+    def execute(self, figure):
+        self.view._fit_layout(figure.canvas.get_renderer())
+
+
 class UnitStabilityView(ManualClusteringView):
     """Compare exact rates and available source trends for selected units."""
 
-    plot_canvas_class = PlotCanvasMpl
+    plot_canvas_class = _StabilityCanvas
     # Apply the display limit locally, retaining the full presentation selection.
     max_n_clusters = 0
     defer_hidden_updates = True
@@ -57,7 +77,211 @@ class UnitStabilityView(ManualClusteringView):
         self._bounded_revision = getattr(
             getattr(controller, 'bounded_session', None), 'membership_revision', None
         )
-        self._footer = self.canvas.figure.text(0.12, 0.025, '', fontsize=8)
+        self._footer = self.canvas.figure.text(0, 0, '', fontsize=8, va='bottom')
+        self._home = {}
+        self._navigated = False
+        self._drag = None
+        self._navigation_connections = [
+            self.canvas.canvas.mpl_connect(event, handler)
+            for event, handler in (
+                ('scroll_event', self._scroll),
+                ('button_press_event', self._press),
+                ('motion_notify_event', self._motion),
+                ('button_release_event', self._release),
+                ('close_event', self._disconnect_navigation),
+            )
+        ]
+        self.canvas.figure.set_layout_engine(_StabilityLayout(self))
+
+    def _limits(self):
+        return {ax: (ax.get_xlim(), ax.get_ylim()) for ax in self.canvas.iter_ax()}
+
+    def _restore_limits(self, limits):
+        axes = list(self.canvas.iter_ax())
+        axes[0].set_xlim(limits[axes[0]][0])
+        for ax in axes:
+            ax.set_ylim(limits[ax][1])
+
+    def _navigation_draw(self):
+        self._rp_background = None
+        self.canvas.canvas.draw_idle()
+
+    def _event_axis(self, event):
+        ax = event.inaxes
+        return (
+            ax
+            if not self._closed
+            and not event.key
+            and ax in self.canvas.axes.flat
+            and ax.get_visible()
+            and ax.axison
+            and event.xdata is not None
+            and event.ydata is not None
+            else None
+        )
+
+    @staticmethod
+    def _scaled(limits, anchor, scale):
+        return anchor + (np.asarray(limits) - anchor) * scale
+
+    def _scroll(self, event):
+        ax = self._event_axis(event)
+        if ax is None or not np.isfinite(event.step) or not event.step:
+            return
+        self._drag = None
+        self._navigated = True
+        scale = 1.3 ** -np.clip(event.step, -20, 20)
+        ax.set_xlim(self._scaled(ax.get_xlim(), event.xdata, scale))
+        ax.set_ylim(self._scaled(ax.get_ylim(), event.ydata, scale))
+        self._navigation_draw()
+
+    def _press(self, event):
+        self._drag = None
+        ax = self._event_axis(event)
+        if ax is None or event.button not in (1, 3):
+            return
+        if event.dblclick:
+            if self._home:
+                ax.set_xlim(self._home[ax][0])
+                ax.set_ylim(self._home[ax][1])
+                self._navigated = any(
+                    other.get_ylim() != self._home[other][1] for other in self.canvas.iter_ax()
+                )
+                self._navigation_draw()
+            return
+        self._drag = Bunch(
+            ax=ax,
+            button=event.button,
+            x=event.x,
+            y=event.y,
+            anchor=(event.xdata, event.ydata),
+            limits=(ax.get_xlim(), ax.get_ylim()),
+            size=(ax.bbox.width, ax.bbox.height),
+        )
+
+    def _motion(self, event):
+        drag = self._drag
+        if drag is None:
+            return
+        if self._closed or event.key or not drag.ax.get_visible():
+            self._drag = None
+            return
+        if event.x is None or event.y is None:
+            return
+        delta = np.array([event.x - drag.x, event.y - drag.y]) / drag.size
+        if not np.all(np.isfinite(delta)):
+            return
+        self._navigated = True
+        for index, setter in enumerate((drag.ax.set_xlim, drag.ax.set_ylim)):
+            limits = drag.limits[index]
+            if drag.button == 1:
+                setter(np.asarray(limits) - delta[index] * np.diff(limits)[0])
+            else:
+                setter(
+                    self._scaled(
+                        limits, drag.anchor[index], np.exp(np.clip(-2 * delta[index], -20, 20))
+                    )
+                )
+        self._navigation_draw()
+
+    def _release(self, event):
+        self._drag = None
+
+    def _disconnect_navigation(self, event=None):
+        self._drag = None
+        for connection in self._navigation_connections:
+            self.canvas.canvas.mpl_disconnect(connection)
+        self._navigation_connections.clear()
+
+    @staticmethod
+    def _wrap_text(text, width, renderer):
+        """Wrap using font measurements, retaining explicit line breaks."""
+        current = text.get_text()
+        source = (
+            getattr(text, '_stability_source', current)
+            if current == getattr(text, '_stability_wrapped', None)
+            else current
+        )
+        text._stability_source = source
+        lines = []
+        for paragraph in source.split('\n'):
+            line = ''
+            for word in paragraph.split():
+                candidate = f'{line} {word}'.strip()
+                measured = renderer.get_text_width_height_descent(
+                    candidate, text.get_fontproperties(), ismath=False
+                )[0]
+                if line and measured > width:
+                    lines.append(line)
+                    line = word
+                else:
+                    line = candidate
+            lines.append(line)
+        text._stability_wrapped = '\n'.join(lines)
+        text.set_text(text._stability_wrapped)
+
+    def _fit_layout(self, renderer):
+        """Use physical margins and measured tick/label/title extents on existing axes."""
+        figure = self.canvas.figure
+        width, height = figure.bbox.size
+        pad = renderer.points_to_pixels(4)
+        axes = [ax for ax in self.canvas.iter_ax() if ax.get_visible()]
+        if not axes or min(width, height) <= 2 * pad:
+            return
+        self._rp_background = None
+        # Re-measure after position changes: tick locators can change with panel size.
+        for _ in range(3):
+            left = right = pad
+            below, above = [], []
+            for ax in axes:
+                box = ax.bbox
+                decorations = [axis.get_tightbbox(renderer) for axis in (ax.xaxis, ax.yaxis)]
+                decorations += [ax.title.get_window_extent(renderer)] if ax.get_title() else []
+                decorations = [bbox for bbox in decorations if bbox is not None]
+                horizontal = decorations[:2]
+                left = max([left] + [box.x0 - bbox.x0 + pad for bbox in horizontal])
+                right = max([right] + [bbox.x1 - box.x1 + pad for bbox in horizontal])
+                below.append(max([pad] + [box.y0 - b.y0 for b in decorations]))
+                above.append(max([pad] + [b.y1 - box.y1 for b in decorations]))
+            # Keep a usable panel even in a dock smaller than its decorations.
+            left = min(left, width * 0.45)
+            right = min(right, width * 0.25)
+            available_width = max(1, width - left - right)
+            for ax in axes:
+                self._wrap_text(ax.title, available_width, renderer)
+                for text in ax.texts:
+                    self._wrap_text(text, available_width * 0.96, renderer)
+            self._wrap_text(self._footer, width - 2 * pad, renderer)
+            footer_height = (
+                self._footer.get_window_extent(renderer).height + pad
+                if self._footer.get_text()
+                else 0
+            )
+            self._footer.set_position((pad / width, pad / height))
+            panel_height = max(
+                1,
+                (
+                    height
+                    - 2 * pad
+                    - footer_height
+                    - sum(below)
+                    - sum(above)
+                    - pad * (len(axes) - 1)
+                )
+                / len(axes),
+            )
+            top = height - pad
+            for ax, bottom_margin, top_margin in zip(axes, below, above):
+                top -= top_margin
+                ax.set_position(
+                    (
+                        left / width,
+                        (top - panel_height) / height,
+                        available_width / width,
+                        panel_height / height,
+                    )
+                )
+                top -= panel_height + bottom_margin + pad
 
     def _array(self, name):
         if name not in self._summary_arrays:
@@ -357,35 +581,29 @@ class UnitStabilityView(ManualClusteringView):
             if metric != 'refractory':
                 ax.clear()
             ax.set_visible(metric in visible)
+        self._drag = None
         for index, metric in enumerate(visible):
             ax = axes[self._metrics.index(metric)]
-            height = 0.76 / len(visible)
-            ax.set_position(
-                [
-                    0.12,
-                    0.15 + (len(visible) - 1 - index) * height,
-                    0.84,
-                    height * (0.84 if len(visible) > 1 else 1),
-                ]
-            )
+            ax.set_xlabel('Elapsed acquisition clock (hours)' if index == len(visible) - 1 else '')
             ax.tick_params(axis='x', labelbottom=index == len(visible) - 1)
-            if index == len(visible) - 1:
-                ax.set_xlabel('Elapsed acquisition clock (hours)')
         return axes
 
     def plot(self, **kwargs):
+        saved = self._limits() if self._navigated else None
+        previous_home = self._home
+        previously_visible = {ax for ax in self.canvas.iter_ax() if ax.get_visible()}
         visible = [metric for metric in self._metrics if getattr(self, f'show_{metric}')]
         axes = self._layout_axes(visible)
         self._footer.set_text('')
+        self._footer._stability_source = ''
         # Reuse an existing axis for the explicitly empty panel.
         if not visible:
             axes[0].set_visible(True)
-            axes[0].set_position([0.12, 0.15, 0.84, 0.76])
             axes[0].set_axis_off()
             axes[0].text(
                 0.02,
                 0.6,
-                'No metrics enabled. Use Show firing rate, amplitude or depth.',
+                'No metrics enabled.\nUse the Show metric controls.',
                 transform=axes[0].transAxes,
             )
         else:
@@ -501,6 +719,7 @@ class UnitStabilityView(ManualClusteringView):
             )
             if visible[0] != 'refractory':
                 first_ax.set_title(provenance, fontsize=9)
+                first_ax.title._stability_source = provenance
             if notes and visible[0] != 'refractory':
                 first_ax.text(
                     0.02,
@@ -510,6 +729,7 @@ class UnitStabilityView(ManualClusteringView):
                     va='top',
                     fontsize=8,
                 )
+        self._footer._stability_source = self._footer.get_text()
         self.update_status()
         self._rp.request(
             self.displayed_ids,
@@ -517,7 +737,19 @@ class UnitStabilityView(ManualClusteringView):
         )
         if self.show_refractory:
             axes[3].set_xlim(*self._refractory_xlim())
+            axes[3].set_ylim(0, 100)
         self._update_refractory(draw=False)
+        self._home = self._limits()
+        for ax in axes:
+            if saved is not None and ax in previous_home:
+                # Plot may temporarily clear pending RP evidence. Keep the latest
+                # home received from async results until selection changes.
+                new_y = self._home[ax][1]
+                self._home[ax] = previous_home[ax]
+                if ax not in previously_visible and ax.get_visible() and ax is not axes[3]:
+                    self._home[ax] = (previous_home[ax][0], new_y)
+        if saved is not None:
+            self._restore_limits(saved)
         self.canvas.update()
 
     def _refractory_xlim(self):
@@ -595,7 +827,7 @@ class UnitStabilityView(ManualClusteringView):
         if ready:
             right = max(self._refractory_xlim()[1], max(r['window_centres_h'][-1] for r in ready))
             limits = (self._common().edges[0] / 3600, right)
-            if ax.get_xlim() != limits:
+            if (not self._navigated or not draw) and ax.get_xlim() != limits:
                 ax.set_xlim(*limits)
                 self._rp_background = None
             finite_min = min(
@@ -607,7 +839,7 @@ class UnitStabilityView(ManualClusteringView):
                 default=0,
             )
             limits = (min(0, 100 * finite_min), 100)
-            if ax.get_ylim() != limits:
+            if (not self._navigated or not draw) and ax.get_ylim() != limits:
                 ax.set_ylim(*limits)
                 self._rp_background = None
         failures = [
@@ -621,6 +853,13 @@ class UnitStabilityView(ManualClusteringView):
             note = 'RP unavailable in windows with fewer than 1,000 post-dedup spikes.'
         self._rp_note.set_text(note)
         if draw:
+            # Refresh home from async evidence without adopting the user's zoom.
+            if ready:
+                for other in self._home:
+                    self._home[other] = (
+                        (self._common().edges[0] / 3600, right),
+                        (min(0, 100 * finite_min), 100) if other is ax else self._home[other][1],
+                    )
             if self._rp_background is not None:
                 self._draw_refractory_artists()
             else:
@@ -646,6 +885,9 @@ class UnitStabilityView(ManualClusteringView):
             supervisor = self.controller.supervisor
             cluster_ids = supervisor.selected
             self._update_cluster_color_indices(supervisor, cluster_ids)
+        if tuple(cluster_ids or ()) != tuple(self.cluster_ids):
+            self._navigated = False
+            self._drag = None
         self.cluster_ids = tuple(cluster_ids or ())
         selected = set(self.displayed_ids)
         self._selected_summaries = OrderedDict(
@@ -720,6 +962,8 @@ class UnitStabilityView(ManualClusteringView):
         self._selected_summaries.clear()
 
     def _release_cache(self):
+        self._disconnect_navigation()
+        self.canvas.figure.set_layout_engine(None)
         self._rp.close()
         self.canvas.canvas.mpl_disconnect(self._rp_draw_connection)
         self._rp_background = None

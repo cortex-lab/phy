@@ -5,10 +5,12 @@ from types import MappingProxyType
 
 import numpy as np
 import pytest
+from matplotlib.backend_bases import MouseEvent
 from phylib.utils import Bunch
 
 from phy.apps.large_recording.stability import UnitStabilityView
 from phy.apps.large_recording.tests.test_adapter import make_controller
+from phy.plot.plot import PlotCanvasMpl
 from phy.utils.color import selected_cluster_color
 
 
@@ -130,6 +132,195 @@ def test_refractory_blit_reuses_artists_and_recaptures_after_resize(summary_view
     np.testing.assert_array_equal(rp_line.get_ydata(), [30])
 
 
+def _mouse(view, name, ax=None, fraction=(0.4, 0.6), **kwargs):
+    canvas = view.canvas.canvas
+    x, y = ax.transAxes.transform(fraction) if ax is not None else (-10, -10)
+    event = MouseEvent(name, canvas, x, y, **kwargs)
+    canvas.callbacks.process(name, event)
+    return event
+
+
+def test_navigation_wheel_drag_and_reset_without_source_work(summary_view, monkeypatch):
+    view = summary_view
+    view.on_select([1])
+    axes = list(view.canvas.iter_ax())
+    canvas = view.canvas.canvas
+    canvas.draw()
+    home = view._limits()
+    scroll_handlers = [
+        callback() for callback in canvas.callbacks.callbacks['scroll_event'].values()
+    ]
+    assert scroll_handlers.count(view._scroll) == 1
+    assert not any('config_ax' in handler.__qualname__ for handler in scroll_handlers)
+    rp_artists = (view._rp_lines[1], view._rp_note)
+    for name in ('_array', 'get_data', 'get_display_data'):
+        monkeypatch.setattr(view, name, lambda *a, **k: pytest.fail('Navigation read data'))
+    monkeypatch.setattr(
+        view._rp, 'request', lambda *a, **k: pytest.fail('Navigation requested RP')
+    )
+    event = _mouse(view, 'scroll_event', axes[1], button='up', step=1)
+    for ax in axes:
+        np.testing.assert_allclose(
+            ax.get_xlim(), event.xdata + (np.array(home[ax][0]) - event.xdata) / 1.3
+        )
+        expected = (
+            event.ydata + (np.array(home[ax][1]) - event.ydata) / 1.3
+            if ax is axes[1]
+            else home[ax][1]
+        )
+        np.testing.assert_allclose(ax.get_ylim(), expected)
+    assert view._rp_background is None  # Redraw must recapture, never reuse the old buffer.
+    canvas.draw()
+    assert view._rp_background is not None or not view._rp_blit
+    before = view._limits()
+    _mouse(view, 'scroll_event', axes[1], button='up', step=1, key='control')
+    assert view._limits() == before
+    for button in (1, 3):
+        before = view._limits()
+        press = _mouse(view, 'button_press_event', axes[0], button=button)
+        drag = view._drag
+        move = _mouse(view, 'motion_notify_event', axes[0], fraction=(0.55, 0.7), button=button)
+        delta = np.array([move.x - press.x, move.y - press.y]) / drag.size
+        for index, limits in enumerate(before[axes[0]]):
+            expected = (
+                np.array(limits) - delta[index] * np.diff(limits)[0]
+                if button == 1
+                else drag.anchor[index]
+                + (np.array(limits) - drag.anchor[index]) * np.exp(-2 * delta[index])
+            )
+            np.testing.assert_allclose(view._limits()[axes[0]][index], expected)
+        for ax in axes[1:]:
+            np.testing.assert_allclose(ax.get_xlim(), axes[0].get_xlim())
+            np.testing.assert_allclose(ax.get_ylim(), before[ax][1])
+        _mouse(view, 'button_release_event', button=button)
+        assert view._drag is None
+    _mouse(view, 'button_press_event', axes[0], button=1, dblclick=True)
+    for ax in axes:
+        np.testing.assert_allclose(ax.get_xlim(), home[ax][0])
+    np.testing.assert_allclose(axes[0].get_ylim(), home[axes[0]][1])
+    np.testing.assert_allclose(axes[1].get_ylim(), before[axes[1]][1])
+    assert (view._rp_lines[1], view._rp_note) == rp_artists
+
+
+def test_navigation_limits_survive_plot_async_and_toggles(summary_view):
+    view = summary_view
+    view.on_select([1])
+    axes = list(view.canvas.iter_ax())
+    view.canvas.canvas.draw()
+    _mouse(view, 'scroll_event', axes[3], button='up', step=2)
+    saved = view._limits()
+    rp_line, rp_note = view._rp_lines[1], view._rp_note
+    for _ in range(2):
+        view.plot()
+        assert view._limits() == saved
+        view._rp.results = {
+            1: {
+                'status': 'ready',
+                'window_centres_h': np.array([4.0]),
+                'contamination': np.array([-0.2]),
+            }
+        }
+        view._rp.changed.emit()
+        assert view._limits() == saved
+    view.toggle_refractory(False)
+    assert view._limits() == saved
+    view.toggle_refractory(True)
+    assert view._limits() == saved
+    assert view._rp_lines[1] is rp_line and view._rp_note is rp_note
+    _mouse(view, 'button_press_event', axes[3], button=1, dblclick=True)
+    np.testing.assert_allclose(axes[3].get_xlim(), [0, 4])
+    np.testing.assert_allclose(axes[3].get_ylim(), [-20, 100])
+    view.on_select([2])
+    assert not view._navigated
+    np.testing.assert_allclose(axes[0].get_xlim(), [0, 25 / 3600])
+
+
+def test_navigation_teardown_and_hidden_panels(summary_view):
+    view = summary_view
+    view.on_select([1])
+    ax = next(view.canvas.iter_ax())
+    view.canvas.canvas.draw()
+    _mouse(view, 'button_press_event', ax, button=1)
+    view.toggle_firing_rate(False)
+    assert view._drag is None
+    before = view._limits()
+    _mouse(view, 'scroll_event', button='up', step=1)
+    assert view._limits() == before
+    ax = list(view.canvas.iter_ax())[1]
+    _mouse(view, 'button_press_event', ax, button=1)
+    _mouse(view, 'motion_notify_event', ax, fraction=(0.5, 0.7), key='shift')
+    assert view._drag is None
+    assert view._limits() == before
+    _mouse(view, 'button_press_event', ax, button=3)
+    connections = tuple(view._navigation_connections)
+    view.close()
+    assert view._drag is None and not view._navigation_connections
+    assert view.canvas.figure.get_layout_engine() is None
+    assert all(
+        cid not in callbacks
+        for callbacks in view.canvas.canvas.callbacks.callbacks.values()
+        for cid in connections
+    )
+    view._disconnect_navigation()  # Repeated cleanup is harmless.
+
+
+@pytest.mark.parametrize('size,dpi', [((3.2, 6), 100), ((8, 8), 100), ((5, 6), 160)])
+def test_all_metric_layouts_fit_renderer(summary_view, size, dpi):
+    view = summary_view
+    view.on_select([1, 2, 3])
+    figure = view.canvas.figure
+    figure.set_size_inches(*size)
+    figure.set_dpi(dpi)
+    axes = list(view.canvas.iter_ax())
+    callbacks = {key: tuple(value) for key, value in figure.canvas.callbacks.callbacks.items()}
+    rp_artists = tuple(axes[3].get_children())
+    for combination in product((False, True), repeat=4):
+        for metric, enabled in zip(view._metrics, combination):
+            setattr(view, f'show_{metric}', enabled)
+        view.plot()
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        boxes = []
+        for ax in axes:
+            if ax.get_visible() and ax.axison:
+                box = ax.get_tightbbox(renderer)
+                assert box.x0 >= -1 and box.x1 <= figure.bbox.width + 1, (
+                    combination, [(text.get_text(), text.get_window_extent(renderer).bounds)
+                                  for text in [ax.title, ax.xaxis.label, *ax.texts]]
+                )
+                assert box.y0 >= -1 and box.y1 <= figure.bbox.height + 1
+                boxes.append(box)
+        assert all(top.y0 >= bottom.y1 for top, bottom in zip(boxes, boxes[1:]))
+        if view._footer.get_text():
+            footer = view._footer.get_window_extent(renderer)
+            assert footer.x1 <= figure.bbox.width + 1 and footer.y0 >= 0
+            assert not boxes or boxes[-1].y0 >= footer.y1
+        assert tuple(axes[3].get_children()) == rp_artists
+        assert {
+            key: tuple(value) for key, value in figure.canvas.callbacks.callbacks.items()
+        } == callbacks
+
+
+def test_default_mpl_canvas_keeps_legacy_navigation(qtbot):
+    canvas = PlotCanvasMpl()
+    try:
+        canvas.show()
+        assert canvas.legacy_navigation
+        assert canvas.nav.mode.name == 'PAN'
+        handlers = [
+            callback() for callback in canvas.canvas.callbacks.callbacks['scroll_event'].values()
+        ]
+        assert sum('config_ax' in handler.__qualname__ for handler in handlers) == 1
+        ax = next(canvas.iter_ax())
+        limits = ax.get_xlim()
+        x, y = ax.transAxes.transform((0.5, 0.5))
+        event = MouseEvent('scroll_event', canvas.canvas, x, y, button='up', step=1)
+        canvas.canvas.callbacks.process('scroll_event', event)
+        assert np.diff(ax.get_xlim())[0] == pytest.approx(np.diff(limits)[0] / 1.3)
+    finally:
+        canvas.close()
+
+
 def test_weighted_merged_trends_and_pending_do_not_hide_valid_units(summary_view):
     view = summary_view
     merged = view.get_data(4)
@@ -182,9 +373,7 @@ def test_lazy_metrics_selected_cache_and_all_toggle_layouts(summary_view, monkey
                 assert len(visible) == sum(combination)
                 assert visible[-1].get_xlabel() == 'Elapsed acquisition clock (hours)'
                 assert all(not ax.get_xlabel() for ax in visible[:-1])
-                assert visible[0].get_position().y1 == pytest.approx(
-                    0.91 if len(visible) == 1 else 0.15 + 0.76 - 0.16 * 0.76 / len(visible)
-                )
+                assert visible[0].get_position().y1 < 1
             else:
                 assert any('No metrics enabled' in t.get_text() for t in visible[0].texts)
     assert view.state.show_depth
