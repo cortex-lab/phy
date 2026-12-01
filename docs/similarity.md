@@ -1,7 +1,7 @@
 # Cluster similarity
 
 The Similarity View ranks clusters that may be useful to compare with the
-cluster selected in the Cluster View. It is a navigation aid: a high score is
+clusters selected in the Cluster View or staged in Merge Mode. It is a navigation aid: a high score is
 not, by itself, evidence that two clusters should be merged. Always inspect the
 waveforms, correlograms, amplitudes, firing stability, and refractory-period
 violations before merging.
@@ -32,6 +32,30 @@ session.
 The default function sorts by decreasing score and returns at most 100
 clusters. Sorting and filtering in the Similarity View can further change which
 rows are visible.
+
+## Comparing several selected clusters
+
+For several primary or staged clusters, phy combines each cluster's candidate
+list and removes the selected clusters themselves. A candidate's score is its
+best similarity to any selected member; the **Closest to** column identifies
+that member. The built-in template metric rescores the combined candidates
+before ranking them, using the full numeric scores rather than the rounded
+values shown in the table. Equal scores use cluster ID order; a closest-member
+tie uses the smaller member ID.
+
+One selected cluster retains the existing candidate list and order. The combined
+template list covers the union of each member's first 100 candidates, rather
+than every possible cluster. Custom scalar similarity plugins remain supported;
+their combined scores use the finite values the plugin supplies.
+
+Ctrl+Space selects from the currently visible list, respecting the chosen sort,
+filters, and noise/MUA skipping. Selecting Similarity rows for comparison does
+not expand discovery again: they become discovery members when moved into the
+Merge workspace. The explicit reference and its color remain unchanged.
+
+In a bounded recording, template membership comes from retained evidence, as
+before. Full-recording spike counts or correlograms do not change the similarity
+metric into a full-source template estimate.
 
 If `similar_templates.npy` is absent, phylib supplies an all-zero matrix. The
 Similarity View can still open, but the tied zero scores provide no meaningful

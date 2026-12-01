@@ -267,6 +267,13 @@ prepared resolution; it never changes preparation's default bin size.
 
 ## Prepare bounded evidence
 
+Unit Stability fits its axes to the available dock, keeping room for titles,
+tick labels, and status text. The time axis is shared across visible panels:
+wheel zoom anchors at the cursor, left-drag pans, right-drag zooms, and a double
+click restores the home limits. Vertical navigation affects the hovered panel.
+New background RP results preserve the current zoom. Navigation uses the
+already loaded curves and does not request new source summaries.
+
 Run `prepare-large` with the source `params.py` and a new output directory:
 
 ```bash

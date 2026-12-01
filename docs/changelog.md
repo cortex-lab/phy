@@ -13,6 +13,14 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Combine Similarity candidates across primary or staged units, rank by each
+  candidate's best matching member, and show that member in **Closest to**.
+  Ctrl+Space follows the combined visible list while preserving reference colors
+  and scalar plugin interfaces.
+- Fit Unit Stability panels to their dock and add shared-time cursor zoom, drag
+  pan/zoom, and double-click reset. Background RP updates preserve navigation;
+  one wheel event no longer applies once per panel.
+
 - RP summary builds retain only counters and shared exposure, with batches sized
   to the configured memory budget. `prepare-large` checks RP budgets before
   constructing the package and exposes `--rp-summary-memory-bytes`; both build
