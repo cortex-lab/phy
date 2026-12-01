@@ -152,12 +152,33 @@ uv pip install --editable ..\phylib
 These commands create the same editable development environment as the Linux and
 macOS instructions.
 
+### Read a SpikeInterface recording
+
+This capability currently requires the latest phylib source; released phylib
+2.7.1 does not include it. After installing the source checkouts above, install
+SpikeInterface into the same environment:
+
+```bash
+uv pip install --editable "../phylib[spikeinterface]"
+uv run --no-sync phy template-gui /path/to/output/params.py
+```
+
+In PowerShell, the editable path can also be written as
+`"..\phylib[spikeinterface]"`. Use `uv run --no-sync` after the override;
+ordinary `uv run` or `uv sync` can restore the released phylib from the lockfile.
+After syncing, reinstall the editable override before using this feature.
+
+See [SpikeInterface recordings](dataset.md#spikeinterface-recordings) for the
+input format and channel mapping requirements. For a recording without a sorting
+export, use `uv run --no-sync phy trace-gui /path/to/recording.json` or supply a
+saved `.zarr` recording directory.
+
 ### Verify which source is running
 
 Run the following commands from either operating system:
 
 ```bash
-uv run phy --version
+uv run --no-sync phy --version
 uv pip show phy phylib
 git log -1 --oneline
 git -C ../phylib log -1 --oneline
@@ -205,6 +226,19 @@ offscreen platform; Linux GUI tests also need the display and OpenGL setup
 recorded in the CI workflow. Use `uv run --no-sync` and
 `make test-full UV_RUN="uv run --no-sync"` when intentionally preserving an
 editable phylib source override. After another `uv sync`, reinstall that override.
+
+The hardened configuration/cache compatibility job also tests the merged phylib
+changes before their next package release. To reproduce that job after syncing:
+
+```bash
+uv pip install --python .venv "phylib @ git+https://github.com/cortex-lab/phylib.git@86216fbd50fbb35a9b17662a452ef6625fcb1439"
+uv run --no-sync pytest --no-cov phy/apps/tests/test_config_execution.py phy/apps/tests/test_trace_prefetch.py phy/utils/tests/test_context.py
+```
+
+Use `uv run --no-sync` for subsequent commands to retain this exact override.
+This pin is a development/CI dependency, not a published minimum-version bump.
+Before releasing these changes, require a published phylib version containing
+both configuration and pickle changes and update the lockfile accordingly.
 
 ## Start phy
 

@@ -2034,7 +2034,7 @@ Restore a visual order by name, tolerating changed plugin columns.
 #### Table.set_selected_ids
 
 
-**`Table.set_selected_ids(self, ids)`**
+**`Table.set_selected_ids(self, ids, *, _invalidate_pending=True)`**
 
 Project selected row IDs without emitting a selection event.
 
@@ -7044,7 +7044,7 @@ Restore a visual order by name, tolerating changed plugin columns.
 #### ClusterView.set_selected_ids
 
 
-**`ClusterView.set_selected_ids(self, ids)`**
+**`ClusterView.set_selected_ids(self, ids, *, _invalidate_pending=True)`**
 
 Project selected row IDs without emitting a selection event.
 
@@ -10005,7 +10005,7 @@ Restore a visual order by name, tolerating changed plugin columns.
 #### SimilarityView.set_selected_ids
 
 
-**`SimilarityView.set_selected_ids(self, ids)`**
+**`SimilarityView.set_selected_ids(self, ids, *, _invalidate_pending=True)`**
 
 Project selected row IDs without emitting a selection event.
 
@@ -10388,6 +10388,7 @@ Reset the wizard.
 Save the manual clustering back to disk.
 
 This method emits the `save_clustering(spike_clusters, groups, *labels)` event.
+After every save step succeeds, it emits `curation_saved`.
 It is up to the caller to react to this event and save the data to disk.
 
 ---
@@ -10407,6 +10408,15 @@ Select a list of clusters.
 **`Supervisor.select_first_similar(self, n=None, callback=None)`**
 
 Select N eligible similar clusters, advancing after the current selection.
+
+---
+
+#### Supervisor.select_previous_similar
+
+
+**`Supervisor.select_previous_similar(self, callback=None)`**
+
+Select the preceding batch of eligible similar clusters in visible order.
 
 ---
 
@@ -11031,6 +11041,18 @@ Go to end of the recording.
 
 ---
 
+#### TraceImageView.go_to_next_short_isi
+
+
+**`TraceImageView.go_to_next_short_isi(self)`**
+
+Jump to the next short-ISI pair in the first selected cluster.
+
+Use the first open CorrelogramView's refractory period. Jump to the first
+spike of a pair with a strictly shorter interval, wrapping at the end.
+
+---
+
 #### TraceImageView.go_to_next_spike
 
 
@@ -11194,7 +11216,7 @@ are saved in `~/.phy/screenshots/`.
 #### TraceImageView.set_interval
 
 
-**`TraceImageView.set_interval(self, interval=None)`**
+**`TraceImageView.set_interval(self, interval=None, *, navigation=None)`**
 
 Display the traces and spikes in a given interval.
 
@@ -11255,6 +11277,15 @@ Toggle automatic scaling of the traces.
 **`TraceImageView.toggle_auto_update(self, checked)`**
 
 When on, the view is automatically updated when the cluster selection changes.
+
+---
+
+#### TraceImageView.toggle_background_prefetch
+
+
+**`TraceImageView.toggle_background_prefetch(self, checked)`**
+
+Allow background lookahead for this view until the GUI is closed.
 
 ---
 
@@ -11538,6 +11569,18 @@ Go to end of the recording.
 
 ---
 
+#### TraceView.go_to_next_short_isi
+
+
+**`TraceView.go_to_next_short_isi(self)`**
+
+Jump to the next short-ISI pair in the first selected cluster.
+
+Use the first open CorrelogramView's refractory period. Jump to the first
+spike of a pair with a strictly shorter interval, wrapping at the end.
+
+---
+
 #### TraceView.go_to_next_spike
 
 
@@ -11701,7 +11744,7 @@ are saved in `~/.phy/screenshots/`.
 #### TraceView.set_interval
 
 
-**`TraceView.set_interval(self, interval=None)`**
+**`TraceView.set_interval(self, interval=None, *, navigation=None)`**
 
 Display the traces and spikes in a given interval.
 
@@ -11762,6 +11805,15 @@ Toggle automatic scaling of the traces.
 **`TraceView.toggle_auto_update(self, checked)`**
 
 When on, the view is automatically updated when the cluster selection changes.
+
+---
+
+#### TraceView.toggle_background_prefetch
+
+
+**`TraceView.toggle_background_prefetch(self, checked)`**
+
+Allow background lookahead for this view until the GUI is closed.
 
 ---
 
@@ -13008,7 +13060,7 @@ Return a TemplateModel instance from a path to a `params.py` file.
 #### phy.apps.template.template_describe
 
 
-**`phy.apps.template.template_describe(params_path)`**
+**`phy.apps.template.template_describe(params_path, *, allow_python_execution=False)`**
 
 Describe a template dataset.
 
@@ -13017,7 +13069,7 @@ Describe a template dataset.
 #### phy.apps.template.template_gui
 
 
-**`phy.apps.template.template_gui(params_path, **kwargs)`**
+**`phy.apps.template.template_gui(params_path, *, allow_python_execution=False, **kwargs)`**
 
 Launch the Template GUI.
 

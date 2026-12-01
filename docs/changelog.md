@@ -13,10 +13,54 @@ behavior they verify rather than listed separately.
 
 ### Documentation
 
+- Added software citation metadata for GitHub's “Cite this repository” option.
 - Documented uv-first installation of exact previous phy releases in separate
   environments, including how to intentionally replace a tool installation.
 
 ### Added
+
+- Expose `--allow-python-execution` for trusted legacy `params.py` files in
+  template, trace, waveform-extraction, and ALF-conversion commands when using
+  phylib's new configuration API. Unsupported configurations are never retried
+  automatically. Document version requirements and pickle cache migration;
+  rejected pickle caches report their path and remain on disk. Trace-prefetch
+  cleanup also tolerates docks already destroyed during GUI teardown.
+
+- Cluster View shows how many clusters match the filter alongside the total.
+- Select the preceding Similarity View batch with `Control+Shift+Space`, using
+  the same saved batch size as `Control+Space`.
+- Drag the blue reference row anywhere in Merge View while preserving its
+  reference identity and color. Scientific views follow the reordered rows.
+
+- Added session-only, opt-in background lookahead for TraceView and TraceImageView
+  with supporting phylib readers. Explicit scrolling hints share the reader cache
+  without enabling speculation during waveform reads. Added an accepted `closed`
+  GUI event so cancelling a save prompt preserves navigation resources.
+
+- Documented SpikeInterface JSON/Zarr recordings with current phylib source and
+  added GUI integration coverage. Standalone TraceGUI accepts string paths and
+  preserves every binary part listed in `params.py`, with clear errors for empty
+  or unsupported inputs.
+
+- Explain Linux OpenGL context lookup failures once instead of leaving only
+  debug messages. Existing backend selection remains unchanged. Document a
+  verified Chromebook workaround, add a matched `xcb-glx` diagnostic experiment,
+  and check selection redraws without screenshot-triggered updates.
+
+- Record phy/phylib versions, checkout revisions and UTC timestamps in `phy.log`
+  at startup and in dataset-local `phy_curation_history.jsonl` after successful
+  curation saves. `phy --version` now identifies the phy checkout itself.
+
+- Added a standalone graphics diagnostic with embedded coding-agent instructions,
+  selectable probes, synthetic selection tests and screenshots, crash/hang logs,
+  and incremental workspaces for a shareable ZIP report. It runs against existing
+  phy installations without requiring a new release. Frame history, exposure,
+  context, and input traces distinguish rendering anomalies from invalid test
+  conditions; controlled-fault tests validate these classifications.
+
+- Jump to the next short-ISI spike pair in the Trace View with
+  `Shift+Alt+PageDown`, using the first open Correlogram View's refractory period
+  and all spikes from the first selected cluster.
 
 - Right-clicking a correlogram transfers its row cluster between the primary and
   Similarity roles. This also works during Merge mode and proposition review;
@@ -85,6 +129,26 @@ behavior they verify rather than listed separately.
 
 ### Fixed
 
+- Require PyQt5-sip 12.20.1 or later to avoid native shutdown crashes when
+  Qt cleanup callbacks create or destroy wrapped objects.
+
+- Settle pending table selections before curation actions and discard obsolete
+  candidate updates after reference changes. Moving the final selected cluster
+  to a quality group clears Similarity View before subsequent batch selection.
+- Keep correlogram chance baselines visible when they exceed histogram counts.
+
+- Clean up synthetic scene windows before the graphics diagnostic exits, including
+  failed probes, instead of leaving native Qt window destruction to interpreter shutdown.
+
+- Fit the Amplitude View to every finite displayed amplitude of the selected
+  clusters, with padding, instead of clipping the outer percentiles. Background
+  outliers no longer compress selected traces; existing spike budgets still apply.
+
+- Order Trace Image View channels by their physical positions, matching Trace View
+  even when the recording stores channels in a different order.
+- Treat a spike gap exactly at the Correlogram View's refractory threshold as
+  non-qualifying when navigating short ISIs, even if millisecond-to-sample
+  conversion rounds the threshold slightly upward.
 - Allow narrow dock layouts in Merge mode, hide the non-functional Merge View
   sort indicator, and keep long cluster IDs visible in Correlogram View as the
   view is resized.
@@ -139,6 +203,9 @@ behavior they verify rather than listed separately.
   appears after channel 10.
 
 ### Changed
+
+- Remove `pip` and `setuptools` from runtime dependencies; the embedded console
+  continues to receive `ipykernel` through `qtconsole`.
 
 - Load cluster-label columns in one silent bulk operation, avoiding duplicate
   metadata assignment and thousands of unnecessary undo-event scans at startup.

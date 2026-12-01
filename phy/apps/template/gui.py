@@ -10,14 +10,15 @@ from operator import itemgetter
 from pathlib import Path
 
 import numpy as np
-from phylib import _add_log_file
 from phylib.io.model import TemplateModel, get_closest_channels, load_model
 from phylib.io.traces import MtscompEphysReader
 from phylib.utils import Bunch, connect
 
+from phy._provenance import _add_log_file, _software_info
 from phy.cluster.views import ScatterView
 from phy.gui import create_app, run_app
 
+from .._config import _config_execution_kwargs
 from ..base import BaseController, FeatureMixin, TemplateMixin, TraceMixin, WaveformMixin
 
 logger = logging.getLogger(__name__)
@@ -261,18 +262,24 @@ class TemplateController(WaveformMixin, FeatureMixin, TemplateMixin, TraceMixin,
 # ------------------------------------------------------------------------------
 
 
-def template_gui(params_path, **kwargs):  # pragma: no cover
+def template_gui(params_path, *, allow_python_execution=False, **kwargs):  # pragma: no cover
     """Launch the Template GUI."""
     # Create a `phy.log` log file with DEBUG level.
     p = Path(params_path)
     dir_path = p.parent
-    _add_log_file(dir_path / 'phy.log')
-
-    model = load_model(params_path)
-    # Automatically export spike waveforms when using compressed raw ephys.
-    if model.spike_waveforms is None and isinstance(model.traces, MtscompEphysReader):
-        # TODO: customizable values below.
-        model.save_spikes_subset_waveforms(max_n_spikes_per_template=500, max_n_channels=16)
+    handler = _add_log_file(dir_path / 'phy.log')
+    try:
+        logger.info('Starting Template GUI: %s', _software_info())
+        model = load_model(
+            params_path, **_config_execution_kwargs(load_model, allow_python_execution)
+        )
+        # Automatically export spike waveforms when using compressed raw ephys.
+        if model.spike_waveforms is None and isinstance(model.traces, MtscompEphysReader):
+            # TODO: customizable values below.
+            model.save_spikes_subset_waveforms(max_n_spikes_per_template=500, max_n_channels=16)
+    finally:
+        logging.getLogger('phy').removeHandler(handler)
+        handler.close()
 
     create_app()
     controller = TemplateController(model=model, dir_path=dir_path, **kwargs)
@@ -283,8 +290,8 @@ def template_gui(params_path, **kwargs):  # pragma: no cover
     controller.model.close()
 
 
-def template_describe(params_path):
+def template_describe(params_path, *, allow_python_execution=False):
     """Describe a template dataset."""
-    model = load_model(params_path)
+    model = load_model(params_path, **_config_execution_kwargs(load_model, allow_python_execution))
     model.describe()
     model.close()
