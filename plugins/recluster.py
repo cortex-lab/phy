@@ -1,4 +1,9 @@
-"""Show how to recluster selected spikes from their PC features."""
+"""Show how to recluster selected spikes from their PC features.
+
+At most 20,000 spikes with available features are reclustered per action. Spikes
+without features remain grouped by their original parent as standard split
+remainders, with fresh cluster IDs. The whole split can be undone in one action.
+"""
 
 import logging
 
@@ -83,8 +88,11 @@ def _recluster(controller, n_clusters=None, dip_threshold=None):
 
     if n_clusters is not None:
         try:
-            n_clusters = int(n_clusters)
-        except (TypeError, ValueError):
+            parsed_clusters = int(n_clusters)
+            if float(n_clusters) != parsed_clusters:
+                raise ValueError()
+            n_clusters = parsed_clusters
+        except (TypeError, ValueError, OverflowError):
             logger.warning('The number of subclusters must be an integer.')
             return
         if not 2 <= n_clusters <= len(spike_ids):
@@ -112,7 +120,11 @@ def _recluster(controller, n_clusters=None, dip_threshold=None):
         logger.warning('No PC features are available, cannot recluster.')
         return
 
-    x = np.asarray(data).reshape((len(spike_ids), -1))
+    data = np.asarray(data)
+    if data.ndim < 2 or data.shape[0] != len(spike_ids):
+        logger.warning('PC features do not match the selected spikes, cannot recluster.')
+        return
+    x = data.reshape((len(spike_ids), -1))
     if not np.all(np.isfinite(x)):
         logger.warning('PC features contain invalid values, cannot recluster.')
         return
@@ -123,10 +135,11 @@ def _recluster(controller, n_clusters=None, dip_threshold=None):
     if labels is None:
         labels = _fit_predict(x, n_clusters=n_clusters)
     labels = np.asarray(labels)
-    if labels.shape != spike_ids.shape:
+    if labels.shape != spike_ids.shape or labels.dtype.kind not in 'iu' or np.any(labels < 0):
         logger.warning('The clustering algorithm returned an invalid assignment.')
         return
-    if len(np.unique(labels)) < 2:
+    unique_labels, labels = np.unique(labels, return_inverse=True)
+    if len(unique_labels) < 2:
         logger.info('Reclustering found a single cluster, nothing to split.')
         return
     controller.supervisor.actions.split(spike_ids, labels)
@@ -134,7 +147,7 @@ def _recluster(controller, n_clusters=None, dip_threshold=None):
 
 class ExampleReclusterPlugin(IPlugin):
     def attach_to_controller(self, controller):
-        @connect
+        @connect(sender=controller)
         def on_gui_ready(sender, gui):
             @controller.supervisor.actions.add(shortcut='alt+k', set_busy=True)
             def recluster():

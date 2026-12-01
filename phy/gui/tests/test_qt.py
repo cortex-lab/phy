@@ -4,8 +4,13 @@
 # Imports
 # ------------------------------------------------------------------------------
 
-from pytest import raises
+import subprocess
+import sys
+from textwrap import dedent
 
+from pytest import mark, raises
+
+from .. import qt
 from ..qt import (
     AsyncCaller,
     Debouncer,
@@ -37,14 +42,79 @@ from . import show_and_wait
 # ------------------------------------------------------------------------------
 
 
-def test_require_qt_with_app():
+@mark.parametrize('contents', [None, b'not a font'])
+def test_load_font_missing_or_invalid(qtbot, tmp_path, monkeypatch, caplog, contents):
+    font_path = tmp_path / 'unavailable.ttf'
+    if contents is not None:
+        font_path.write_bytes(contents)
+    monkeypatch.setattr(qt, '_FONTS', {})
+    monkeypatch.setattr(qt, '_static_abs_path', lambda name: font_path)
+
+    font = qt._load_font('unavailable.ttf', size=11)
+
+    assert font.family() == QApplication.font().family()
+    assert font.pointSize() == 11
+    assert "Failed to load font 'unavailable.ttf'" in caplog.text
+    assert qt._load_font('unavailable.ttf', size=11) is font
+
+
+def test_load_bundled_font(qtbot, monkeypatch, caplog):
+    monkeypatch.setattr(qt, '_FONTS', {})
+
+    font = qt._load_font('fa-solid-900.ttf')
+
+    assert font.family() in qt.QFontDatabase.applicationFontFamilies(
+        qt.QFontDatabase.addApplicationFont(str(qt._static_abs_path('fa-solid-900.ttf')))
+    )
+    assert 'Failed to load font' not in caplog.text
+
+
+@mark.parametrize('count', [256, 1024, 4096])
+def test_qt_exit_callbacks_can_replace_wrappers(count):
+    # PyQt's exit visitor must tolerate callbacks that delete/create wrappers.
+    # A subprocess is essential: the old SIP runtime crashes after Python tests
+    # have finished, so an in-process assertion cannot detect the regression.
+    code = dedent(f"""
+        from PyQt5.QtCore import QCoreApplication, QObject
+
+        app = QCoreApplication([])
+        retained = [QObject() for _ in range({count})]
+        trigger = QObject()
+
+        def rebuild(*args):
+            retained.clear()
+            retained.extend(QObject() for _ in range({count * 2}))
+            print('rebuilt', len(retained), flush=True)
+
+        trigger.destroyed.connect(rebuild)
+    """)
+    result = subprocess.run(
+        [sys.executable, '-X', 'faulthandler', '-c', code],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+    assert result.stdout.strip() == f'rebuilt {count * 2}'
+
+
+def test_require_qt_with_app(monkeypatch):
+    calls = []
+
+    class NoApplication:
+        @staticmethod
+        def instance():
+            return None
+
+    monkeypatch.setattr('phy.gui.qt.QApplication', NoApplication)
+    monkeypatch.setattr('phy.gui.qt.create_app', lambda: calls.append('create'))
+
     @require_qt
     def f():
-        pass
+        calls.append('call')
 
-    if not QApplication.instance():
-        with raises(RuntimeError):  # pragma: no cover
-            f()
+    f()
+    assert calls == ['create', 'call']
 
 
 def test_require_qt_without_app(qapp):
@@ -81,7 +151,9 @@ def test_worker(qtbot):
     assert _l == [0]
 
 
-def test_debouncer_1(qtbot):
+def test_debouncer_1(qtbot, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr('phy.gui.qt.default_timer', lambda: now[0])
     d = Debouncer(delay=50)
     _l = []
 
@@ -89,9 +161,12 @@ def test_debouncer_1(qtbot):
         _l.append(i)
 
     for i in range(10):
-        qtbot.wait(10)
+        now[0] += 0.01
         d.submit(f, i)
-    qtbot.wait(500)
+        d._timer_callback()
+    assert _l == [0]
+    now[0] += 0.5
+    d._timer_callback()
     assert _l == [0, 9]
 
 

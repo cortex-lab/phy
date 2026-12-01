@@ -44,6 +44,7 @@ from PyQt5.QtCore import (
     QEvent,
     QCoreApplication,
     QModelIndex,
+    QMimeData,
     QItemSelectionModel,
     QSortFilterProxyModel,
     qInstallMessageHandler,
@@ -55,13 +56,16 @@ from PyQt5.QtGui import (  # noqa
     QColor,
     QPalette,
     QMouseEvent,
+    QPainter,
     QGuiApplication,
     QFontDatabase,
+    QDrag,
     QWindow,
     QOpenGLWindow as _QOpenGLWindow,
 )
 from PyQt5.QtWidgets import (  # noqa
     QAction,
+    QActionGroup,
     QAbstractItemView,
     QHeaderView,
     QStatusBar,
@@ -75,6 +79,7 @@ from PyQt5.QtWidgets import (  # noqa
     QVBoxLayout,
     QGridLayout,
     QScrollArea,
+    QSizePolicy,
     QPushButton,
     QLabel,
     QCheckBox,
@@ -93,6 +98,8 @@ from PyQt5.QtWidgets import (  # noqa
     QOpenGLWidget,
     QStyle,
     QTableView,
+    QTableWidget,
+    QTableWidgetItem,
 )
 
 
@@ -274,8 +281,13 @@ def _load_font(name, size=8):
         return _FONTS[name]
     font_id = QFontDatabase.addApplicationFont(str(_static_abs_path(name)))
     font_db = QFontDatabase()
-    font_family = QFontDatabase.applicationFontFamilies(font_id)[0]
-    font = font_db.font(font_family, None, size)
+    font_families = QFontDatabase.applicationFontFamilies(font_id)
+    if font_families:
+        font = font_db.font(font_families[0], None, size)
+    else:
+        font = QApplication.font()
+        font.setPointSize(size)
+        logger.warning("Failed to load font '%s', using system default '%s'.", name, font.family())
     _FONTS[name] = font
     return font
 
@@ -460,7 +472,8 @@ def _get_icon(icon, size=64, color='black'):
         draw = ImageDraw.Draw(image)
 
         font = ImageFont.truetype(ttf_file, int(size))
-        width, height = draw.textsize(hex_icon, font=font)
+        left, top, right, bottom = draw.textbbox((0, 0), hex_icon, font=font)
+        width, height = right - left, bottom - top
 
         draw.text(
             (float(size - width) / 2, float(size - height) / 2),
@@ -500,7 +513,8 @@ def _get_icon(icon, size=64, color='black'):
 
         # If necessary, scale the image to the target size
         if org_size != size:
-            out_image = out_image.resize((org_size, org_size), Image.ANTIALIAS)
+            resampling = getattr(Image, 'Resampling', Image)
+            out_image = out_image.resize((org_size, org_size), resampling.LANCZOS)
 
         # Save file
         os.makedirs(op.dirname(output_path), exist_ok=True)

@@ -4,29 +4,121 @@ This file records user-visible changes to phy. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) where practical.
 
-## [Unreleased] — 2.1.1.dev0
+## [Unreleased] — 2.2.0.dev0
 
 Changes below are available from the latest source checkout but have not yet
 been included in a stable release. The current entries cover all user-visible
 changes committed since 23 July 2026; test-only commits are represented by the
 behavior they verify rather than listed separately.
 
+### Documentation
+
+- Added software citation metadata for GitHub's “Cite this repository” option.
+- Documented uv-first installation of exact previous phy releases in separate
+  environments, including how to intentionally replace a tool installation.
+
 ### Added
 
 - Reclustering example actions for the Template GUI, using ISO-SPLIT or a
   Gaussian mixture on existing PC features.
+- Install the legacy Kwik GUI dependencies with the optional `phy[kwik]`
+  extra. The supported legacy environment uses Python 3.10 or 3.11 and NumPy
+  1.23 without constraining regular Template GUI installations.
+- Expose `--allow-python-execution` for trusted legacy `params.py` files in
+  template, trace, waveform-extraction, and ALF-conversion commands when using
+  phylib's new configuration API. Unsupported configurations are never retried
+  automatically. Document version requirements and pickle cache migration;
+  rejected pickle caches report their path and remain on disk. Trace-prefetch
+  cleanup also tolerates docks already destroyed during GUI teardown.
+
+- Cluster View shows how many clusters match the filter alongside the total.
+- Select the preceding Similarity View batch with `Control+Shift+Space`, using
+  the same saved batch size as `Control+Space`.
+- Drag the blue reference row anywhere in Merge View while preserving its
+  reference identity and color. Scientific views follow the reordered rows.
+
+- Added session-only, opt-in background lookahead for TraceView and TraceImageView
+  with supporting phylib readers. Explicit scrolling hints share the reader cache
+  without enabling speculation during waveform reads. Added an accepted `closed`
+  GUI event so cancelling a save prompt preserves navigation resources.
+
+- Documented SpikeInterface JSON/Zarr recordings with current phylib source and
+  added GUI integration coverage. Standalone TraceGUI accepts string paths and
+  preserves every binary part listed in `params.py`, with clear errors for empty
+  or unsupported inputs.
+
+- Explain Linux OpenGL context lookup failures once instead of leaving only
+  debug messages. Existing backend selection remains unchanged. Document a
+  verified Chromebook workaround, add a matched `xcb-glx` diagnostic experiment,
+  and check selection redraws without screenshot-triggered updates.
+
+- Record phy/phylib versions, checkout revisions and UTC timestamps in `phy.log`
+  at startup and in dataset-local `phy_curation_history.jsonl` after successful
+  curation saves. `phy --version` now identifies the phy checkout itself.
+
+- Added a standalone graphics diagnostic with embedded coding-agent instructions,
+  selectable probes, synthetic selection tests and screenshots, crash/hang logs,
+  and incremental workspaces for a shareable ZIP report. It runs against existing
+  phy installations without requiring a new release. Frame history, exposure,
+  context, and input traces distinguish rendering anomalies from invalid test
+  conditions; controlled-fault tests validate these classifications.
+
+- Jump to the next short-ISI spike pair in the Trace View with
+  `Shift+Alt+PageDown`, using the first open Correlogram View's refractory period
+  and all spikes from the first selected cluster.
+
+- Right-clicking a correlogram transfers its row cluster between the primary and
+  Similarity roles. This also works during Merge mode and proposition review;
+  transferring the reference promotes the next staged cluster and retains the old
+  reference in Similarity. Modified right-click is not a transfer alias.
+- Split the lower-amplitude portion of one selected cluster directly from the
+  Amplitude View: use `Alt`-right-drag to preview a threshold, then press `K`
+  to commit an exact all-spike split. Individual waveform traces receive the
+  same transient preview; **Control+right-click** or **View > Clear amplitude
+  split threshold** clears it.
+- Display elapsed recording time in seconds, minutes, or hours in Amplitude
+  and Firing Rate views. Choose the shared preference from **View > Recording
+  time unit** and see open views update immediately. Axis labels use thousands
+  separators and at most two decimal places.
+- Stage and order manual merge candidates in the new **Merge View**. Press `V`
+  to enter or cancel Merge mode, transfer candidates with
+  right-click or drag-and-drop, and press `G` to merge every staged
+  cluster plus the current Similarity View selection. Merge View opens below
+  Cluster View and keeps one stable in-session dock identity, position, and
+  size; proposition navigation updates that dock without moving neighboring
+  views. The dimmed Cluster View remains scrollable. Scientific views follow Merge View order and then
+  selected Similarity rows in visible table order. Cancellation restores the entry state, and
+  undo restores the full pre-merge workspace. After a successful merge, Merge
+  mode closes, the Cluster View filter clears without changing its sort, and the
+  result becomes the sole visible Cluster View selection for quality assignment
+  or explicit entry into another merge.
+- Select and center an exact cluster ID by entering a bare integer in an enabled
+  table filter and pressing Enter. Rearrange Cluster, Similarity, and Merge table
+  columns by dragging their headers; each layout is persisted independently by
+  column name, including across plugin-column changes.
+- Review AIND/SpikeInterface format-version 2 merge propositions from
+  dataset-local `curation.json` in a persistent **Merge Propositions** view.
+  Its compact rows have no action buttons and carry stable source-order display
+  labels (`P1`, `P2`, ...). The selection background marks the active review;
+  foreground colors show completed/problem states while blue stays reserved for
+  the merge reference cluster. Click a pending row to stage it in Merge View,
+  while tooltips retain the full IDs, status, key, and reason.
+  `Alt+Down`/`Alt+Up` navigate pending rows, `Alt+Backspace` rejects and advances,
+  and `Alt+Shift+Backspace` resets a
+  highlighted completed review. `G` accepts the ordinary merge, marks edited
+  acceptance `accepted_modified`, and returns to Cluster View; `Alt+Down` or
+  `Alt+Up` explicitly opens another pending proposition. Undo/redo restore exact
+  proposition workspaces; stale
+  overlapping proposals are never remapped, and decisions are atomically saved
+  in `curation_review.json` without overwriting `curation.json`.
+
 - Select the first eligible clusters in the Similarity View with
-  `Control+Space`. The default is 15 clusters; **Select > Select N Similar**
-  changes the number and remembers it across sessions.
+  `Control+Space`; repeat the shortcut to select successive batches. The
+  default is 15 clusters; **Select > Select N Similar** changes the number
+  and remembers it across sessions.
 - Skip clusters labeled `noise` or `mua` during wizard navigation and batch
   similarity selection. **Select > Skip Noise and MUA** controls the behavior
   and remembers the preference across sessions.
-- Use `Control`-right-click to transfer a selected Cluster View row to the
-  Similarity View, or to promote a Similarity View row into the Cluster View,
-  while preserving the existing selections and similarity reference.
-- Right-click a cross-correlogram to promote its similar cluster into the
-  Cluster View selection. Native mouse and trackpad secondary clicks are
-  supported.
 - Configure the total number of gray background points in the Amplitude View
   with `n_spikes_amplitudes_background` (10,000 by default).
 - Waveform, Amplitude, and Correlogram views support optional fixed total spike
@@ -42,19 +134,118 @@ behavior they verify rather than listed separately.
 
 ### Fixed
 
+- Use the system font when a bundled font cannot load, and readable text for
+  dock buttons whose icon glyph is unavailable.
+
+- Require PyQt5-sip 12.20.1 or later to avoid native shutdown crashes when
+  Qt cleanup callbacks create or destroy wrapped objects.
+
+- Settle pending table selections before curation actions and discard obsolete
+  candidate updates after reference changes. Moving the final selected cluster
+  to a quality group clears Similarity View before subsequent batch selection.
+- Keep correlogram chance baselines visible when they exceed histogram counts.
+
+- Clean up synthetic scene windows before the graphics diagnostic exits, including
+  failed probes, instead of leaving native Qt window destruction to interpreter shutdown.
+
+- Fit the Amplitude View to every finite displayed amplitude of the selected
+  clusters, with padding, instead of clipping the outer percentiles. Background
+  outliers no longer compress selected traces; existing spike budgets still apply.
+
+- Order Trace Image View channels by their physical positions, matching Trace View
+  even when the recording stores channels in a different order.
+- Treat a spike gap exactly at the Correlogram View's refractory threshold as
+  non-qualifying when navigating short ISIs, even if millisecond-to-sample
+  conversion rounds the threshold slightly upward.
+- Allow narrow dock layouts in Merge mode, hide the non-functional Merge View
+  sort indicator, and keep long cluster IDs visible in Correlogram View as the
+  view is resized.
+- Keep merge proposition review and batch Similarity selection consistent after
+  failed actions, undo/redo, NumPy-backed cluster IDs, and rapid
+  `Control+Space` input.
+- Load and display stored spike-waveform subsets when waveform templates are absent, and derive
+  cluster-specific channel rankings from those waveforms so Waveform and Probe views do not fall
+  back to channel zero.
+- Keep the Merge Propositions table layout and scroll state stable while moving
+  between pending propositions instead of rebuilding the full queue.
+- Release GUI, Supervisor, table, dock, and curation event callbacks when a
+  dataset window closes, preventing retained Qt widgets and intermittent
+  process crashes during shutdown.
+- Closing the Merge View now restores staged clusters to their original
+  Cluster and Similarity View rows, selections, and table positions. Reopening
+  reveals the same dock at its prior docked extent or floating geometry.
+- Show the active sort column and direction in Cluster and Similarity View
+  headers.
+- Dragging Merge View rows now shows the cluster ID preview, insertion boundary,
+  edge autoscroll, and a row-wide hover cue without changing the order until
+  the drop completes.
+- Show an unsaved-changes marker in the window title, enable the Save action
+  only when curation changes are pending, and confirm successful saves in the
+  status bar.
+- Rename the Help shortcut reference action to **Show shortcuts and commands**
+  and show Enter/Escape guidance when the `:` command prompt is active. The
+  shortcut now opens an in-GUI searchable reference, including plugin actions.
+- Pressing `:` repeatedly no longer leaves the command prompt visible after
+  Escape closes it.
+- Keep the disabled Cluster View overlay fixed while scrolling in Merge mode,
+  increase its dimming, and make native table rows initiate drag-and-drop.
+- Display Firing Rate View values in spikes per second instead of normalized
+  probability density, with the configured bin count matching the rendered bins.
 - Start the GUI with released phylib versions that do not yet expose the
   disjoint-spike selection optimization hint.
 - Keep dataset-local view settings isolated from global GUI state. In
   particular, a Firing Rate time range saved or leaked from another recording
   no longer clips spikes in a fresh dataset.
 - Cluster and Similarity View filters only take keyboard focus after an
-  explicit click, including when a table is first shown or refreshed. Enter,
-  Escape, and outside clicks release filter focus so global shortcuts resume.
+  explicit click, including when a table is first shown or refreshed. Their
+  native double-click text selection remains editable. Enter, Escape, and
+  outside clicks release filter focus so global shortcuts resume.
 - Display metadata columns containing multiple values in the Cluster and
   Similarity Views instead of leaving their cells blank.
+- Rescale the Waveform View y axis when the waveforms type changes. Templates
+  and mean waveforms are no longer drawn as flat lines after switching away
+  from raw waveforms, and raw waveforms no longer overflow their box after
+  switching back.
+- Sort text columns holding numbers, such as the channel column `ch`, by
+  numeric value in the Cluster and Similarity Views. Channel 2 no longer
+  appears after channel 10.
 
 ### Changed
 
+- Remove `pip` and `setuptools` from runtime dependencies; the embedded console
+  continues to receive `ipykernel` through `qtconsole`.
+
+- Load cluster-label columns in one silent bulk operation, avoiding duplicate
+  metadata assignment and thousands of unnecessary undo-event scans at startup.
+
+- Put content-specific actions first in every view menu, followed by a
+  consistent Auto-update, Screenshot, and Close utility footer.
+
+- Move Trace View scale shortcuts from `Alt+Up`/`Alt+Down` to
+  `Control+Alt+Up`/`Control+Alt+Down`, leaving `Alt+Up`/`Alt+Down` available for
+  Merge Propositions navigation.
+
+- Group cluster traversal commands under **Select > Navigation**.
+
+- Group available views under **View > Add view** and keep global view options
+  separate from view creation.
+
+- The first, blue Cluster View selection is now the explicit Similarity
+  reference. In Normal mode, scientific views follow the selected Cluster and
+  Similarity rows in visible table order; sorting or filtering either table
+  updates that presentation without recoloring existing selections. Color
+  assignment now follows explicit selection intent: ordinary clicks and
+  `Space`/`Shift+Space` replace the Similarity candidate and reuse the first
+  candidate color, so a lone candidate remains red; Control/Shift
+  multi-selection preserves existing colors and reserves a toggled-off row's
+  color for reselection; Backspace releases Normal-mode candidate reservations.
+  Choosing a new reference starts a new color session. In Merge mode, explicit
+  Merge View order takes precedence and all existing colors remain fixed for
+  the entire session. Normal-mode cross-role mouse transfers and
+  cross-correlogram promotion have been removed in favor of the Merge workspace.
+- Undo and redo restore the complete selection context around merge, split,
+  and metadata actions; redo also preserves selection-only exploration made
+  after the original action.
 - Merge and assignment operations update the small cluster-ID collection
   incrementally instead of rescanning every spike.
 - Merges gather their spikes from the maintained per-cluster arrays while
@@ -113,6 +304,10 @@ behavior they verify rather than listed separately.
 - Added a task-oriented documentation navigation, synchronized API, shortcut,
   and plugin references, and strict documentation checks in continuous
   integration.
+- Corrected the `pc_features.npy` description. The file stores
+  `(n_spikes, n_pcs, n_channels_loc)`, phy swaps the last two axes on load,
+  array indices are zero-based, and `pc_feature_ind` is indexed by the
+  spike's template.
 
 ## [2.1.0] — 2026-07-17
 

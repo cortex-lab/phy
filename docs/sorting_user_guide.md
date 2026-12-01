@@ -63,7 +63,7 @@ _______________
     * `amplitudes.npy` - `[nSpikes, ] double` vector with the amplitude scaling factor that was applied to the template when extracting that spike
     * `channel_map.npy` - `[nChannels, ] int32` vector with the channel map, i.e. which row of the data file to look in for the channel in question
     * `channel_positions.npy` - `[nChannels, 2] double` matrix with each row giving the x and y coordinates of that channel. Together with the channel map, this determines how waveforms will be plotted in WaveformView (see below).
-    * `pc_features.npy` - `[nSpikes, nFeaturesPerChannel, nPCFeatures] single` matrix giving the PC values for each spike. The channels that those features came from are specified in pc_features_ind.npy. E.g. the value at `pc_features[123, 1, 5]` is the projection of the 123rd spike onto the 1st PC on the channel given by `pc_feature_ind[5]`.
+    * `pc_features.npy` - `[nSpikes, nFeaturesPerChannel, nPCFeatures] single` matrix giving the PC values for each spike. The channels that those features came from are specified in `pc_feature_ind.npy`. All indices are zero-based, so the value at `pc_features[123, 1, 5]` is the projection of the spike with index 123 onto the second PC, on the channel given by `pc_feature_ind[t, 5]`, where `t` is that spike's template, `spike_templates[123]`. phy swaps the last two axes when it loads the file, so `model.get_features()` returns `[nSpikes, nChannels, nFeaturesPerChannel]`.
     * `pc_feature_ind.npy` - `[nTemplates, nPCFeatures] uint32` matrix specifying which pcFeatures are included in the pc_features matrix.
     * `similar_templates.npy` - `[nTemplates, nTemplates] single` matrix giving the similarity score (larger is more similar) between each pair of templates
     * `spike_templates.npy` - `[nSpikes, ] uint32` vector specifying the identity of the template that was used to extract each spike
@@ -135,7 +135,7 @@ The raw traces are plotted in [TraceView](#TraceView) automatically when the app
 
 ![single cluster](https://raw.githubusercontent.com/kwikteam/phy-contrib/master/docs/screenshots/single_cluster.png)
 
-The scaling of the traces can be adjusted using the drop down toolbar for TraceView, using the mouse (`right click + drag`) or [keyboard shortcuts](#keyboard-shortcuts). TraceView shows only a subset of the total trace at any given time. The length of visible trace can be adjusted by using the command 'Widen Trace' (`Ctrl + Alt + right`) in the drop down menu.
+The scaling of the traces can be adjusted using the drop down toolbar for TraceView, using the mouse (`right click + drag`) or [keyboard shortcuts](#keyboard-shortcuts). TraceView shows only a subset of the total trace at any given time. The length of visible trace can be adjusted by using the command 'Widen Trace' (`Alt + -`) in the drop down menu.
 
 The displayed interval is visible at the bottom of the GUI if you hover the mouse over TraceView.
 
@@ -233,8 +233,8 @@ Classify selected similar cluster(s) as 'noise': `Ctrl + N`
 
 Drag: `Left mouse button`
 Zoom: `Right mouse button and drag`
-Increase scaling: `Alt + up`
-Decrease scaling: `Alt + down`
+Increase TraceView scaling: `Ctrl + Alt + up`
+Decrease TraceView scaling: `Ctrl + Alt + down`
 
 ### Misc
 

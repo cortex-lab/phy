@@ -8,7 +8,9 @@ import logging
 import shutil
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import numpy as np
 from phylib.io.datasets import download_test_file
 from phylib.utils.testing import captured_output
 
@@ -77,6 +79,35 @@ class KwikControllerTests(BaseControllerTests, unittest.TestCase):
         for char in 'RECLUSTER':
             self.key(char, delay=10)
         self.key('Enter')
+
+    def test_kwik_recluster_assignments(self):
+        from .. import gui as kwik_gui
+
+        supervisor = self.supervisor
+        selected = sorted(
+            self.cluster_ids,
+            key=lambda cluster_id: len(supervisor.clustering.spikes_in_clusters([cluster_id])),
+            reverse=True,
+        )[:2]
+        supervisor.select(selected)
+        supervisor.block()
+        spike_ids = supervisor.clustering.spikes_in_clusters(selected)
+        before = supervisor.clustering.spike_clusters.copy()
+        with patch.object(kwik_gui, 'cluster', wraps=kwik_gui.cluster) as real_cluster:
+            supervisor.actions.recluster()
+            supervisor.block()
+        real_cluster.assert_called_once()
+        np.testing.assert_array_equal(real_cluster.call_args.args[1], spike_ids)
+        after = supervisor.clustering.spike_clusters.copy()
+        assert not np.array_equal(after[spike_ids], before[spike_ids])
+        untouched = np.ones(len(before), dtype=bool)
+        untouched[spike_ids] = False
+        np.testing.assert_array_equal(after[untouched], before[untouched])
+        supervisor.undo()
+        np.testing.assert_array_equal(supervisor.clustering.spike_clusters, before)
+        supervisor.redo()
+        np.testing.assert_array_equal(supervisor.clustering.spike_clusters, after)
+        supervisor.undo()
 
     def test_kwik_waveform_view(self):
         if not self.waveform_view:
