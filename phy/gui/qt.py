@@ -283,11 +283,11 @@ def _load_font(name, size=8):
     font_db = QFontDatabase()
     font_families = QFontDatabase.applicationFontFamilies(font_id)
     if font_families:
-        font_family = font_families[0]
+        font = font_db.font(font_families[0], None, size)
     else:
-        font_family = QApplication.font().family()
-        logger.warning("Failed to load font '%s', using system default '%s'.", name, font_family)
-    font = font_db.font(font_family, None, size)
+        font = QApplication.font()
+        font.setPointSize(size)
+        logger.warning("Failed to load font '%s', using system default '%s'.", name, font.family())
     _FONTS[name] = font
     return font
 
