@@ -234,6 +234,7 @@ class BoundedTemplateController(TemplateController):
 
     def create_sampled_correlogram_view(self):
         """Create a sampled correlogram view with row-cluster transfer."""
+        from .correlogram_service import CorrelogramService
 
         def proposition_context():
             supervisor = self.supervisor
@@ -252,6 +253,7 @@ class BoundedTemplateController(TemplateController):
             exclusion_correlograms=partial(self._window_correlograms, return_baseline=True),
             proposition_context=proposition_context,
             sample_rate=self.model.sample_rate,
+            full_service=CorrelogramService(self),
         )
 
         @connect(sender=view)
@@ -262,6 +264,12 @@ class BoundedTemplateController(TemplateController):
         @connect(event='merge_propositions_changed', sender=self.supervisor)
         def on_propositions_changed(sender):
             view.refresh_proposition_labels()
+
+        @connect(event='bounded_state_changed', sender=self.supervisor)
+        def on_correlogram_membership_changed(sender):
+            # Includes edits, undo and restoration even when selected IDs survive.
+            if view.cluster_ids:
+                view.plot()
 
         table_signals = []
 
@@ -293,6 +301,7 @@ class BoundedTemplateController(TemplateController):
             unconnect(
                 on_request_correlogram_transfer,
                 on_propositions_changed,
+                on_correlogram_membership_changed,
                 on_proposition_table_changed,
                 on_view_attached,
                 on_close_view,

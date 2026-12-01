@@ -1,0 +1,90 @@
+"""Generation/configuration/close barriers and independently scheduled hits."""
+
+from queue import Queue
+from threading import Event
+
+from phylib.utils import Bunch
+
+from phy.apps.large_recording import correlogram_service
+from phy.apps.large_recording.correlogram_store import build_correlogram_store
+from phy.apps.large_recording.curation import BoundedSession
+from phy.apps.large_recording.tests.test_refractory_engine import make_package
+from phy.gui.tasks import heavy_io
+
+
+def test_stale_config_membership_coalescing_and_close(qtbot, tmp_path, monkeypatch):
+    _, package = make_package(tmp_path)
+    workers = []
+
+    class Worker:
+        def __init__(self, *args):
+            self.jobs, self.stopped = Queue(), False
+            workers.append(self)
+
+        def submit(self, job):
+            self.jobs.put_nowait(job)
+
+        def stop(self):
+            self.stopped = True
+
+    monkeypatch.setattr(correlogram_service, '_Worker', Worker)
+    with BoundedSession(package) as session:
+        service = correlogram_service.CorrelogramService(
+            Bunch(dir_path=package, bounded_session=session)
+        )
+        config = {'bin_size': 0.00025, 'window_size': 0.1}
+        service.request([0], enabled=False, **config)
+        service._start()
+        assert not workers
+        service.request([0], **config)
+        service._start()
+        first = workers[0].jobs.get_nowait()
+        assert len(workers) == 2
+        assert workers[1].jobs.qsize() == 1
+        service.request([0], **config)
+        assert not first[-1].is_set()
+        service.request([0], dedup=False, **config)
+        assert first[-1].is_set()
+        service._completed((first[0], first[-1], True, {(0, 0): {'status': 'full'}}, None))
+        assert not service.results
+        service._start()
+        second = workers[0].jobs.get_nowait()
+        # A membership mutation is rejected even before the caller requests again.
+        session.record_merge([0, 1], 100)
+        service._completed((second[0], second[-1], False, {(0, 0): {'status': 'full'}}, None))
+        assert not service.results
+        service.request([100], **config)
+        service._start()
+        third = workers[0].jobs.get_nowait()
+        service._completed((third[0], third[-1], True, {(100, 100): {'status': 'full'}}, None))
+        assert service.results[100, 100]['status'] == 'full'
+        service.request([], enabled=False, **config)
+        assert third[-1].is_set()
+        service.close()
+        assert all(w.stopped for w in workers)
+        service._completed((third[0], third[-1], False, {(100, 100): {'late': True}}, None))
+        assert not service.results
+
+
+def test_prepared_hits_bypass_heavy_io_lease_and_workers_close(qtbot, tmp_path):
+    source, package = make_package(tmp_path)
+    build_correlogram_store(package, neighbors=0, batch_size=2)
+    source.rename(tmp_path / 'offline')
+    with BoundedSession(package) as session:
+        service = correlogram_service.CorrelogramService(
+            Bunch(dir_path=package, bounded_session=session)
+        )
+        try:
+            with heavy_io(lambda: None):
+                service.request([0, 1], bin_size=0.00025, window_size=0.1)
+                qtbot.waitUntil(lambda: (0, 0) in service.results, timeout=10000)
+                assert service.results[0, 0]['status'] == 'full'
+                assert service.results[1, 1]['status'] == 'full'
+                assert (0, 1) not in service.results
+            qtbot.waitUntil(lambda: (0, 1) in service.results, timeout=10000)
+            assert service.results[0, 1]['status'] == 'unavailable'
+        finally:
+            service.close()
+            qtbot.waitUntil(
+                lambda: all(not w.thread.is_alive() for w in service._workers), timeout=10000
+            )
