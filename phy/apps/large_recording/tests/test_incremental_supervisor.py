@@ -107,6 +107,9 @@ def test_label_keeps_controller_membership_metric_caches(tmp_path, monkeypatch):
     try:
         full_count = controller.get_full_count(0)
         waveform_count = controller.get_waveform_count(0)
+        # Exact runtime counts no longer need to materialize source lineage.
+        # Warm that independent cache before testing metadata-only reuse.
+        controller._source_units(0)
         lineage = controller._lineage_cache
         waveforms = controller._waveform_membership_cache
 
