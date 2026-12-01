@@ -615,7 +615,7 @@ def _assignment_oracle(source, curated, history, chunk_size):
         for ref in r.get('parent_references', [])
     }
     inherited_references = {}
-    if source.parent_history is not None:
+    if getattr(source, 'parent_history', None) is not None:
 
         def visit(root, node):
             inherited_references[(source.revision, node['index'], node['unit'])] = (
