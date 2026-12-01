@@ -40,17 +40,17 @@ phy: interactive visualization and manual spike sorting of large-scale ephys dat
 * [phy.gui.screen_size](#phyguiscreen_size)
 * [phy.gui.screenshot](#phyguiscreenshot)
 * [phy.gui.thread_pool](#phyguithread_pool)
+* [phy.gui.view_settings_dialog](#phyguiview_settings_dialog)
 * [phy.gui.Actions](#phyguiactions)
 * [phy.gui.Debouncer](#phyguidebouncer)
 * [phy.gui.DockWidget](#phyguidockwidget)
 * [phy.gui.GUI](#phyguigui)
 * [phy.gui.GUIState](#phyguiguistate)
-* [phy.gui.HTMLBuilder](#phyguihtmlbuilder)
-* [phy.gui.HTMLWidget](#phyguihtmlwidget)
 * [phy.gui.IPythonView](#phyguiipythonview)
 * [phy.gui.KeyValueWidget](#phyguikeyvaluewidget)
 * [phy.gui.Snippets](#phyguisnippets)
 * [phy.gui.Table](#phyguitable)
+* [phy.gui.ViewSettingsDialog](#phyguiviewsettingsdialog)
 * [phy.gui.Worker](#phyguiworker)
 
 
@@ -116,9 +116,7 @@ phy: interactive visualization and manual spike sorting of large-scale ephys dat
 
 * [phy.apps.add_default_handler](#phyappsadd_default_handler)
 * [phy.apps.capture_exceptions](#phyappscapture_exceptions)
-* [phy.apps.contextmanager](#phyappscontextmanager)
 * [phy.apps.exceptionHandler](#phyappsexceptionhandler)
-* [phy.apps.format_exception](#phyappsformat_exception)
 * [phy.apps.BaseController](#phyappsbasecontroller)
 * [phy.apps.FeatureMixin](#phyappsfeaturemixin)
 * [phy.apps.Path](#phyappspath)
@@ -735,6 +733,18 @@ thread_pool().start(w)
 
 ---
 
+#### phy.gui.view_settings_dialog
+
+
+**`phy.gui.view_settings_dialog(title, fields, parent=None, validate=None)`**
+
+Show a typed settings dialog and return its values, or ``None`` when cancelled.
+
+``validate`` may return an error message. The dialog remains open until the
+values are valid or the user cancels it.
+
+---
+
 ### phy.gui.Actions
 
 Group of actions bound to a GUI.
@@ -966,6 +976,15 @@ d.trigger()  # show "hello world 0" and "hello world 9" after a delay
 
 ---
 
+#### Debouncer.flush
+
+
+**`Debouncer.flush(self)`**
+
+Synchronously execute all pending actions.
+
+---
+
 #### Debouncer.stop_waiting
 
 
@@ -991,6 +1010,15 @@ is higher than the threshold, or wait until executing it otherwiser.
 **`Debouncer.trigger(self)`**
 
 Execute the pending actions.
+
+---
+
+#### Debouncer.has_pending
+
+
+**`Debouncer.has_pending`**
+
+Whether at least one submitted action has not run yet.
 
 ---
 
@@ -1147,7 +1175,7 @@ close_view(view, gui)
 #### GUI.add_view
 
 
-**`GUI.add_view(self, view, position=None, closable=True, floatable=True, floating=None)`**
+**`GUI.add_view(self, view, position=None, closable=True, floatable=True, floating=None, persistent=False)`**
 
 Add a dock widget to the main window.
 
@@ -1167,6 +1195,9 @@ Add a dock widget to the main window.
 
 * `floating : boolean`
     Whether the view should be added in floating mode or not.
+
+* `persistent : boolean`
+    Whether closing the dock should hide it without removing the view.
 
 ---
 
@@ -1303,6 +1334,15 @@ Show the window.
 
 ---
 
+#### GUI.show_shortcuts_and_commands
+
+
+**`GUI.show_shortcuts_and_commands(self)`**
+
+Open a searchable reference of the active shortcuts and commands.
+
+---
+
 #### GUI.unlock_status
 
 
@@ -1430,158 +1470,6 @@ Update the state of a view instance.
 
 ---
 
-### phy.gui.HTMLBuilder
-
-Build an HTML widget.
-
----
-
-#### HTMLBuilder.add_header
-
-
-**`HTMLBuilder.add_header(self, s)`**
-
-Add HTML headers.
-
----
-
-#### HTMLBuilder.add_script
-
-
-**`HTMLBuilder.add_script(self, s)`**
-
-Add Javascript code.
-
----
-
-#### HTMLBuilder.add_script_src
-
-
-**`HTMLBuilder.add_script_src(self, filename)`**
-
-Add a link to a Javascript file.
-
----
-
-#### HTMLBuilder.add_style
-
-
-**`HTMLBuilder.add_style(self, s)`**
-
-Add a CSS style.
-
----
-
-#### HTMLBuilder.add_style_src
-
-
-**`HTMLBuilder.add_style_src(self, filename)`**
-
-Add a link to a stylesheet URL.
-
----
-
-#### HTMLBuilder.set_body
-
-
-**`HTMLBuilder.set_body(self, body)`**
-
-Set the HTML body of the widget.
-
----
-
-#### HTMLBuilder.set_body_src
-
-
-**`HTMLBuilder.set_body_src(self, filename)`**
-
-Set the path to an HTML file containing the body of the widget.
-
----
-
-#### HTMLBuilder.html
-
-
-**`HTMLBuilder.html`**
-
-Return the reconstructed HTML code of the widget.
-
----
-
-### phy.gui.HTMLWidget
-
-An HTML widget that is displayed with Qt, with Javascript support and Python-Javascript
-interactions capabilities. These interactions are asynchronous in Qt5, which requires
-extensive use of callback functions in Python, as well as synchronization primitives
-for unit tests.
-
-**Constructor**
-
-
-* `parent : Widget`
-
-* `title : window title`
-
-* `debounce_events : list-like`
-    The list of event names, raised by the underlying HTML widget, that should be debounced.
-
----
-
-#### HTMLWidget.build
-
-
-**`HTMLWidget.build(self, callback=None)`**
-
-Rebuild the HTML code of the widget.
-
----
-
-#### HTMLWidget.eval_js
-
-
-**`HTMLWidget.eval_js(self, expr, callback=None)`**
-
-Evaluate a Javascript expression.
-
-**Parameters**
-
-
-* `expr : str`
-    A Javascript expression.
-
-* `callback : function`
-    A Python function that is called once the Javascript expression has been
-    evaluated. It takes as input the output of the Javascript expression.
-
----
-
-#### HTMLWidget.set_html
-
-
-**`HTMLWidget.set_html(self, html, callback=None)`**
-
-Set the HTML code.
-
----
-
-#### HTMLWidget.view_source
-
-
-**`HTMLWidget.view_source(self, callback=None)`**
-
-View the HTML source of the widget.
-
----
-
-#### HTMLWidget.debouncer
-
-
-**`HTMLWidget.debouncer`**
-
-Widget debouncer.
-
----
-
 ### phy.gui.IPythonView
 
 A view with an IPython console living in the same Python process as the GUI.
@@ -1594,6 +1482,15 @@ A view with an IPython console living in the same Python process as the GUI.
 **`IPythonView.attach(self, gui, **kwargs)`**
 
 Add the view to the GUI, start the kernel, and inject the specified variables.
+
+---
+
+#### IPythonView.closeEvent
+
+
+**`IPythonView.closeEvent(self, event)`**
+
+closeEvent(self, a0: Optional[QCloseEvent])
 
 ---
 
@@ -1634,7 +1531,7 @@ user input.
 #### KeyValueWidget.add_pair
 
 
-**`KeyValueWidget.add_pair(self, name, default=None, vtype=None)`**
+**`KeyValueWidget.add_pair(self, name, default=None, vtype=None, label=None, minimum=None, maximum=None, decimals=None, suffix=None, tooltip=None)`**
 
 Add a key-value pair.
 
@@ -1773,17 +1670,22 @@ May be overridden.
 
 **`Snippets.command`**
 
-This is used to write a snippet message in the status bar. A cursor is appended at
-the end.
+Current snippet command, without the status-bar cursor or guidance.
 
 ---
 
 ### phy.gui.Table
 
-A sortable table with support for selection. Derives from HTMLWidget.
+A sortable native Qt table with a compatibility API for legacy callers.
 
-This table uses the following Javascript implementation: https://github.com/kwikteam/tablejs
-This Javascript class builds upon ListJS: https://listjs.com/
+---
+
+#### Table.accepts_cluster_drop
+
+
+**`Table.accepts_cluster_drop(self, source, cluster_ids)`**
+
+Return whether a source table and payload satisfy this table's policy.
 
 ---
 
@@ -1792,16 +1694,34 @@ This Javascript class builds upon ListJS: https://listjs.com/
 
 **`Table.add(self, objects)`**
 
-Add objects object to the table.
+
 
 ---
 
-#### Table.build
+#### Table.add_remove
 
 
-**`Table.build(self, callback=None)`**
+**`Table.add_remove(self, objects, ids)`**
 
-Rebuild the HTML code of the widget.
+Add and remove rows with one model reset, sort, and fit.
+
+---
+
+#### Table.add_style
+
+
+**`Table.add_style(self, style)`**
+
+Append a stylesheet fragment.
+
+---
+
+#### Table.batch_update
+
+
+**`Table.batch_update(self)`**
+
+Coalesce expensive table fitting across related mutations.
 
 ---
 
@@ -1810,7 +1730,52 @@ Rebuild the HTML code of the widget.
 
 **`Table.change(self, objects)`**
 
-Change some objects.
+
+
+---
+
+#### Table.clear_temporary_files
+
+
+**`Table.clear_temporary_files(self)`**
+
+Compatibility no-op kept for callers from the removed WebEngine path.
+
+---
+
+#### Table.cluster_ids_from_mime
+
+
+**`Table.cluster_ids_from_mime(mime)`**
+
+Decode and validate a cluster-ID-only MIME payload.
+
+---
+
+#### Table.column_order
+
+
+**`Table.column_order(self)`**
+
+Return column names in their current visual order.
+
+---
+
+#### Table.configure_cluster_drag_drop
+
+
+**`Table.configure_cluster_drag_drop(self, role, *, accepted_roles=(), drag_selected_rows=True)`**
+
+Enable reusable cluster-ID drag/drop and declare accepted source roles.
+
+---
+
+#### Table.emit_cluster_drop
+
+
+**`Table.emit_cluster_drop(self, source, cluster_ids, insertion)`**
+
+Emit one domain-neutral transfer/reorder intent.
 
 ---
 
@@ -1819,27 +1784,16 @@ Change some objects.
 
 **`Table.eval_js(self, expr, callback=None)`**
 
-Evaluate a Javascript expression.
-
-The `table` Javascript variable can be used to interact with the underlying Javascript
-table.
-
-The table has sortable columns, a filter text box, support for single and multi selection
-of rows. Rows can be skippable (used for ignored clusters in phy).
-
-The table can raise Javascript events that are relayed to Python. Objects are
-transparently serialized and deserialized in JSON. Basic types (numbers, strings, lists)
-are transparently converted between Python and Javascript.
-
-**Parameters**
 
 
-* `expr : str`
-    A Javascript expression.
+---
 
-* `callback : function`
-    A Python function that is called once the Javascript expression has been
-    evaluated. It takes as input the output of the Javascript expression.
+#### Table.eventFilter
+
+
+**`Table.eventFilter(self, obj, event)`**
+
+eventFilter(self, a0: Optional[QObject], a1: Optional[QEvent]) -> bool
 
 ---
 
@@ -1848,7 +1802,7 @@ are transparently converted between Python and Javascript.
 
 **`Table.filter(self, text='')`**
 
-Filter the view with a Javascript expression.
+
 
 ---
 
@@ -1857,7 +1811,7 @@ Filter the view with a Javascript expression.
 
 **`Table.first(self, callback=None)`**
 
-Select the first item.
+
 
 ---
 
@@ -1866,7 +1820,7 @@ Select the first item.
 
 **`Table.get(self, id, callback=None)`**
 
-Get the object given its id.
+
 
 ---
 
@@ -1875,7 +1829,7 @@ Get the object given its id.
 
 **`Table.get_current_sort(self, callback=None)`**
 
-Get the current sort as a tuple `(name, dir)`.
+
 
 ---
 
@@ -1884,7 +1838,16 @@ Get the current sort as a tuple `(name, dir)`.
 
 **`Table.get_ids(self, callback=None)`**
 
-Get the list of ids.
+
+
+---
+
+#### Table.get_navigable_ids
+
+
+**`Table.get_navigable_ids(self, callback=None)`**
+
+
 
 ---
 
@@ -1893,7 +1856,7 @@ Get the list of ids.
 
 **`Table.get_next_id(self, callback=None)`**
 
-Get the next non-skipped row id.
+
 
 ---
 
@@ -1902,7 +1865,7 @@ Get the next non-skipped row id.
 
 **`Table.get_previous_id(self, callback=None)`**
 
-Get the previous non-skipped row id.
+
 
 ---
 
@@ -1911,7 +1874,25 @@ Get the previous non-skipped row id.
 
 **`Table.get_selected(self, callback=None)`**
 
-Get the currently selected rows.
+
+
+---
+
+#### Table.get_selected_ids
+
+
+**`Table.get_selected_ids(self)`**
+
+
+
+---
+
+#### Table.get_sibling_id
+
+
+**`Table.get_sibling_id(self, row_id=None, direction='next')`**
+
+
 
 ---
 
@@ -1920,7 +1901,7 @@ Get the currently selected rows.
 
 **`Table.is_ready(self)`**
 
-Whether the widget has been fully loaded.
+
 
 ---
 
@@ -1929,7 +1910,16 @@ Whether the widget has been fully loaded.
 
 **`Table.last(self, callback=None)`**
 
-Select the last item.
+
+
+---
+
+#### Table.minimumSizeHint
+
+
+**`Table.minimumSizeHint(self)`**
+
+minimumSizeHint(self) -> QSize
 
 ---
 
@@ -1938,7 +1928,7 @@ Select the last item.
 
 **`Table.next(self, callback=None)`**
 
-Select the next non-skipped row.
+
 
 ---
 
@@ -1947,7 +1937,7 @@ Select the next non-skipped row.
 
 **`Table.previous(self, callback=None)`**
 
-Select the previous non-skipped row.
+
 
 ---
 
@@ -1956,7 +1946,7 @@ Select the previous non-skipped row.
 
 **`Table.remove(self, ids)`**
 
-Remove some objects from their ids.
+
 
 ---
 
@@ -1965,25 +1955,25 @@ Remove some objects from their ids.
 
 **`Table.remove_all(self)`**
 
-Remove all rows in the table.
+
 
 ---
 
 #### Table.remove_all_and_add
 
 
-**`Table.remove_all_and_add(self, objects)`**
+**`Table.remove_all_and_add(self, objects, fit_columns=True)`**
 
-Remove all rows in the table and add new objects.
+
 
 ---
 
 #### Table.scroll_to
 
 
-**`Table.scroll_to(self, id)`**
+**`Table.scroll_to(self, id, *, center=False)`**
 
-Scroll until a given row is visible.
+
 
 ---
 
@@ -1992,11 +1982,34 @@ Scroll until a given row is visible.
 
 **`Table.select(self, ids, callback=None, **kwargs)`**
 
-Select some rows in the table from Python.
 
-This function calls `table.select()` in Javascript, which raises a Javascript event
-relayed to Python. This sequence of actions is the same when the user selects
-rows directly in the HTML view.
+
+---
+
+#### Table.select_toggle
+
+
+**`Table.select_toggle(self, row_id)`**
+
+
+
+---
+
+#### Table.select_until
+
+
+**`Table.select_until(self, row_id)`**
+
+
+
+---
+
+#### Table.selection_after_navigation
+
+
+**`Table.selection_after_navigation(self, direction='next')`**
+
+Return the row selection produced by navigation without mutating the table.
 
 ---
 
@@ -2005,16 +2018,52 @@ rows directly in the HTML view.
 
 **`Table.set_busy(self, busy)`**
 
-Set the busy state of the GUI.
+
 
 ---
 
-#### Table.set_html
+#### Table.set_column_order
 
 
-**`Table.set_html(self, html, callback=None)`**
+**`Table.set_column_order(self, names)`**
 
-Set the HTML code.
+Restore a visual order by name, tolerating changed plugin columns.
+
+---
+
+#### Table.set_selected_ids
+
+
+**`Table.set_selected_ids(self, ids, *, _invalidate_pending=True)`**
+
+Project selected row IDs without emitting a selection event.
+
+---
+
+#### Table.set_selected_index_mapping
+
+
+**`Table.set_selected_index_mapping(self, color_indices)`**
+
+Set explicit selected-row palette indices independently of role order.
+
+---
+
+#### Table.set_selected_index_offset
+
+
+**`Table.set_selected_index_offset(self, n)`**
+
+
+
+---
+
+#### Table.sizeHint
+
+
+**`Table.sizeHint(self)`**
+
+sizeHint(self) -> QSize
 
 ---
 
@@ -2023,16 +2072,7 @@ Set the HTML code.
 
 **`Table.sort_by(self, name, sort_dir='asc')`**
 
-Sort by a given variable.
 
----
-
-#### Table.view_source
-
-
-**`Table.view_source(self, callback=None)`**
-
-View the HTML source of the widget.
 
 ---
 
@@ -2041,7 +2081,22 @@ View the HTML source of the widget.
 
 **`Table.debouncer`**
 
-Widget debouncer.
+
+
+---
+
+### phy.gui.ViewSettingsDialog
+
+A reusable typed settings form for view-specific parameters.
+
+---
+
+#### ViewSettingsDialog.values
+
+
+**`ViewSettingsDialog.values(self)`**
+
+Return the settings currently entered in the form.
 
 ---
 
@@ -2166,6 +2221,15 @@ Used when the view is recreated from scratch.
 
 ---
 
+#### Axes.set_x_formatter
+
+
+**`Axes.set_x_formatter(self, formatter)`**
+
+Set the formatter for x-axis tick labels.
+
+---
+
 #### Axes.update_visuals
 
 
@@ -2273,21 +2337,25 @@ Remove all visuals except those marked `clearable=False`.
 
 ---
 
+#### BaseCanvas.close
+
+
+**`BaseCanvas.close(self)`**
+
+Close the OpenGL canvas.
+
+The Qt offscreen platform plugin crashes when closing a shown QOpenGLWindow after
+rendering. Hiding the window avoids the native crash and is sufficient for headless
+test cleanup.
+
+---
+
 #### BaseCanvas.emit
 
 
 **`BaseCanvas.emit(self, name, **kwargs)`**
 
 Raise an internal event and call `on_xxx()` on attached objects.
-
----
-
-#### BaseCanvas.event
-
-
-**`BaseCanvas.event(self, e)`**
-
-Touch event.
 
 ---
 
@@ -4165,6 +4233,19 @@ Remove all visuals except those marked `clearable=False`.
 
 ---
 
+#### PlotCanvas.close
+
+
+**`PlotCanvas.close(self)`**
+
+Close the OpenGL canvas.
+
+The Qt offscreen platform plugin crashes when closing a shown QOpenGLWindow after
+rendering. Hiding the window avoids the native crash and is sufficient for headless
+test cleanup.
+
+---
+
 #### PlotCanvas.emit
 
 
@@ -4177,7 +4258,7 @@ Raise an internal event and call `on_xxx()` on attached objects.
 #### PlotCanvas.enable_axes
 
 
-**`PlotCanvas.enable_axes(self, data_bounds=None, show_x=True, show_y=True)`**
+**`PlotCanvas.enable_axes(self, data_bounds=None, show_x=True, show_y=True, format_x=None, format_y=None)`**
 
 Show axes in the canvas.
 
@@ -4198,15 +4279,6 @@ Enable lasso in the canvas.
 **`PlotCanvas.enable_panzoom(self)`**
 
 Enable pan zoom in the canvas.
-
----
-
-#### PlotCanvas.event
-
-
-**`PlotCanvas.event(self, e)`**
-
-Touch event.
 
 ---
 
@@ -5745,6 +5817,15 @@ This view displays an amplitude plot for all selected clusters.
 
 ---
 
+#### AmplitudeView.activate_split_selection
+
+
+**`AmplitudeView.activate_split_selection(self)`**
+
+Make this view's transient split selection the active built-in one.
+
+---
+
 #### AmplitudeView.attach
 
 
@@ -5754,12 +5835,42 @@ Attach the view to the GUI.
 
 ---
 
+#### AmplitudeView.clear_amplitude_split_threshold
+
+
+**`AmplitudeView.clear_amplitude_split_threshold(self)`**
+
+Clear the amplitude split threshold.
+
+---
+
+#### AmplitudeView.clear_split_selection
+
+
+**`AmplitudeView.clear_split_selection(self)`**
+
+Clear this view's transient split selection.
+
+Views with another kind of split preview can override this hook, call
+``super()``, and clear their own preview state as well.
+
+---
+
 #### AmplitudeView.close
 
 
 **`AmplitudeView.close(self)`**
 
 Close the view.
+
+---
+
+#### AmplitudeView.cluster_color_index
+
+
+**`AmplitudeView.cluster_color_index(self, cluster_id, fallback)`**
+
+Return the stable selected-color slot for a cluster.
 
 ---
 
@@ -5775,7 +5886,7 @@ Decrease the scaling parameter.
 #### AmplitudeView.get_clusters_data
 
 
-**`AmplitudeView.get_clusters_data(self, load_all=None)`**
+**`AmplitudeView.get_clusters_data(self, load_all=None, for_split=False)`**
 
 Return a list of Bunch instances, with attributes pos and spike_ids.
 
@@ -5820,6 +5931,33 @@ selected clusters (template view, raster view).
 **`AmplitudeView.on_mouse_click(self, e)`**
 
 Select a time from the amplitude view to display in the trace view.
+
+---
+
+#### AmplitudeView.on_mouse_move
+
+
+**`AmplitudeView.on_mouse_move(self, e)`**
+
+
+
+---
+
+#### AmplitudeView.on_mouse_press
+
+
+**`AmplitudeView.on_mouse_press(self, e)`**
+
+
+
+---
+
+#### AmplitudeView.on_mouse_release
+
+
+**`AmplitudeView.on_mouse_release(self, e)`**
+
+
 
 ---
 
@@ -6162,6 +6300,15 @@ Change the bindings.
 **`ClusterScatterView.close(self)`**
 
 Close the view.
+
+---
+
+#### ClusterScatterView.cluster_color_index
+
+
+**`ClusterScatterView.cluster_color_index(self, cluster_id, fallback)`**
+
+Return the stable selected-color slot for a cluster.
 
 ---
 
@@ -6538,6 +6685,18 @@ Display a table of all clusters with metrics and labels as columns. Derive from 
     Initial sort of the table as a pair (column_name, order), where order is
     either `asc` or `desc`.
 
+* `skip_masked : bool`
+    Whether navigation should skip noise and MUA rows.
+
+---
+
+#### ClusterView.accepts_cluster_drop
+
+
+**`ClusterView.accepts_cluster_drop(self, source, cluster_ids)`**
+
+Return whether a source table and payload satisfy this table's policy.
+
 ---
 
 #### ClusterView.add
@@ -6545,16 +6704,34 @@ Display a table of all clusters with metrics and labels as columns. Derive from 
 
 **`ClusterView.add(self, objects)`**
 
-Add objects object to the table.
+
 
 ---
 
-#### ClusterView.build
+#### ClusterView.add_remove
 
 
-**`ClusterView.build(self, callback=None)`**
+**`ClusterView.add_remove(self, objects, ids)`**
 
-Rebuild the HTML code of the widget.
+Add and remove rows with one model reset, sort, and fit.
+
+---
+
+#### ClusterView.add_style
+
+
+**`ClusterView.add_style(self, style)`**
+
+Append a stylesheet fragment.
+
+---
+
+#### ClusterView.batch_update
+
+
+**`ClusterView.batch_update(self)`**
+
+Coalesce expensive table fitting across related mutations.
 
 ---
 
@@ -6563,7 +6740,52 @@ Rebuild the HTML code of the widget.
 
 **`ClusterView.change(self, objects)`**
 
-Change some objects.
+
+
+---
+
+#### ClusterView.clear_temporary_files
+
+
+**`ClusterView.clear_temporary_files(self)`**
+
+Compatibility no-op kept for callers from the removed WebEngine path.
+
+---
+
+#### ClusterView.cluster_ids_from_mime
+
+
+**`ClusterView.cluster_ids_from_mime(mime)`**
+
+Decode and validate a cluster-ID-only MIME payload.
+
+---
+
+#### ClusterView.column_order
+
+
+**`ClusterView.column_order(self)`**
+
+Return column names in their current visual order.
+
+---
+
+#### ClusterView.configure_cluster_drag_drop
+
+
+**`ClusterView.configure_cluster_drag_drop(self, role, *, accepted_roles=(), drag_selected_rows=True)`**
+
+Enable reusable cluster-ID drag/drop and declare accepted source roles.
+
+---
+
+#### ClusterView.emit_cluster_drop
+
+
+**`ClusterView.emit_cluster_drop(self, source, cluster_ids, insertion)`**
+
+Emit one domain-neutral transfer/reorder intent.
 
 ---
 
@@ -6572,27 +6794,16 @@ Change some objects.
 
 **`ClusterView.eval_js(self, expr, callback=None)`**
 
-Evaluate a Javascript expression.
-
-The `table` Javascript variable can be used to interact with the underlying Javascript
-table.
-
-The table has sortable columns, a filter text box, support for single and multi selection
-of rows. Rows can be skippable (used for ignored clusters in phy).
-
-The table can raise Javascript events that are relayed to Python. Objects are
-transparently serialized and deserialized in JSON. Basic types (numbers, strings, lists)
-are transparently converted between Python and Javascript.
-
-**Parameters**
 
 
-* `expr : str`
-    A Javascript expression.
+---
 
-* `callback : function`
-    A Python function that is called once the Javascript expression has been
-    evaluated. It takes as input the output of the Javascript expression.
+#### ClusterView.eventFilter
+
+
+**`ClusterView.eventFilter(self, obj, event)`**
+
+eventFilter(self, a0: Optional[QObject], a1: Optional[QEvent]) -> bool
 
 ---
 
@@ -6601,7 +6812,7 @@ are transparently converted between Python and Javascript.
 
 **`ClusterView.filter(self, text='')`**
 
-Filter the view with a Javascript expression.
+
 
 ---
 
@@ -6610,7 +6821,7 @@ Filter the view with a Javascript expression.
 
 **`ClusterView.first(self, callback=None)`**
 
-Select the first item.
+
 
 ---
 
@@ -6619,7 +6830,7 @@ Select the first item.
 
 **`ClusterView.get(self, id, callback=None)`**
 
-Get the object given its id.
+
 
 ---
 
@@ -6628,7 +6839,7 @@ Get the object given its id.
 
 **`ClusterView.get_current_sort(self, callback=None)`**
 
-Get the current sort as a tuple `(name, dir)`.
+
 
 ---
 
@@ -6637,7 +6848,16 @@ Get the current sort as a tuple `(name, dir)`.
 
 **`ClusterView.get_ids(self, callback=None)`**
 
-Get the list of ids.
+
+
+---
+
+#### ClusterView.get_navigable_ids
+
+
+**`ClusterView.get_navigable_ids(self, callback=None)`**
+
+
 
 ---
 
@@ -6646,7 +6866,7 @@ Get the list of ids.
 
 **`ClusterView.get_next_id(self, callback=None)`**
 
-Get the next non-skipped row id.
+
 
 ---
 
@@ -6655,7 +6875,7 @@ Get the next non-skipped row id.
 
 **`ClusterView.get_previous_id(self, callback=None)`**
 
-Get the previous non-skipped row id.
+
 
 ---
 
@@ -6664,7 +6884,25 @@ Get the previous non-skipped row id.
 
 **`ClusterView.get_selected(self, callback=None)`**
 
-Get the currently selected rows.
+
+
+---
+
+#### ClusterView.get_selected_ids
+
+
+**`ClusterView.get_selected_ids(self)`**
+
+
+
+---
+
+#### ClusterView.get_sibling_id
+
+
+**`ClusterView.get_sibling_id(self, row_id=None, direction='next')`**
+
+
 
 ---
 
@@ -6673,7 +6911,7 @@ Get the currently selected rows.
 
 **`ClusterView.is_ready(self)`**
 
-Whether the widget has been fully loaded.
+
 
 ---
 
@@ -6682,7 +6920,16 @@ Whether the widget has been fully loaded.
 
 **`ClusterView.last(self, callback=None)`**
 
-Select the last item.
+
+
+---
+
+#### ClusterView.minimumSizeHint
+
+
+**`ClusterView.minimumSizeHint(self)`**
+
+minimumSizeHint(self) -> QSize
 
 ---
 
@@ -6691,7 +6938,7 @@ Select the last item.
 
 **`ClusterView.next(self, callback=None)`**
 
-Select the next non-skipped row.
+
 
 ---
 
@@ -6700,7 +6947,7 @@ Select the next non-skipped row.
 
 **`ClusterView.previous(self, callback=None)`**
 
-Select the previous non-skipped row.
+
 
 ---
 
@@ -6709,7 +6956,7 @@ Select the previous non-skipped row.
 
 **`ClusterView.remove(self, ids)`**
 
-Remove some objects from their ids.
+
 
 ---
 
@@ -6718,25 +6965,25 @@ Remove some objects from their ids.
 
 **`ClusterView.remove_all(self)`**
 
-Remove all rows in the table.
+
 
 ---
 
 #### ClusterView.remove_all_and_add
 
 
-**`ClusterView.remove_all_and_add(self, objects)`**
+**`ClusterView.remove_all_and_add(self, objects, fit_columns=True)`**
 
-Remove all rows in the table and add new objects.
+
 
 ---
 
 #### ClusterView.scroll_to
 
 
-**`ClusterView.scroll_to(self, id)`**
+**`ClusterView.scroll_to(self, id, *, center=False)`**
 
-Scroll until a given row is visible.
+
 
 ---
 
@@ -6745,11 +6992,34 @@ Scroll until a given row is visible.
 
 **`ClusterView.select(self, ids, callback=None, **kwargs)`**
 
-Select some rows in the table from Python.
 
-This function calls `table.select()` in Javascript, which raises a Javascript event
-relayed to Python. This sequence of actions is the same when the user selects
-rows directly in the HTML view.
+
+---
+
+#### ClusterView.select_toggle
+
+
+**`ClusterView.select_toggle(self, row_id)`**
+
+
+
+---
+
+#### ClusterView.select_until
+
+
+**`ClusterView.select_until(self, row_id)`**
+
+
+
+---
+
+#### ClusterView.selection_after_navigation
+
+
+**`ClusterView.selection_after_navigation(self, direction='next')`**
+
+Return the row selection produced by navigation without mutating the table.
 
 ---
 
@@ -6758,16 +7028,43 @@ rows directly in the HTML view.
 
 **`ClusterView.set_busy(self, busy)`**
 
-Set the busy state of the GUI.
+
 
 ---
 
-#### ClusterView.set_html
+#### ClusterView.set_column_order
 
 
-**`ClusterView.set_html(self, html, callback=None)`**
+**`ClusterView.set_column_order(self, names)`**
 
-Set the HTML code.
+Restore a visual order by name, tolerating changed plugin columns.
+
+---
+
+#### ClusterView.set_selected_ids
+
+
+**`ClusterView.set_selected_ids(self, ids, *, _invalidate_pending=True)`**
+
+Project selected row IDs without emitting a selection event.
+
+---
+
+#### ClusterView.set_selected_index_mapping
+
+
+**`ClusterView.set_selected_index_mapping(self, color_indices)`**
+
+Set explicit selected-row palette indices independently of role order.
+
+---
+
+#### ClusterView.set_selected_index_offset
+
+
+**`ClusterView.set_selected_index_offset(self, n)`**
+
+
 
 ---
 
@@ -6780,21 +7077,21 @@ Set the cluster view state, with a specified sort.
 
 ---
 
+#### ClusterView.sizeHint
+
+
+**`ClusterView.sizeHint(self)`**
+
+sizeHint(self) -> QSize
+
+---
+
 #### ClusterView.sort_by
 
 
 **`ClusterView.sort_by(self, name, sort_dir='asc')`**
 
-Sort by a given variable.
 
----
-
-#### ClusterView.view_source
-
-
-**`ClusterView.view_source(self, callback=None)`**
-
-View the HTML source of the widget.
 
 ---
 
@@ -6803,7 +7100,7 @@ View the HTML source of the widget.
 
 **`ClusterView.debouncer`**
 
-Widget debouncer.
+
 
 ---
 
@@ -7115,6 +7412,15 @@ Close the view.
 
 ---
 
+#### CorrelogramView.cluster_color_index
+
+
+**`CorrelogramView.cluster_color_index(self, cluster_id, fallback)`**
+
+Return the stable selected-color slot for a cluster.
+
+---
+
 #### CorrelogramView.decrease
 
 
@@ -7156,6 +7462,15 @@ to update itself before the selection of the new clusters.
 
 This method is mostly only useful to views that show all clusters and not just the
 selected clusters (template view, raster view).
+
+---
+
+#### CorrelogramView.on_mouse_release
+
+
+**`CorrelogramView.on_mouse_release(self, e)`**
+
+Request a row-cluster transfer after a stationary secondary click.
 
 ---
 
@@ -7347,6 +7662,15 @@ component features. This view keeps track of which channels are currently shown.
 
 ---
 
+#### FeatureView.activate_split_selection
+
+
+**`FeatureView.activate_split_selection(self)`**
+
+Make this view's transient split selection the active built-in one.
+
+---
+
 #### FeatureView.attach
 
 
@@ -7365,12 +7689,33 @@ Reset the current channels.
 
 ---
 
+#### FeatureView.clear_split_selection
+
+
+**`FeatureView.clear_split_selection(self)`**
+
+Clear this view's transient split selection.
+
+Views with another kind of split preview can override this hook, call
+``super()``, and clear their own preview state as well.
+
+---
+
 #### FeatureView.close
 
 
 **`FeatureView.close(self)`**
 
 Close the view.
+
+---
+
+#### FeatureView.cluster_color_index
+
+
+**`FeatureView.cluster_color_index(self, cluster_id, fallback)`**
+
+Return the stable selected-color slot for a cluster.
 
 ---
 
@@ -7646,12 +7991,30 @@ Close the view.
 
 ---
 
+#### FiringRateView.cluster_color_index
+
+
+**`FiringRateView.cluster_color_index(self, cluster_id, fallback)`**
+
+Return the stable selected-color slot for a cluster.
+
+---
+
 #### FiringRateView.decrease
 
 
 **`FiringRateView.decrease(self)`**
 
 Decrease the scaling parameter.
+
+---
+
+#### FiringRateView.edit_view_settings
+
+
+**`FiringRateView.edit_view_settings(self)`**
+
+Edit the histogram bin size and displayed range.
 
 ---
 
@@ -7880,12 +8243,30 @@ Close the view.
 
 ---
 
+#### HistogramView.cluster_color_index
+
+
+**`HistogramView.cluster_color_index(self, cluster_id, fallback)`**
+
+Return the stable selected-color slot for a cluster.
+
+---
+
 #### HistogramView.decrease
 
 
 **`HistogramView.decrease(self)`**
 
 Decrease the scaling parameter.
+
+---
+
+#### HistogramView.edit_view_settings
+
+
+**`HistogramView.edit_view_settings(self)`**
+
+Edit the histogram bin size and displayed range.
 
 ---
 
@@ -8107,12 +8488,30 @@ Close the view.
 
 ---
 
+#### ISIView.cluster_color_index
+
+
+**`ISIView.cluster_color_index(self, cluster_id, fallback)`**
+
+Return the stable selected-color slot for a cluster.
+
+---
+
 #### ISIView.decrease
 
 
 **`ISIView.decrease(self)`**
 
 Decrease the scaling parameter.
+
+---
+
+#### ISIView.edit_view_settings
+
+
+**`ISIView.edit_view_settings(self)`**
+
+Edit the histogram bin size and displayed range.
 
 ---
 
@@ -8358,6 +8757,15 @@ Close the view.
 
 ---
 
+#### ManualClusteringView.cluster_color_index
+
+
+**`ManualClusteringView.cluster_color_index(self, cluster_id, fallback)`**
+
+Return the stable selected-color slot for a cluster.
+
+---
+
 #### ManualClusteringView.get_clusters_data
 
 
@@ -8517,6 +8925,15 @@ Attach the view to the GUI.
 **`ProbeView.close(self)`**
 
 Close the view.
+
+---
+
+#### ProbeView.cluster_color_index
+
+
+**`ProbeView.cluster_color_index(self, cluster_id, fallback)`**
+
+Return the stable selected-color slot for a cluster.
 
 ---
 
@@ -8699,6 +9116,15 @@ Attach the view to the GUI.
 **`RasterView.close(self)`**
 
 Close the view.
+
+---
+
+#### RasterView.cluster_color_index
+
+
+**`RasterView.cluster_color_index(self, cluster_id, fallback)`**
+
+Return the stable selected-color slot for a cluster.
 
 ---
 
@@ -8980,6 +9406,15 @@ This view displays a scatter plot for all selected clusters.
 
 ---
 
+#### ScatterView.activate_split_selection
+
+
+**`ScatterView.activate_split_selection(self)`**
+
+Make this view's transient split selection the active built-in one.
+
+---
+
 #### ScatterView.attach
 
 
@@ -8989,12 +9424,33 @@ This view displays a scatter plot for all selected clusters.
 
 ---
 
+#### ScatterView.clear_split_selection
+
+
+**`ScatterView.clear_split_selection(self)`**
+
+Clear this view's transient split selection.
+
+Views with another kind of split preview can override this hook, call
+``super()``, and clear their own preview state as well.
+
+---
+
 #### ScatterView.close
 
 
 **`ScatterView.close(self)`**
 
 Close the view.
+
+---
+
+#### ScatterView.cluster_color_index
+
+
+**`ScatterView.cluster_color_index(self, cluster_id, fallback)`**
+
+Return the stable selected-color slot for a cluster.
 
 ---
 
@@ -9186,21 +9642,48 @@ in the cluster view.
 
 ---
 
+#### SimilarityView.accepts_cluster_drop
+
+
+**`SimilarityView.accepts_cluster_drop(self, source, cluster_ids)`**
+
+Return whether a source table and payload satisfy this table's policy.
+
+---
+
 #### SimilarityView.add
 
 
 **`SimilarityView.add(self, objects)`**
 
-Add objects object to the table.
+
 
 ---
 
-#### SimilarityView.build
+#### SimilarityView.add_remove
 
 
-**`SimilarityView.build(self, callback=None)`**
+**`SimilarityView.add_remove(self, objects, ids)`**
 
-Rebuild the HTML code of the widget.
+Add and remove rows with one model reset, sort, and fit.
+
+---
+
+#### SimilarityView.add_style
+
+
+**`SimilarityView.add_style(self, style)`**
+
+Append a stylesheet fragment.
+
+---
+
+#### SimilarityView.batch_update
+
+
+**`SimilarityView.batch_update(self)`**
+
+Coalesce expensive table fitting across related mutations.
 
 ---
 
@@ -9209,7 +9692,52 @@ Rebuild the HTML code of the widget.
 
 **`SimilarityView.change(self, objects)`**
 
-Change some objects.
+
+
+---
+
+#### SimilarityView.clear_temporary_files
+
+
+**`SimilarityView.clear_temporary_files(self)`**
+
+Compatibility no-op kept for callers from the removed WebEngine path.
+
+---
+
+#### SimilarityView.cluster_ids_from_mime
+
+
+**`SimilarityView.cluster_ids_from_mime(mime)`**
+
+Decode and validate a cluster-ID-only MIME payload.
+
+---
+
+#### SimilarityView.column_order
+
+
+**`SimilarityView.column_order(self)`**
+
+Return column names in their current visual order.
+
+---
+
+#### SimilarityView.configure_cluster_drag_drop
+
+
+**`SimilarityView.configure_cluster_drag_drop(self, role, *, accepted_roles=(), drag_selected_rows=True)`**
+
+Enable reusable cluster-ID drag/drop and declare accepted source roles.
+
+---
+
+#### SimilarityView.emit_cluster_drop
+
+
+**`SimilarityView.emit_cluster_drop(self, source, cluster_ids, insertion)`**
+
+Emit one domain-neutral transfer/reorder intent.
 
 ---
 
@@ -9218,27 +9746,16 @@ Change some objects.
 
 **`SimilarityView.eval_js(self, expr, callback=None)`**
 
-Evaluate a Javascript expression.
-
-The `table` Javascript variable can be used to interact with the underlying Javascript
-table.
-
-The table has sortable columns, a filter text box, support for single and multi selection
-of rows. Rows can be skippable (used for ignored clusters in phy).
-
-The table can raise Javascript events that are relayed to Python. Objects are
-transparently serialized and deserialized in JSON. Basic types (numbers, strings, lists)
-are transparently converted between Python and Javascript.
-
-**Parameters**
 
 
-* `expr : str`
-    A Javascript expression.
+---
 
-* `callback : function`
-    A Python function that is called once the Javascript expression has been
-    evaluated. It takes as input the output of the Javascript expression.
+#### SimilarityView.eventFilter
+
+
+**`SimilarityView.eventFilter(self, obj, event)`**
+
+eventFilter(self, a0: Optional[QObject], a1: Optional[QEvent]) -> bool
 
 ---
 
@@ -9247,7 +9764,7 @@ are transparently converted between Python and Javascript.
 
 **`SimilarityView.filter(self, text='')`**
 
-Filter the view with a Javascript expression.
+
 
 ---
 
@@ -9256,7 +9773,7 @@ Filter the view with a Javascript expression.
 
 **`SimilarityView.first(self, callback=None)`**
 
-Select the first item.
+
 
 ---
 
@@ -9265,7 +9782,7 @@ Select the first item.
 
 **`SimilarityView.get(self, id, callback=None)`**
 
-Get the object given its id.
+
 
 ---
 
@@ -9274,7 +9791,7 @@ Get the object given its id.
 
 **`SimilarityView.get_current_sort(self, callback=None)`**
 
-Get the current sort as a tuple `(name, dir)`.
+
 
 ---
 
@@ -9283,7 +9800,16 @@ Get the current sort as a tuple `(name, dir)`.
 
 **`SimilarityView.get_ids(self, callback=None)`**
 
-Get the list of ids.
+
+
+---
+
+#### SimilarityView.get_navigable_ids
+
+
+**`SimilarityView.get_navigable_ids(self, callback=None)`**
+
+
 
 ---
 
@@ -9292,7 +9818,7 @@ Get the list of ids.
 
 **`SimilarityView.get_next_id(self, callback=None)`**
 
-Get the next non-skipped row id.
+
 
 ---
 
@@ -9301,7 +9827,7 @@ Get the next non-skipped row id.
 
 **`SimilarityView.get_previous_id(self, callback=None)`**
 
-Get the previous non-skipped row id.
+
 
 ---
 
@@ -9310,7 +9836,25 @@ Get the previous non-skipped row id.
 
 **`SimilarityView.get_selected(self, callback=None)`**
 
-Get the currently selected rows.
+
+
+---
+
+#### SimilarityView.get_selected_ids
+
+
+**`SimilarityView.get_selected_ids(self)`**
+
+
+
+---
+
+#### SimilarityView.get_sibling_id
+
+
+**`SimilarityView.get_sibling_id(self, row_id=None, direction='next')`**
+
+
 
 ---
 
@@ -9319,7 +9863,7 @@ Get the currently selected rows.
 
 **`SimilarityView.is_ready(self)`**
 
-Whether the widget has been fully loaded.
+
 
 ---
 
@@ -9328,7 +9872,16 @@ Whether the widget has been fully loaded.
 
 **`SimilarityView.last(self, callback=None)`**
 
-Select the last item.
+
+
+---
+
+#### SimilarityView.minimumSizeHint
+
+
+**`SimilarityView.minimumSizeHint(self)`**
+
+minimumSizeHint(self) -> QSize
 
 ---
 
@@ -9337,7 +9890,7 @@ Select the last item.
 
 **`SimilarityView.next(self, callback=None)`**
 
-Select the next non-skipped row.
+
 
 ---
 
@@ -9346,7 +9899,7 @@ Select the next non-skipped row.
 
 **`SimilarityView.previous(self, callback=None)`**
 
-Select the previous non-skipped row.
+
 
 ---
 
@@ -9355,7 +9908,7 @@ Select the previous non-skipped row.
 
 **`SimilarityView.remove(self, ids)`**
 
-Remove some objects from their ids.
+
 
 ---
 
@@ -9364,34 +9917,34 @@ Remove some objects from their ids.
 
 **`SimilarityView.remove_all(self)`**
 
-Remove all rows in the table.
+
 
 ---
 
 #### SimilarityView.remove_all_and_add
 
 
-**`SimilarityView.remove_all_and_add(self, objects)`**
+**`SimilarityView.remove_all_and_add(self, objects, fit_columns=True)`**
 
-Remove all rows in the table and add new objects.
+
 
 ---
 
 #### SimilarityView.reset
 
 
-**`SimilarityView.reset(self, cluster_ids)`**
+**`SimilarityView.reset(self, cluster_ids, reference_id=None)`**
 
-Recreate the similarity view, given the selected clusters in the cluster view.
+Recreate the view for an explicit reference and Cluster-role exclusions.
 
 ---
 
 #### SimilarityView.scroll_to
 
 
-**`SimilarityView.scroll_to(self, id)`**
+**`SimilarityView.scroll_to(self, id, *, center=False)`**
 
-Scroll until a given row is visible.
+
 
 ---
 
@@ -9400,11 +9953,34 @@ Scroll until a given row is visible.
 
 **`SimilarityView.select(self, ids, callback=None, **kwargs)`**
 
-Select some rows in the table from Python.
 
-This function calls `table.select()` in Javascript, which raises a Javascript event
-relayed to Python. This sequence of actions is the same when the user selects
-rows directly in the HTML view.
+
+---
+
+#### SimilarityView.select_toggle
+
+
+**`SimilarityView.select_toggle(self, row_id)`**
+
+
+
+---
+
+#### SimilarityView.select_until
+
+
+**`SimilarityView.select_until(self, row_id)`**
+
+
+
+---
+
+#### SimilarityView.selection_after_navigation
+
+
+**`SimilarityView.selection_after_navigation(self, direction='next')`**
+
+Return the row selection produced by navigation without mutating the table.
 
 ---
 
@@ -9413,16 +9989,34 @@ rows directly in the HTML view.
 
 **`SimilarityView.set_busy(self, busy)`**
 
-Set the busy state of the GUI.
+
 
 ---
 
-#### SimilarityView.set_html
+#### SimilarityView.set_column_order
 
 
-**`SimilarityView.set_html(self, html, callback=None)`**
+**`SimilarityView.set_column_order(self, names)`**
 
-Set the HTML code.
+Restore a visual order by name, tolerating changed plugin columns.
+
+---
+
+#### SimilarityView.set_selected_ids
+
+
+**`SimilarityView.set_selected_ids(self, ids, *, _invalidate_pending=True)`**
+
+Project selected row IDs without emitting a selection event.
+
+---
+
+#### SimilarityView.set_selected_index_mapping
+
+
+**`SimilarityView.set_selected_index_mapping(self, color_indices)`**
+
+Set explicit selected-row palette indices independently of role order.
 
 ---
 
@@ -9445,21 +10039,21 @@ Set the cluster view state, with a specified sort.
 
 ---
 
+#### SimilarityView.sizeHint
+
+
+**`SimilarityView.sizeHint(self)`**
+
+sizeHint(self) -> QSize
+
+---
+
 #### SimilarityView.sort_by
 
 
 **`SimilarityView.sort_by(self, name, sort_dir='asc')`**
 
-Sort by a given variable.
 
----
-
-#### SimilarityView.view_source
-
-
-**`SimilarityView.view_source(self, callback=None)`**
-
-View the HTML source of the widget.
 
 ---
 
@@ -9468,7 +10062,7 @@ View the HTML source of the widget.
 
 **`SimilarityView.debouncer`**
 
-Widget debouncer.
+
 
 ---
 
@@ -9489,7 +10083,7 @@ Component that brings manual clustering facilities to a GUI:
 * `ClusterMeta` instance: change cluster metadata (e.g. group).
 * Cluster selection.
 * Many manual clustering-related actions, snippets, shortcuts, etc.
-* Two HTML tables : `ClusterView` and `SimilarityView`.
+* Two native Qt tables: `ClusterView` and `SimilarityView`.
 
 **Constructor**
 
@@ -9516,6 +10110,13 @@ Component that brings manual clustering facilities to a GUI:
 * `context : Context`
     Handles the cache.
 
+* `n_similar_clusters_to_select : int`
+    Number of rows selected by the select-first-similar action. The default is 15.
+
+* `skip_masked_clusters : bool`
+    Whether automatic navigation and similar-cluster selection skip noise and MUA
+    clusters. The default is True.
+
 **Events**
 
 When this component is attached to a GUI, the following events are emitted:
@@ -9531,6 +10132,15 @@ When this component is attached to a GUI, the following events are emitted:
     When the user requests to split (typically, a lasso has been drawn before).
 * `save_clustering(spike_clusters, cluster_groups, *cluster_labels)`
     When the user wants to save the spike cluster assignments and the cluster metadata.
+
+---
+
+#### Supervisor.add_to_merge
+
+
+**`Supervisor.add_to_merge(self, cluster_ids, insertion=None, callback=None)`**
+
+Transfer candidate IDs into the Merge workspace.
 
 ---
 
@@ -9563,12 +10173,21 @@ Only used in the automated testing suite.
 
 ---
 
+#### Supervisor.deselect_from_merge
+
+
+**`Supervisor.deselect_from_merge(self, cluster_ids, callback=None)`**
+
+Remove staged clusters entirely from the active Merge selection.
+
+---
+
 #### Supervisor.filter
 
 
 **`Supervisor.filter(self, text)`**
 
-Filter the clusters using a Javascript expression on the column names.
+Filter the clusters using a boolean expression on the column names.
 
 ---
 
@@ -9671,6 +10290,15 @@ Select the next best cluster in the cluster view.
 
 ---
 
+#### Supervisor.next_merge_proposition
+
+
+**`Supervisor.next_merge_proposition(self, callback=None)`**
+
+Cancel the current workspace and review the next pending proposition.
+
+---
+
 #### Supervisor.previous
 
 
@@ -9689,12 +10317,57 @@ Select the previous best cluster in the cluster view.
 
 ---
 
+#### Supervisor.previous_merge_proposition
+
+
+**`Supervisor.previous_merge_proposition(self, callback=None)`**
+
+Cancel the current workspace and review the previous pending proposition.
+
+---
+
 #### Supervisor.redo
 
 
 **`Supervisor.redo(self)`**
 
 Undo the last undone action.
+
+---
+
+#### Supervisor.reject_merge_proposition
+
+
+**`Supervisor.reject_merge_proposition(self, callback=None)`**
+
+Reject the active proposition and review the next pending one.
+
+---
+
+#### Supervisor.remove_from_merge
+
+
+**`Supervisor.remove_from_merge(self, cluster_ids, callback=None)`**
+
+Transfer staged candidates back to Similarity View.
+
+---
+
+#### Supervisor.reorder_merge
+
+
+**`Supervisor.reorder_merge(self, cluster_ids, insertion, callback=None)`**
+
+Reorder staged candidates and their scientific presentation order.
+
+---
+
+#### Supervisor.reset_merge_proposition
+
+
+**`Supervisor.reset_merge_proposition(self, callback=None)`**
+
+Reset the highlighted review and reopen it when actionable.
 
 ---
 
@@ -9715,6 +10388,7 @@ Reset the wizard.
 Save the manual clustering back to disk.
 
 This method emits the `save_clustering(spike_clusters, groups, *labels)` event.
+After every save step succeeds, it emits `curation_saved`.
 It is up to the caller to react to this event and save the data to disk.
 
 ---
@@ -9725,6 +10399,33 @@ It is up to the caller to react to this event and save the data to disk.
 **`Supervisor.select(self, *cluster_ids, callback=None)`**
 
 Select a list of clusters.
+
+---
+
+#### Supervisor.select_first_similar
+
+
+**`Supervisor.select_first_similar(self, n=None, callback=None)`**
+
+Select N eligible similar clusters, advancing after the current selection.
+
+---
+
+#### Supervisor.select_previous_similar
+
+
+**`Supervisor.select_previous_similar(self, callback=None)`**
+
+Select the preceding batch of eligible similar clusters in visible order.
+
+---
+
+#### Supervisor.set_skip_masked_clusters
+
+
+**`Supervisor.set_skip_masked_clusters(self, skip_masked, callback=None)`**
+
+Set whether automatic navigation and selection skip noise and MUA clusters.
 
 ---
 
@@ -9743,6 +10444,42 @@ Sort the cluster view by a given column, in a given order (asc or desc).
 **`Supervisor.split(self, spike_ids=None, spike_clusters_rel=0)`**
 
 Make a new cluster out of the specified spikes.
+
+---
+
+#### Supervisor.toggle_merge_mode
+
+
+**`Supervisor.toggle_merge_mode(self, callback=None)`**
+
+Enter Merge mode, or cancel the active Merge workspace.
+
+---
+
+#### Supervisor.transfer_cluster
+
+
+**`Supervisor.transfer_cluster(self, cluster_id, callback=None)`**
+
+Transfer one effective cluster according to its current role.
+
+---
+
+#### Supervisor.transfer_to_primary
+
+
+**`Supervisor.transfer_to_primary(self, cluster_ids, callback=None)`**
+
+Transfer visible IDs into Cluster selection or the active Merge workspace.
+
+---
+
+#### Supervisor.transfer_to_similarity
+
+
+**`Supervisor.transfer_to_similarity(self, cluster_ids, callback=None)`**
+
+Transfer IDs from the current primary role into Similarity.
 
 ---
 
@@ -9800,12 +10537,30 @@ Selected clusters in the cluster view only.
 
 ---
 
+#### Supervisor.selected_merge
+
+
+**`Supervisor.selected_merge`**
+
+Clusters staged in Merge View, or an empty list in Normal mode.
+
+---
+
 #### Supervisor.selected_similar
 
 
 **`Supervisor.selected_similar`**
 
 Selected clusters in the similarity view only.
+
+---
+
+#### Supervisor.selection_color_indices
+
+
+**`Supervisor.selection_color_indices`**
+
+Immutable mapping from cluster IDs to stable selected-color slots.
 
 ---
 
@@ -9881,6 +10636,15 @@ def on_view_attached(gui, view):
 **`TemplateView.close(self)`**
 
 Close the view.
+
+---
+
+#### TemplateView.cluster_color_index
+
+
+**`TemplateView.cluster_color_index(self, cluster_id, fallback)`**
+
+Return the stable selected-color slot for a cluster.
 
 ---
 
@@ -10203,6 +10967,15 @@ Close the view.
 
 ---
 
+#### TraceImageView.cluster_color_index
+
+
+**`TraceImageView.cluster_color_index(self, cluster_id, fallback)`**
+
+Return the stable selected-color slot for a cluster.
+
+---
+
 #### TraceImageView.decrease
 
 
@@ -10265,6 +11038,18 @@ Go to a specific time (in seconds).
 **`TraceImageView.go_to_end(self)`**
 
 Go to end of the recording.
+
+---
+
+#### TraceImageView.go_to_next_short_isi
+
+
+**`TraceImageView.go_to_next_short_isi(self)`**
+
+Jump to the next short-ISI pair in the first selected cluster.
+
+Use the first open CorrelogramView's refractory period. Jump to the first
+spike of a pair with a strictly shorter interval, wrapping at the end.
 
 ---
 
@@ -10431,7 +11216,7 @@ are saved in `~/.phy/screenshots/`.
 #### TraceImageView.set_interval
 
 
-**`TraceImageView.set_interval(self, interval=None)`**
+**`TraceImageView.set_interval(self, interval=None, *, navigation=None)`**
 
 Display the traces and spikes in a given interval.
 
@@ -10492,6 +11277,15 @@ Toggle automatic scaling of the traces.
 **`TraceImageView.toggle_auto_update(self, checked)`**
 
 When on, the view is automatically updated when the cluster selection changes.
+
+---
+
+#### TraceImageView.toggle_background_prefetch
+
+
+**`TraceImageView.toggle_background_prefetch(self, checked)`**
+
+Allow background lookahead for this view until the GUI is closed.
 
 ---
 
@@ -10701,6 +11495,15 @@ Close the view.
 
 ---
 
+#### TraceView.cluster_color_index
+
+
+**`TraceView.cluster_color_index(self, cluster_id, fallback)`**
+
+Return the stable selected-color slot for a cluster.
+
+---
+
 #### TraceView.decrease
 
 
@@ -10763,6 +11566,18 @@ Go to a specific time (in seconds).
 **`TraceView.go_to_end(self)`**
 
 Go to end of the recording.
+
+---
+
+#### TraceView.go_to_next_short_isi
+
+
+**`TraceView.go_to_next_short_isi(self)`**
+
+Jump to the next short-ISI pair in the first selected cluster.
+
+Use the first open CorrelogramView's refractory period. Jump to the first
+spike of a pair with a strictly shorter interval, wrapping at the end.
 
 ---
 
@@ -10929,7 +11744,7 @@ are saved in `~/.phy/screenshots/`.
 #### TraceView.set_interval
 
 
-**`TraceView.set_interval(self, interval=None)`**
+**`TraceView.set_interval(self, interval=None, *, navigation=None)`**
 
 Display the traces and spikes in a given interval.
 
@@ -10990,6 +11805,15 @@ Toggle automatic scaling of the traces.
 **`TraceView.toggle_auto_update(self, checked)`**
 
 When on, the view is automatically updated when the cluster selection changes.
+
+---
+
+#### TraceView.toggle_background_prefetch
+
+
+**`TraceView.toggle_background_prefetch(self, checked)`**
+
+Allow background lookahead for this view until the GUI is closed.
 
 ---
 
@@ -11223,6 +12047,15 @@ Close the view.
 
 ---
 
+#### WaveformView.cluster_color_index
+
+
+**`WaveformView.cluster_color_index(self, cluster_id, fallback)`**
+
+Return the stable selected-color slot for a cluster.
+
+---
+
 #### WaveformView.decrease
 
 
@@ -11324,9 +12157,9 @@ Change the scaling with the wheel.
 #### WaveformView.on_select
 
 
-**`WaveformView.on_select(self, cluster_ids=None, **kwargs)`**
+**`WaveformView.on_select(self, sender=None, cluster_ids=None, **kwargs)`**
 
-Callback function when clusters are selected. May be overridden.
+Clear transient highlighting when the displayed selection changes.
 
 ---
 
@@ -11373,6 +12206,19 @@ Reset the scaling to the default value.
 
 Save a PNG screenshot of the view into a given directory. By default, the screenshots
 are saved in `~/.phy/screenshots/`.
+
+---
+
+#### WaveformView.set_highlighted_spike_ids
+
+
+**`WaveformView.set_highlighted_spike_ids(self, spike_ids=None, color=None)`**
+
+Highlight displayed individual waveform traces by spike id.
+
+This rerenders the cached displayed data only; it never invokes a
+waveform provider.  Providers without per-trace ``spike_ids`` simply
+retain their ordinary cluster color.
 
 ---
 
@@ -11558,60 +12404,12 @@ Log exceptions instead of crashing the GUI, and display an error dialog on error
 
 ---
 
-#### phy.apps.contextmanager
-
-
-**`phy.apps.contextmanager(func)`**
-
-@contextmanager decorator.
-
-Typical usage:
-
-    @contextmanager
-    def some_generator(<arguments>):
-        <setup>
-        try:
-            yield <value>
-        finally:
-            <cleanup>
-
-This makes this:
-
-    with some_generator(<arguments>) as <variable>:
-        <body>
-
-equivalent to this:
-
-    <setup>
-    try:
-        <variable> = <value>
-        <body>
-    finally:
-        <cleanup>
-
----
-
 #### phy.apps.exceptionHandler
 
 
 **`phy.apps.exceptionHandler(exception_type, exception, traceback)`**
 
 
-
----
-
-#### phy.apps.format_exception
-
-
-**`phy.apps.format_exception(etype, value, tb, limit=None, chain=True)`**
-
-Format a stack trace and the exception information.
-
-The arguments have the same meaning as the corresponding arguments
-to print_exception().  The return value is a list of strings, each
-ending in a newline and some containing internal newlines.  When
-these lines are concatenated and printed, exactly the same text is
-printed as does print_exception().
 
 ---
 
@@ -11751,6 +12549,18 @@ The model implements saving option for spike cluster assignments and cluster met
 Add a view of a given type if there is not already one.
 
 To be called before creating a GUI.
+
+---
+
+#### BaseController.close
+
+
+**`BaseController.close(self, close_model=True)`**
+
+Release files owned by the controller.
+
+Closing a GUI does not necessarily end a controller's lifetime: callers may
+recreate a GUI around the same model. Resource cleanup is therefore explicit.
 
 ---
 
@@ -11943,6 +12753,15 @@ Save the modified data.
 
 ---
 
+#### BaseController.on_save_proposition_reviews
+
+
+**`BaseController.on_save_proposition_reviews(self, sender, mapping)`**
+
+Atomically save phy-owned review state after cluster assignments.
+
+---
+
 #### BaseController.peak_channel_similarity
 
 
@@ -12005,36 +12824,6 @@ methods to do system calls on path objects. Depending on your system,
 instantiating a Path will return either a PosixPath or a WindowsPath
 object. You can also instantiate a PosixPath or WindowsPath directly,
 but cannot instantiate a WindowsPath on a POSIX system or vice versa.
-
----
-
-#### Path.None
-
-
-**`Path.None`**
-
-attrgetter(attr, ...) --> attrgetter object
-
-Return a callable object that fetches the given attribute(s) from its operand.
-After f = attrgetter('name'), the call f(r) returns r.name.
-After g = attrgetter('name', 'date'), the call g(r) returns (r.name, r.date).
-After h = attrgetter('name.first', 'name.last'), the call h(r) returns
-(r.name.first, r.name.last).
-
----
-
-#### Path.None
-
-
-**`Path.None`**
-
-attrgetter(attr, ...) --> attrgetter object
-
-Return a callable object that fetches the given attribute(s) from its operand.
-After f = attrgetter('name'), the call f(r) returns r.name.
-After g = attrgetter('name', 'date'), the call g(r) returns (r.name, r.date).
-After h = attrgetter('name.first', 'name.last'), the call h(r) returns
-(r.name.first, r.name.last).
 
 ---
 
@@ -12271,7 +13060,7 @@ Return a TemplateModel instance from a path to a `params.py` file.
 #### phy.apps.template.template_describe
 
 
-**`phy.apps.template.template_describe(params_path)`**
+**`phy.apps.template.template_describe(params_path, *, allow_python_execution=False)`**
 
 Describe a template dataset.
 
@@ -12280,7 +13069,7 @@ Describe a template dataset.
 #### phy.apps.template.template_gui
 
 
-**`phy.apps.template.template_gui(params_path, **kwargs)`**
+**`phy.apps.template.template_gui(params_path, *, allow_python_execution=False, **kwargs)`**
 
 Launch the Template GUI.
 
@@ -12321,6 +13110,18 @@ Controller for the Template GUI.
 Add a view of a given type if there is not already one.
 
 To be called before creating a GUI.
+
+---
+
+#### TemplateController.close
+
+
+**`TemplateController.close(self, close_model=True)`**
+
+Release files owned by the controller.
+
+Closing a GUI does not necessarily end a controller's lifetime: callers may
+recreate a GUI around the same model. Resource cleanup is therefore explicit.
 
 ---
 
@@ -12675,6 +13476,15 @@ Save the modified data.
 
 ---
 
+#### TemplateController.on_save_proposition_reviews
+
+
+**`TemplateController.on_save_proposition_reviews(self, sender, mapping)`**
+
+Atomically save phy-owned review state after cluster assignments.
+
+---
+
 #### TemplateController.peak_channel_similarity
 
 
@@ -12740,12 +13550,40 @@ Close all memmapped files.
 
 ---
 
+#### TemplateModel.cluster_waveforms
+
+
+**`TemplateModel.cluster_waveforms(self)`**
+
+Computes the cluster waveforms for split and merged clusters
+:return:
+
+---
+
 #### TemplateModel.describe
 
 
 **`TemplateModel.describe(self)`**
 
 Display basic information about the dataset.
+
+---
+
+#### TemplateModel.get_amplitudes_true
+
+
+**`TemplateModel.get_amplitudes_true(self, sample2unit=1.0, use='templates')`**
+
+Convert spike amplitude values to input amplitudes units
+via scaling by unwhitened template waveform.
+:param sample2unit float: factor to convert the raw data to a physical unit (defaults 1.)
+:returns: spike_amplitudes_volts: np.array [nspikes] spike amplitudes in raw data units
+:returns: templates_volts: np.array[ntemplates, nsamples, nchannels]: templates
+in raw data units
+:returns: template_amps_volts: np.array[ntemplates]: average templates amplitudes
+ in raw data units
+To scale the template for template matching,
+raw_data_volts = templates_volts * spike_amplitudes_volts / template_amps_volts
 
 ---
 
@@ -12761,7 +13599,7 @@ Return the most relevant channels of a cluster.
 #### TemplateModel.get_cluster_mean_waveforms
 
 
-**`TemplateModel.get_cluster_mean_waveforms(self, cluster_id)`**
+**`TemplateModel.get_cluster_mean_waveforms(self, cluster_id, unwhiten=True)`**
 
 Return the mean template waveforms of a cluster, as a weighted average of the
 template waveforms from which the cluster originates from.
@@ -12786,6 +13624,15 @@ Return the spike ids that belong to a given template.
 
 ---
 
+#### TemplateModel.get_depths
+
+
+**`TemplateModel.get_depths(self)`**
+
+Compute spike depths based on spike pc features and probe depths.
+
+---
+
 #### TemplateModel.get_features
 
 
@@ -12795,10 +13642,19 @@ Return sparse features for given spikes.
 
 ---
 
+#### TemplateModel.get_merge_map
+
+
+**`TemplateModel.get_merge_map(self)`**
+
+"Gets the maps of merges and splits between spikes.clusters and spikes.templates
+
+---
+
 #### TemplateModel.get_template
 
 
-**`TemplateModel.get_template(self, template_id, channel_ids=None, amplitude_threshold=None)`**
+**`TemplateModel.get_template(self, template_id, channel_ids=None, amplitude_threshold=None, unwhiten=True)`**
 
 Get data about a template.
 
@@ -12889,9 +13745,36 @@ Save the spike clusters.
 #### TemplateModel.save_spikes_subset_waveforms
 
 
-**`TemplateModel.save_spikes_subset_waveforms(self, max_n_spikes_per_template=None, max_n_channels=None)`**
+**`TemplateModel.save_spikes_subset_waveforms(self, max_n_spikes_per_template=None, max_n_channels=None, sample2unit=1.0)`**
 
 
+
+---
+
+#### TemplateModel.clusters_amplitudes
+
+
+**`TemplateModel.clusters_amplitudes`**
+
+Returns the average amplitude per cluster
+
+---
+
+#### TemplateModel.clusters_channels
+
+
+**`TemplateModel.clusters_channels`**
+
+Returns a vector of peak channels for all clusters waveforms
+
+---
+
+#### TemplateModel.clusters_waveforms_durations
+
+
+**`TemplateModel.clusters_waveforms_durations`**
+
+Returns a vector of waveform durations (ms) for all clusters
 
 ---
 
@@ -12909,7 +13792,7 @@ Returns the average amplitude per cluster
 
 **`TemplateModel.templates_channels`**
 
-Returns a vector of peak channels for all templates
+Returns a vector of peak channels for all templates waveforms
 
 ---
 
@@ -12996,6 +13879,18 @@ Controller for the Kwik GUI.
 Add a view of a given type if there is not already one.
 
 To be called before creating a GUI.
+
+---
+
+#### KwikController.close
+
+
+**`KwikController.close(self, close_model=True)`**
+
+Release files owned by the controller.
+
+Closing a GUI does not necessarily end a controller's lifetime: callers may
+recreate a GUI around the same model. Resource cleanup is therefore explicit.
 
 ---
 
@@ -13250,6 +14145,15 @@ Return the spike times of spikes returned by `get_spike_ids(cluster_id, n)`.
 **`KwikController.on_save_clustering(self, sender, spike_clusters, groups, *labels)`**
 
 Save the modified data.
+
+---
+
+#### KwikController.on_save_proposition_reviews
+
+
+**`KwikController.on_save_proposition_reviews(self, sender, mapping)`**
+
+Atomically save phy-owned review state after cluster assignments.
 
 ---
 

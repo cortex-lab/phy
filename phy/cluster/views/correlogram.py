@@ -1,5 +1,3 @@
-# -*- coding: utf-8 -*-
-
 """Correlogram view."""
 
 
@@ -10,12 +8,13 @@
 import logging
 
 import numpy as np
+from phylib.io.array import _clip
+from phylib.utils import Bunch, connect, emit
 
 from phy.plot.transform import Scale
 from phy.plot.visuals import HistogramVisual, LineVisual, TextVisual
-from phylib.io.array import _clip
-from phylib.utils import Bunch
-from phy.utils.color import selected_cluster_color, _override_hsv, add_alpha
+from phy.utils.color import _override_hsv, add_alpha, selected_cluster_color
+
 from .base import ManualClusteringView, ScalingMixin
 
 logger = logging.getLogger(__name__)
@@ -24,6 +23,7 @@ logger = logging.getLogger(__name__)
 # -----------------------------------------------------------------------------
 # Correlogram view
 # -----------------------------------------------------------------------------
+
 
 class CorrelogramView(ScalingMixin, ManualClusteringView):
     """A view showing the autocorrelogram of the selected clusters, and all cross-correlograms
@@ -42,6 +42,7 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
 
     # Do not show too many clusters.
     max_n_clusters = 20
+    defer_hidden_updates = True
 
     _default_position = 'left'
     cluster_ids = ()
@@ -61,6 +62,7 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
     default_shortcuts = {
         'change_window_size': 'ctrl+wheel',
         'change_bin_size': 'alt+wheel',
+        'transfer_cluster': 'right click',
     }
 
     default_snippets = {
@@ -70,14 +72,21 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
     }
 
     def __init__(self, correlograms=None, firing_rate=None, sample_rate=None, **kwargs):
-        super(CorrelogramView, self).__init__(**kwargs)
+        super().__init__(**kwargs)
         self.state_attrs += (
-            'bin_size', 'window_size', 'refractory_period', 'uniform_normalization')
-        self.local_state_attrs += ()
+            'bin_size',
+            'window_size',
+            'refractory_period',
+            'uniform_normalization',
+        )
+        self.local_state_attrs += ('bin_size', 'window_size', 'refractory_period')
         self.canvas.set_layout(layout='grid')
 
-        # Outside margin to show labels.
-        self.canvas.gpu_transforms.add(Scale(.9))
+        # Responsive outside gutters show pixel-sized labels without clipping.
+        # Mouse hit-testing inverts the same current transform below.
+        self._display_scale = Scale((0.9, 0.9), gpu_var='u_display_scale')
+        self.canvas.inserter.insert_vert('uniform vec2 u_display_scale;', 'header')
+        self.canvas.gpu_transforms.add(self._display_scale)
 
         assert sample_rate > 0
         self.sample_rate = float(sample_rate)
@@ -97,8 +106,9 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
         self.line_visual = LineVisual()
         self.canvas.add_visual(self.line_visual)
 
-        self.text_visual = TextVisual(color=(1., 1., 1., 1.))
+        self.text_visual = TextVisual(color=(1.0, 1.0, 1.0, 1.0))
         self.canvas.add_visual(self.text_visual)
+        connect(self._on_canvas_resize, event='resize', sender=self.canvas)
 
     # -------------------------------------------------------------------------
     # Internal methods
@@ -109,41 +119,77 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
             for j in range(n_clusters):
                 yield i, j
 
-    def get_clusters_data(self, load_all=None):
+    def _display_scale_for_size(self, width, height):
+        """Return independent plot scales leaving enough room for current labels."""
+        width, height = max(int(width), 1), max(int(height), 1)
+        tex = self.text_visual._tex
+        glyph_width = tex.shape[1] // 16 * self.text_visual.font_size / 12
+        glyph_height = tex.shape[0] // 6 * self.text_visual.font_size / 12
+        max_chars = max((len(str(cluster_id)) for cluster_id in self.cluster_ids), default=1)
+        # A Scale maps each outer edge inward by half of ``1 - scale``.
+        # Keep a small pixel gap between the labels and the first/bottom cells.
+        horizontal_gutter = max_chars * glyph_width + 4
+        vertical_gutter = glyph_height + 4
+        sx = np.clip(1 - 2 * horizontal_gutter / width, 0.5, 0.98)
+        sy = np.clip(1 - 2 * vertical_gutter / height, 0.5, 0.98)
+        return float(sx), float(sy)
+
+    def _update_display_scale(self, width=None, height=None):
+        width, height = (width, height) if width is not None else self.canvas.get_size()
+        scale = self._display_scale_for_size(width, height)
+        self._display_scale.amount = scale
+        for visual in (self.correlogram_visual, self.line_visual, self.text_visual):
+            visual.program['u_display_scale'] = scale
+        return scale
+
+    def _on_canvas_resize(self, sender, width, height):
+        self._update_display_scale(width, height)
+
+    def _get_correlograms_data(self):
+        """Return pair counts and an optional baseline in the same count units."""
         ccg = self.correlograms(self.cluster_ids, self.bin_size, self.window_size)
         fr = self.firing_rate(self.cluster_ids, self.bin_size) if self.firing_rate else None
+        return ccg, fr
+
+    def get_clusters_data(self, load_all=None):
+        ccg, fr = self._get_correlograms_data()
         assert ccg.ndim == 3
         n_bins = ccg.shape[2]
         bunchs = []
-        m = ccg.max()
+        m = max(ccg.max(), fr.max() if fr is not None else 0)
         for i, j in self._iter_subplots(len(self.cluster_ids)):
             b = Bunch()
             b.correlogram = ccg[i, j, :]
             if not self.uniform_normalization:
                 # Normalization row per row.
-                m = ccg[i, j, :].max()
+                m = max(ccg[i, j, :].max(), fr[i, j] if fr is not None else 0)
             b.firing_rate = fr[i, j] if fr is not None else None
             b.data_bounds = (0, 0, n_bins, m)
             b.pair_index = i, j
-            b.color = selected_cluster_color(i, 1)
+            color_index = self.cluster_color_index(self.cluster_ids[i], i)
+            b.color = selected_cluster_color(color_index, 1)
             if i != j:
-                b.color = add_alpha(_override_hsv(b.color[:3], s=.1, v=1))
+                b.color = add_alpha(_override_hsv(b.color[:3], s=0.1, v=1))
             bunchs.append(b)
         return bunchs
 
     def _plot_pair(self, bunch):
         # Plot the histogram.
         self.correlogram_visual.add_batch_data(
-            hist=bunch.correlogram, color=bunch.color,
-            ylim=bunch.data_bounds[3], box_index=bunch.pair_index)
+            hist=bunch.correlogram,
+            color=bunch.color,
+            ylim=bunch.data_bounds[3],
+            box_index=bunch.pair_index,
+        )
 
         # Plot the firing rate.
-        gray = (.25, .25, .25, 1.)
+        gray = (0.25, 0.25, 0.25, 1.0)
         if bunch.firing_rate is not None:
             # Line.
             pos = np.array([[0, bunch.firing_rate, bunch.data_bounds[2], bunch.firing_rate]])
             self.line_visual.add_batch_data(
-                pos=pos, color=gray, data_bounds=bunch.data_bounds, box_index=bunch.pair_index)
+                pos=pos, color=gray, data_bounds=bunch.data_bounds, box_index=bunch.pair_index
+            )
             # # Text.
             # self.text_visual.add_batch_data(
             #     pos=[bunch.data_bounds[2], bunch.firing_rate],
@@ -154,12 +200,13 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
             # )
 
         # Refractory period.
-        xrp0 = round((self.window_size * .5 - self.refractory_period) / self.bin_size)
-        xrp1 = round((self.window_size * .5 + self.refractory_period) / self.bin_size) + 1
+        xrp0 = round((self.window_size * 0.5 - self.refractory_period) / self.bin_size)
+        xrp1 = round((self.window_size * 0.5 + self.refractory_period) / self.bin_size) + 1
         ylim = bunch.data_bounds[3]
         pos = np.array([[xrp0, 0, xrp0, ylim], [xrp1, 0, xrp1, ylim]])
         self.line_visual.add_batch_data(
-            pos=pos, color=gray, data_bounds=bunch.data_bounds, box_index=bunch.pair_index)
+            pos=pos, color=gray, data_bounds=bunch.data_bounds, box_index=bunch.pair_index
+        )
 
     def _plot_labels(self):
         n = len(self.cluster_ids)
@@ -169,14 +216,14 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
             self.text_visual.add_batch_data(
                 pos=[-1, 0],
                 text=str(self.cluster_ids[k]),
-                anchor=[-1.25, 0],
+                anchor=[-1, 0],
                 data_bounds=None,
                 box_index=(k, 0),
             )
             self.text_visual.add_batch_data(
                 pos=[0, -1],
                 text=str(self.cluster_ids[k]),
-                anchor=[0, -1.25],
+                anchor=[0, -1],
                 data_bounds=None,
                 box_index=(n - 1, k),
             )
@@ -191,6 +238,7 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
 
     def plot(self, **kwargs):
         """Update the view with the current cluster selection."""
+        self._update_display_scale()
         self.canvas.grid.shape = (len(self.cluster_ids), len(self.cluster_ids))
 
         bunchs = self.get_clusters_data()
@@ -226,21 +274,40 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
             self.text_visual.hide()
         self.canvas.update()
 
+    def on_mouse_release(self, e):
+        """Request a row-cluster transfer after a stationary secondary click."""
+        if e.modifiers or e.button != 'Right' or not self.cluster_ids:
+            return
+        press_pos = self.canvas._mouse_press_position
+        if press_pos is None or np.linalg.norm(np.asarray(e.pos) - press_pos) > 5:
+            return
+        ndc = self.canvas.window_to_ndc(e.pos)
+        grid_ndc = self._display_scale.inverse().apply(ndc)[0]
+        i, j = self.canvas.grid.get_closest_box(grid_ndc)
+        emit(
+            'request_correlogram_transfer',
+            self,
+            self.cluster_ids[i],
+            self.cluster_ids[j],
+        )
+
     def attach(self, gui):
         """Attach the view to the GUI."""
-        super(CorrelogramView, self).attach(gui)
+        super().attach(gui)
 
         self.actions.add(self.toggle_normalization, shortcut='n', checkable=True)
         self.actions.add(self.toggle_labels, checkable=True, checked=True)
         self.actions.separator()
 
+        self.actions.add(self.set_bin, prompt=True, prompt_default=lambda: self.bin_size * 1000)
         self.actions.add(
-            self.set_bin, prompt=True, prompt_default=lambda: self.bin_size * 1000)
+            self.set_window, prompt=True, prompt_default=lambda: self.window_size * 1000
+        )
         self.actions.add(
-            self.set_window, prompt=True, prompt_default=lambda: self.window_size * 1000)
-        self.actions.add(
-            self.set_refractory_period, prompt=True,
-            prompt_default=lambda: self.refractory_period * 1000)
+            self.set_refractory_period,
+            prompt=True,
+            prompt_default=lambda: self.refractory_period * 1000,
+        )
         self.actions.separator()
 
     # -------------------------------------------------------------------------
@@ -263,11 +330,11 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
     @property
     def status(self):
         b, w = self.bin_size * 1000, self.window_size * 1000
-        return '{:.1f} ms ({:.1f} ms)'.format(w, b)
+        return f'{w:.1f} ms ({b:.1f} ms)'
 
     def set_refractory_period(self, value):
         """Set the refractory period (in milliseconds)."""
-        self.refractory_period = _clip(value, .1, 100) * 1e-3
+        self.refractory_period = _clip(value, 0.1, 100) * 1e-3
         self.plot()
 
     def set_bin(self, bin_size):
@@ -298,7 +365,7 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
 
     def on_mouse_wheel(self, e):  # pragma: no cover
         """Change the scaling with the wheel."""
-        super(CorrelogramView, self).on_mouse_wheel(e)
+        super().on_mouse_wheel(e)
         if e.modifiers == ('Alt',):
-            self._set_bin_window(bin_size=self.bin_size * 1.1 ** e.delta)
+            self._set_bin_window(bin_size=self.bin_size * 1.1**e.delta)
             self.plot()

@@ -1,5 +1,3 @@
-# -*- coding: utf-8 -*-
-
 """Qt utilities."""
 
 # -----------------------------------------------------------------------------
@@ -9,9 +7,7 @@
 import logging
 import os
 import os.path as op
-import shutil
 import sys
-import tempfile
 import traceback
 from contextlib import contextmanager
 from datetime import datetime
@@ -34,10 +30,10 @@ from PyQt5.QtCore import (
     Qt,
     QByteArray,
     QMetaObject,
+    QAbstractTableModel,
     QObject,  # noqa
     QVariant,
     QEventLoop,
-    QTimer,
     QPoint,
     QTimer,
     QThreadPool,
@@ -45,38 +41,45 @@ from PyQt5.QtCore import (
     pyqtSignal,
     pyqtSlot,
     QSize,
-    QUrl,
     QEvent,
     QCoreApplication,
+    QModelIndex,
+    QMimeData,
+    QItemSelectionModel,
+    QSortFilterProxyModel,
     qInstallMessageHandler,
 )
 from PyQt5.QtGui import (  # noqa
+    QBrush,
     QKeySequence,
     QIcon,
     QColor,
+    QPalette,
     QMouseEvent,
+    QPainter,
     QGuiApplication,
     QFontDatabase,
+    QDrag,
     QWindow,
-    QOpenGLWindow,
+    QOpenGLWindow as _QOpenGLWindow,
 )
-from PyQt5.QtWebEngineWidgets import (
-    QWebEngineView,  # noqa
-    QWebEnginePage,
-    # QWebSettings,
-)
-from PyQt5.QtWebChannel import QWebChannel  # noqa
 from PyQt5.QtWidgets import (  # noqa
     QAction,
+    QActionGroup,
+    QAbstractItemView,
+    QHeaderView,
     QStatusBar,
     QMainWindow,
     QDockWidget,
+    QDialog,
+    QDialogButtonBox,
     QToolBar,
     QWidget,
     QHBoxLayout,
     QVBoxLayout,
     QGridLayout,
     QScrollArea,
+    QSizePolicy,
     QPushButton,
     QLabel,
     QCheckBox,
@@ -84,6 +87,8 @@ from PyQt5.QtWidgets import (  # noqa
     QLineEdit,
     QSlider,
     QSpinBox,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QDoubleSpinBox,
     QMessageBox,
     QApplication,
@@ -91,7 +96,29 @@ from PyQt5.QtWidgets import (  # noqa
     QMenuBar,
     QInputDialog,
     QOpenGLWidget,
+    QStyle,
+    QTableView,
+    QTableWidget,
+    QTableWidgetItem,
 )
+
+
+if os.environ.get('QT_QPA_PLATFORM') == 'offscreen':
+
+    class QOpenGLWindow(QWidget):
+        """Use a lightweight QWidget-backed compatibility surface in headless mode.
+
+        Qt's offscreen platform plugin can segfault when native OpenGL surfaces try to create
+        or use a context on macOS. Headless tests only need widget/event semantics, so the
+        compatibility canvas intentionally avoids calling `initializeGL()` and `paintGL()`.
+        """
+
+        def grabFramebuffer(self):
+            return self.grab()
+
+
+else:
+    QOpenGLWindow = _QOpenGLWindow
 
 # Enable high DPI support.
 # BUG: uncommenting this create scaling bugs on high DPI screens
@@ -127,9 +154,9 @@ def mock_dialogs(result):
 
     """
     assert result is not None
-    globals()["_MOCK"] = result
+    globals()['_MOCK'] = result
     yield
-    globals()["_MOCK"] = None
+    globals()['_MOCK'] = None
 
 
 # -----------------------------------------------------------------------------
@@ -161,7 +188,7 @@ def require_qt(func):
     @wraps(func)
     def wrapped(*args, **kwargs):
         if not QApplication.instance():  # pragma: no cover
-            logger.warning("Creating a Qt application.")
+            logger.warning('Creating a Qt application.')
             create_app()
         return func(*args, **kwargs)
 
@@ -221,11 +248,11 @@ def _block(until_true, timeout=None):
         app = QApplication.instance()
         app.processEvents(QEventLoop.AllEvents, int(timeout * 1000))
     if not until_true():
-        logger.error("Timeout in _block().")
+        logger.error('Timeout in _block().')
         # NOTE: make sure we remove any busy cursor.
         app.restoreOverrideCursor()
         app.restoreOverrideCursor()
-        raise RuntimeError("Timeout in _block().")
+        raise RuntimeError('Timeout in _block().')
 
 
 def _wait(ms):
@@ -248,16 +275,6 @@ def _debug_trace():  # pragma: no cover
 _FONTS = {}
 
 
-def _get_default_font_family():
-    """Get a default font family based on the operating system."""
-    if sys.platform == "darwin":  # macOS
-        return "Helvetica Neue"
-    elif sys.platform == "win32":  # Windows
-        return "Segoe UI"
-    else:  # Linux and others
-        return "DejaVu Sans"
-
-
 def _load_font(name, size=8):
     """Load a TTF font."""
     if name in _FONTS:
@@ -265,14 +282,11 @@ def _load_font(name, size=8):
     font_id = QFontDatabase.addApplicationFont(str(_static_abs_path(name)))
     font_db = QFontDatabase()
     font_families = QFontDatabase.applicationFontFamilies(font_id)
-
     if font_families:
         font_family = font_families[0]
     else:
-        # Fallback to OS-appropriate default font if loading fails
-        font_family = _get_default_font_family()
-        logger.warning("Failed to load font '%s', using system default '%s'", name, font_family)
-
+        font_family = QApplication.font().family()
+        logger.warning("Failed to load font '%s', using system default '%s'.", name, font_family)
     font = font_db.font(font_family, None, size)
     _FONTS[name] = font
     return font
@@ -284,7 +298,7 @@ def _load_font(name, size=8):
 
 
 @mockable
-def prompt(message, buttons=("yes", "no"), title="Question"):
+def prompt(message, buttons=('yes', 'no'), title='Question'):
     """Display a dialog with several buttons to confirm or cancel an action.
 
     Parameters
@@ -312,7 +326,7 @@ def prompt(message, buttons=("yes", "no"), title="Question"):
 
 
 @mockable
-def message_box(message, title="Message", level=None):  # pragma: no cover
+def message_box(message, title='Message', level=None):  # pragma: no cover
     """Display a message box.
 
     Parameters
@@ -323,7 +337,7 @@ def message_box(message, title="Message", level=None):  # pragma: no cover
         information, warning, or critical
 
     """
-    getattr(QMessageBox, level, "information")(None, title, message)
+    getattr(QMessageBox, level, 'information')(None, title, message)
 
 
 class QtDialogLogger(logging.Handler):
@@ -331,7 +345,7 @@ class QtDialogLogger(logging.Handler):
 
     def emit(self, record):  # pragma: no cover
         msg = self.format(record)
-        message_box(msg, title="An error has occurred", level="critical")
+        message_box(msg, title='An error has occurred', level='critical')
 
 
 @mockable
@@ -383,9 +397,9 @@ def screenshot_default_path(widget, dir=None):
     """Return a default path for the screenshot of a widget."""
     from phylib.utils._misc import phy_config_dir
 
-    date = datetime.now().strftime("%Y%m%d%H%M%S")
-    name = "phy_screenshot_%s_%s.png" % (date, widget.__class__.__name__)
-    path = (Path(dir) if dir else phy_config_dir() / "screenshots") / name
+    date = datetime.now().strftime('%Y%m%d%H%M%S')
+    name = f'phy_screenshot_{date}_{widget.__class__.__name__}.png'
+    path = (Path(dir) if dir else phy_config_dir() / 'screenshots') / name
     path.parent.mkdir(exist_ok=True, parents=True)
     return path
 
@@ -405,14 +419,16 @@ def screenshot(widget, path=None, dir=None):
 
     """
     path = path or screenshot_default_path(widget, dir=dir)
-    path = Path(path).resolve()
+    path = Path(path).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
     if isinstance(widget, QOpenGLWindow):
         # Special call for OpenGL widgets.
         widget.grabFramebuffer().save(str(path))
     else:
         # Generic call for regular Qt widgets.
         widget.grab().save(str(path))
-    logger.info("Saved screenshot to %s.", path)
+    logger.info('Saved screenshot to %s.', path)
     return path
 
 
@@ -435,43 +451,54 @@ def is_high_dpi():
     return screen_size()[0] > 3000
 
 
-def _get_icon(icon, size=64, color="black"):
+def _get_icon(icon, size=64, color='black'):
     """Get a QIcon from a font-awesome icon's hexadecimal code. Cache the PNG in the phy repo,
     to be staged under version control so that users don't need to install PIL."""
     hex_icon = chr(int(icon, 16))
     # from https://github.com/Pythonity/icon-font-to-png/blob/master/icon_font_to_png/icon_font.py
-    static_dir = op.join(op.dirname(op.abspath(__file__)), "static/icons/")
-    ttf_file = op.abspath(op.join(static_dir, "../fa-solid-900.ttf"))
-    output_path = op.join(static_dir, icon + ".png")
+    static_dir = op.join(op.dirname(op.abspath(__file__)), 'static/icons/')
+    ttf_file = op.abspath(op.join(static_dir, '../fa-solid-900.ttf'))
+    output_path = op.join(static_dir, f'{icon}.png')
 
     if not op.exists(output_path):  # pragma: no cover
         # Ideally, this should only run on the developer's machine.
-        logger.debug("Saving icon `%s` using the PIL library.", output_path)
+        logger.debug('Saving icon `%s` using the PIL library.', output_path)
         from PIL import Image, ImageDraw, ImageFont
 
         org_size = size
         size = max(150, size)
 
-        image = Image.new("RGBA", (size, size), color=(0, 0, 0, 0))
+        image = Image.new('RGBA', (size, size), color=(0, 0, 0, 0))
         draw = ImageDraw.Draw(image)
 
         font = ImageFont.truetype(ttf_file, int(size))
-        width, height = draw.textsize(hex_icon, font=font)
+        left, top, right, bottom = draw.textbbox((0, 0), hex_icon, font=font)
+        width, height = right - left, bottom - top
 
-        draw.text((float(size - width) / 2, float(size - height) / 2), hex_icon, font=font, fill=color)
+        draw.text(
+            (float(size - width) / 2, float(size - height) / 2),
+            hex_icon,
+            font=font,
+            fill=color,
+        )
 
         # Get bounding box
         bbox = image.getbbox()
 
         # Create an alpha mask
-        image_mask = Image.new("L", (size, size), 0)
+        image_mask = Image.new('L', (size, size), 0)
         draw_mask = ImageDraw.Draw(image_mask)
 
         # Draw the icon on the mask
-        draw_mask.text((float(size - width) / 2, float(size - height) / 2), hex_icon, font=font, fill=255)
+        draw_mask.text(
+            (float(size - width) / 2, float(size - height) / 2),
+            hex_icon,
+            font=font,
+            fill=255,
+        )
 
         # Create a solid color image and apply the mask
-        icon_image = Image.new("RGBA", (size, size), color)
+        icon_image = Image.new('RGBA', (size, size), color)
         icon_image.putalpha(image_mask)
 
         if bbox:
@@ -481,12 +508,13 @@ def _get_icon(icon, size=64, color="black"):
         border_h = int((size - (bbox[3] - bbox[1])) / 2)
 
         # Create output image
-        out_image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        out_image = Image.new('RGBA', (size, size), (0, 0, 0, 0))
         out_image.paste(icon_image, (border_w, border_h))
 
         # If necessary, scale the image to the target size
         if org_size != size:
-            out_image = out_image.resize((org_size, org_size), Image.ANTIALIAS)
+            resampling = getattr(Image, 'Resampling', Image)
+            out_image = out_image.resize((org_size, org_size), resampling.LANCZOS)
 
         # Save file
         os.makedirs(op.dirname(output_path), exist_ok=True)
@@ -503,63 +531,7 @@ def _get_icon(icon, size=64, color="black"):
 
 def _static_abs_path(rel_path):
     """Return the absolute path of a static file saved in this repository."""
-    return Path(__file__).parent / "static" / rel_path
-
-
-class WebPage(QWebEnginePage):
-    """A Qt web page widget."""
-
-    _raise_on_javascript_error = False
-
-    def javaScriptConsoleMessage(self, level, msg, line, source):
-        super(WebPage, self).javaScriptConsoleMessage(level, msg, line, source)
-        msg = "[JS:L%02d] %s" % (line, msg)
-        f = (partial(logger.log, 5), logger.warning, logger.error)[level]
-        if self._raise_on_javascript_error and level >= 2:
-            raise RuntimeError(msg)
-        f(msg)
-
-
-class WebView(QWebEngineView):
-    """A generic HTML widget."""
-
-    def __init__(self, *args):
-        super(WebView, self).__init__(*args)
-        self.html = None
-        assert isinstance(self.window(), QWidget)
-        self._page = WebPage(self)
-        self.setPage(self._page)
-        self.move(100, 100)
-        self.resize(400, 400)
-
-    def set_html(self, html, callback=None):
-        """Set the HTML code."""
-        self._callback = callback
-        self.loadFinished.connect(self._loadFinished)
-        static_dir = str(Path(__file__).parent / "static") + "/"
-
-        # Create local file from HTML
-        self.clear_temporary_files()
-        self._tempdir = Path(tempfile.mkdtemp())
-        shutil.copytree(static_dir, self._tempdir / "html")
-        file_path = self._tempdir / "html" / "page.html"
-        with open(file_path, "w") as f:
-            f.write(html)
-        file_url = QUrl().fromLocalFile(str(file_path))
-        self.page().setUrl(file_url)
-
-    def clear_temporary_files(self):
-        """Delete the temporary HTML files"""
-        if hasattr(self, "_tempdir") and self._tempdir.is_dir():
-            shutil.rmtree(self._tempdir, ignore_errors=True)
-
-    def _callable(self, data):
-        self.html = data
-        if self._callback:
-            self._callback(self.html)
-
-    def _loadFinished(self, result):
-        self.page().toHtml(self._callable)
+    return Path(__file__).parent / 'static' / rel_path
 
 
 # -----------------------------------------------------------------------------
@@ -603,7 +575,7 @@ class Worker(QRunnable):
     """
 
     def __init__(self, fn, *args, **kwargs):
-        super(Worker, self).__init__()
+        super().__init__()
         self.fn = fn
         self.args = args
         self.kwargs = kwargs
@@ -627,7 +599,7 @@ class Worker(QRunnable):
             self.signals.finished.emit()
 
 
-class Debouncer(object):
+class Debouncer:
     """Debouncer to work in a Qt application.
 
     Jobs are submitted at given times. They are executed immediately if the
@@ -661,12 +633,14 @@ class Debouncer(object):
     _log_level = 5
     delay = 500
 
-    def __init__(self, delay=None):
-        self.delay = delay or self.delay  # minimum delay between job executions, in ms.
+    def __init__(self, delay=None, parent=None):
+        # Minimum delay between job executions, in ms. Check explicitly for None so callers
+        # can disable the delay with ``delay=0``.
+        self.delay = self.delay if delay is None else delay
         self._last_submission_time = 0
         self.is_waiting = False  # whether we're already waiting for the end of the interactions
         self.pending_functions = {}  # assign keys to pending functions.
-        self._timer = QTimer()
+        self._timer = QTimer(parent)
         self._timer.timeout.connect(self._timer_callback)
 
     def _elapsed_enough(self):
@@ -677,7 +651,7 @@ class Debouncer(object):
     def _timer_callback(self):
         """Callback for the timer."""
         if self._elapsed_enough():
-            logger.log(self._log_level, "Stop waiting and triggering.")
+            logger.log(self._log_level, 'Stop waiting and triggering.')
             self._timer.stop()
             self.trigger()
 
@@ -686,12 +660,12 @@ class Debouncer(object):
         is higher than the threshold, or wait until executing it otherwiser."""
         self.pending_functions[key] = (f, args, kwargs)
         if self._elapsed_enough():
-            logger.log(self._log_level, "Triggering action immediately.")
+            logger.log(self._log_level, 'Triggering action immediately.')
             # Trigger the action immediately if the delay since the last submission is greater
             # than the threshold.
             self.trigger()
         else:
-            logger.log(self._log_level, "Waiting...")
+            logger.log(self._log_level, 'Waiting...')
             # Otherwise, we start the timer.
             if not self._timer.isActive():
                 self._timer.start(25)
@@ -699,13 +673,26 @@ class Debouncer(object):
 
     def trigger(self):
         """Execute the pending actions."""
-        for key, item in self.pending_functions.items():
+        self.flush()
+
+    @property
+    def has_pending(self):
+        """Whether at least one submitted action has not run yet."""
+        return any(item is not None for item in self.pending_functions.values())
+
+    def flush(self):
+        """Synchronously execute all pending actions."""
+        self._timer.stop()
+        # Clear the live queue before invoking callbacks. A callback may submit another action,
+        # including one with the same key, and that new action must remain pending.
+        pending_functions = self.pending_functions
+        self.pending_functions = {}
+        for item in pending_functions.values():
             if item is None:
                 continue
             f, args, kwargs = item
-            logger.log(self._log_level, "Trigger %s.", f.__name__)
+            logger.log(self._log_level, 'Trigger %s.', f.__name__)
             f(*args, **kwargs)
-            self.pending_functions[key] = None
 
     def stop_waiting(self, delay=0.1):
         """Stop waiting and force the pending actions to execute (almost) immediately."""
@@ -713,7 +700,7 @@ class Debouncer(object):
         self._last_submission_time = default_timer() - (self.delay * 0.001 - delay)
 
 
-class AsyncCaller(object):
+class AsyncCaller:
     """Call a Python function after a delay."""
 
     def __init__(self, delay=10):

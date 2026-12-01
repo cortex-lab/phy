@@ -1,25 +1,24 @@
-# -*- coding: utf-8 -*-
-
 """Clustering utility functions."""
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Imports
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+
+import logging
+from copy import deepcopy
 
 import numpy as np
-
-from copy import deepcopy
-import logging
+from phylib.utils import Bunch, _as_list, _is_list, emit
 
 from ._history import History
-from phylib.utils import Bunch, _as_list, _is_list, emit, silent
 
 logger = logging.getLogger(__name__)
 
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Utility functions
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+
 
 def _update_cluster_selection(clusters, up):
     clusters = list(clusters)
@@ -30,24 +29,31 @@ def _update_cluster_selection(clusters, up):
 
 
 def _join(clusters):
-    return '[{}]'.format(', '.join(map(str, clusters)))
+    return f'[{", ".join(map(str, clusters))}]'
 
 
-def create_cluster_meta(cluster_groups):
-    """Return a ClusterMeta instance with cluster group support."""
+def create_cluster_meta(cluster_groups, cluster_labels=None):
+    """Return a ClusterMeta instance initialized with groups and label columns."""
     meta = ClusterMeta()
     meta.add_field('group')
 
     cluster_groups = cluster_groups or {}
     data = {c: {'group': v} for c, v in cluster_groups.items()}
+    for field, values in (cluster_labels or {}).items():
+        if field == 'group':
+            continue
+        meta.add_field(field)
+        for cluster, value in values.items():
+            data.setdefault(cluster, {})[field] = value
     meta.from_dict(data)
 
     return meta
 
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # UpdateInfo class
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+
 
 class UpdateInfo(Bunch):
     """Object created every time the dataset is modified via a clustering or cluster metadata
@@ -79,47 +85,48 @@ class UpdateInfo(Bunch):
         when redoing the undone action.
 
     """
+
     def __init__(self, **kwargs):
-        d = dict(
-            description='',
-            history=None,
-            spike_ids=[],
-            added=[],
-            deleted=[],
-            descendants=[],
-            metadata_changed=[],
-            metadata_value=None,
-            undo_state=None,
-        )
+        d = {
+            'description': '',
+            'history': None,
+            'spike_ids': [],
+            'added': [],
+            'deleted': [],
+            'descendants': [],
+            'metadata_changed': [],
+            'metadata_value': None,
+            'undo_state': None,
+        }
         d.update(kwargs)
-        super(UpdateInfo, self).__init__(d)
+        super().__init__(d)
         # NOTE: we have to ensure we only use native types and not NumPy arrays so that
         # the history stack works correctly.
         assert all(not isinstance(v, np.ndarray) for v in self.values())
 
     def __repr__(self):
         desc = self.description
-        h = ' ({})'.format(self.history) if self.history else ''
+        h = f' ({self.history})' if self.history else ''
         if not desc:
             return '<UpdateInfo>'
         elif desc in ('merge', 'assign'):
             a, d = _join(self.added), _join(self.deleted)
-            return '<{desc}{h} {d} => {a}>'.format(
-                desc=desc, a=a, d=d, h=h)
+            return f'<{desc}{h} {d} => {a}>'
         elif desc.startswith('metadata'):
             c = _join(self.metadata_changed)
             m = self.metadata_value
-            return '<{desc}{h} {c} => {m}>'.format(
-                desc=desc, c=c, m=m, h=h)
+            return f'<{desc}{h} {c} => {m}>'
         return '<UpdateInfo>'
 
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # ClusterMetadataUpdater class
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 
-class ClusterMeta(object):
+
+class ClusterMeta:
     """Handle cluster metadata changes."""
+
     def __init__(self):
         self._fields = {}
         self._reset_data()
@@ -147,12 +154,15 @@ class ClusterMeta(object):
 
     def from_dict(self, dic):
         """Import data from a `{cluster_id: {field: value}}` dictionary."""
-        #self._reset_data()
-        # Do not raise events here.
-        with silent():
-            for cluster, vals in dic.items():
-                for field, value in vals.items():
-                    self.set(field, [cluster], value, add_to_stack=False)
+        # Initialization is deliberately a direct bulk update. Going through set()
+        # would allocate one UpdateInfo per cell and scan the global callback registry,
+        # even though imported metadata is neither undoable nor observable as an edit.
+        for cluster, values in dic.items():
+            row = self._data.setdefault(cluster, {})
+            for field, value in values.items():
+                if field not in self._fields:
+                    self.add_field(field)
+                row[field] = value
         self._data_base = deepcopy(self._data)
 
     def to_dict(self, field):
@@ -192,11 +202,12 @@ class ClusterMeta(object):
                 self._data[cluster] = {}
             self._data[cluster][field] = value
 
-        up = UpdateInfo(description='metadata_' + field,
-                        metadata_changed=clusters,
-                        metadata_value=value,
-                        )
-        undo_state = emit('request_undo_state', self, up)
+        up = UpdateInfo(
+            description=f'metadata_{field}',
+            metadata_changed=clusters,
+            metadata_value=value,
+        )
+        undo_state = emit('request_undo_state', self, up) if add_to_stack else None
 
         if add_to_stack:
             self._undo_stack.add((clusters, field, value, up, undo_state))
@@ -229,7 +240,7 @@ class ClusterMeta(object):
             # This maps old cluster ids to their values.
             old_values = {old: self.get(field, old) for old, _ in descendants}
             # This is the set of new clusters.
-            new_clusters = set(new for _, new in descendants)
+            new_clusters = {new for _, new in descendants}
             # This is the set of old non-default values.
             old_values_set = set(old_values.values())
             if default in old_values_set:
@@ -305,8 +316,10 @@ class ClusterMeta(object):
 # Property cycle
 # -----------------------------------------------------------------------------
 
-class RotatingProperty(object):
+
+class RotatingProperty:
     """A key-value property of a view that can switch between several predefined values."""
+
     def __init__(self):
         self._choices = {}
         self._current = None

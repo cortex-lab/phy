@@ -1,37 +1,84 @@
-# -*- coding: utf-8 -*-
-
 """Tests of manual clustering utility functions."""
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Imports
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 
 import logging
 
+from phylib.utils import connect, unconnect
 from pytest import raises
 
-from .._utils import (ClusterMeta, UpdateInfo, RotatingProperty,
-                      _update_cluster_selection, create_cluster_meta)
+from .._utils import (
+    ClusterMeta,
+    RotatingProperty,
+    UpdateInfo,
+    _update_cluster_selection,
+    create_cluster_meta,
+)
 
 logger = logging.getLogger(__name__)
 
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Tests
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+
 
 def test_create_cluster_meta():
-    cluster_groups = {2: 3,
-                      3: 3,
-                      5: 1,
-                      7: 2,
-                      }
+    cluster_groups = {
+        2: 3,
+        3: 3,
+        5: 1,
+        7: 2,
+    }
     meta = create_cluster_meta(cluster_groups)
     assert meta.group(2) == 3
     assert meta.group(3) == 3
     assert meta.group(5) == 1
     assert meta.group(7) == 2
     assert meta.group(8) is None
+
+
+def test_create_cluster_meta_bulk_labels_without_edit_events():
+    events = []
+
+    @connect(event='request_undo_state')
+    def on_request_undo_state(sender, up):
+        events.append(up)
+
+    labels = {
+        f'metric_{field}': {cluster: field + cluster for cluster in range(600)}
+        for field in range(45)
+    }
+    try:
+        meta = create_cluster_meta({0: 'good'}, labels)
+    finally:
+        unconnect(on_request_undo_state)
+
+    assert events == []
+    assert len(meta.fields) == 46
+    assert meta.group(0) == 'good'
+    assert meta.get('metric_44', 599) == 643
+    assert meta._data_base == meta._data
+
+
+def test_metadata_without_history_skips_undo_state_request():
+    meta = ClusterMeta()
+    events = []
+
+    @connect(event='request_undo_state', sender=meta)
+    def on_request_undo_state(sender, up):
+        events.append(up)
+
+    try:
+        up = meta.set('quality', [3], 'good', add_to_stack=False)
+    finally:
+        unconnect(on_request_undo_state)
+
+    assert up.description == 'metadata_quality'
+    assert events == []
+    assert meta.get('quality', 3) == 'good'
 
 
 def test_metadata_history_simple():
@@ -143,11 +190,12 @@ def test_metadata_history_complex():
 def test_metadata_descendants():
     """Test ClusterMeta history."""
 
-    data = {0: {'group': 0},
-            1: {'group': 1},
-            2: {'group': 2},
-            3: {'group': 3},
-            }
+    data = {
+        0: {'group': 0},
+        1: {'group': 1},
+        2: {'group': 2},
+        3: {'group': 3},
+    }
 
     meta = ClusterMeta()
 
@@ -191,8 +239,7 @@ def test_update_info():
     logger.debug(UpdateInfo(description='hello'))
     logger.debug(UpdateInfo(deleted=range(5), added=[5], description='merge'))
     logger.debug(UpdateInfo(deleted=range(5), added=[5], description='assign'))
-    logger.debug(UpdateInfo(deleted=range(5), added=[5],
-                            description='assign', history='undo'))
+    logger.debug(UpdateInfo(deleted=range(5), added=[5], description='assign', history='undo'))
     logger.debug(UpdateInfo(metadata_changed=[2, 3], description='metadata'))
 
 

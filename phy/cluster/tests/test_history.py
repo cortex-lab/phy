@@ -1,19 +1,17 @@
-# -*- coding: utf-8 -*-
-
 """Tests of history structure."""
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Imports
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 
 import numpy as np
 
-from .._history import History, GlobalHistory
+from .._history import GlobalHistory, History
 
-
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Tests
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+
 
 def test_history():
     history = History()
@@ -76,19 +74,19 @@ def test_iter_history():
     for i, item in enumerate(history):
         # Assert item<i>
         if i > 0:
-            assert id(item) == id(locals()['item{0:d}'.format(i - 1)])
+            assert id(item) == id(locals()[f'item{i - 1:d}'])
 
     for i, item in enumerate(history.iter(1, 2)):
         assert i == 0
         # Assert item<i>
         assert history.current_position == 3
-        assert id(item) == id(locals()['item{0:d}'.format(i)])
+        assert id(item) == id(locals()[f'item{i:d}'])
 
     for i, item in enumerate(history.iter(2, 3)):
         assert i == 0
         # Assert item<i>
         assert history.current_position == 3
-        assert id(item) == id(locals()['item{0:d}'.format(i + 1)])
+        assert id(item) == id(locals()[f'item{i + 1:d}'])
 
 
 def test_global_history():
@@ -141,4 +139,78 @@ def test_global_history():
     assert gh.undo() == ''
     assert gh.redo() == 'h1 first'
     assert gh.redo() == 'h2 first'
-    assert gh.redo() == 'h1 second' + 'h2 second'
+    assert gh.redo() == 'h1 secondh2 second'
+
+
+def test_global_history_restores_context_after_controllers_and_preserves_it_on_extension():
+    calls = []
+
+    class Controller(History):
+        def undo(self):
+            calls.append('controller undo')
+            return super().undo()
+
+        def redo(self):
+            calls.append('controller redo')
+            return super().redo()
+
+    def restore(selection, workflow, direction):
+        calls.append((direction, selection, workflow))
+
+    h1 = Controller()
+    h2 = Controller()
+    h1.add('h1')
+    h2.add('h2')
+    gh = GlobalHistory(restore_context=restore)
+    gh.action(
+        h1,
+        selection_before='before',
+        selection_after='after',
+        workflow_context='normal',
+    )
+    gh.add_to_current_action(h2)
+
+    assert gh.undo() == ('h1', 'h2')
+    assert calls == [
+        'controller undo',
+        'controller undo',
+        ('undo', 'before', 'normal'),
+    ]
+
+    calls.clear()
+    assert gh.redo() == ('h1', 'h2')
+    assert calls == [
+        'controller redo',
+        'controller redo',
+        ('redo', 'after', 'normal'),
+    ]
+
+
+def test_global_history_restores_direction_specific_workflow_contexts():
+    calls = []
+
+    class Controller(History):
+        pass
+
+    controller = Controller()
+    controller.add('action')
+    history = GlobalHistory(
+        restore_context=lambda selection, context, direction: calls.append(
+            (direction, selection, context)
+        )
+    )
+    history.action(
+        controller,
+        selection_before='current proposition',
+        selection_after='next proposition',
+        workflow_context='current tables',
+        workflow_context_after='next tables',
+    )
+
+    history.undo()
+    history.redo()
+
+    assert calls == [
+        ('undo', 'current proposition', 'current tables'),
+        ('redo', 'next proposition', 'next tables'),
+    ]

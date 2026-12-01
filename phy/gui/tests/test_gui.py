@@ -1,29 +1,32 @@
-# -*- coding: utf-8 -*-
-
 """Test gui."""
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Imports
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 
 import logging
 
+from phylib.utils import connect, emit, unconnect
 from pytest import raises
 
-from ..qt import Qt, QApplication, QWidget, QMessageBox
-from ..gui import (GUI, Actions,
-                   _try_get_matplotlib_canvas,
-                   _try_get_opengl_canvas,
-                   )
 from phy.plot import BaseCanvas
-from phylib.utils import connect, unconnect, emit
+
+from ..gui import (
+    GUI,
+    Actions,
+    _try_get_matplotlib_canvas,
+    _try_get_opengl_canvas,
+)
+from ..qt import QApplication, QLabel, QMessageBox, QSizePolicy, Qt, QWidget
+from . import show_and_wait
 
 logger = logging.getLogger(__name__)
 
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Utilities and fixtures
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+
 
 def _create_canvas():
     """Create a GL view."""
@@ -31,40 +34,47 @@ def _create_canvas():
     return c
 
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Test views
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+
 
 def test_matplotlib_view():
     from matplotlib.pyplot import Figure
+
     assert isinstance(_try_get_matplotlib_canvas(Figure()), QWidget)
     assert isinstance(_try_get_opengl_canvas(Figure()), Figure)
 
-    class MyFigure(object):
+    class MyFigure:
         figure = Figure()
+
     assert isinstance(_try_get_matplotlib_canvas(MyFigure()), QWidget)
 
-    class Canvas(object):
+    class Canvas:
         figure = Figure()
 
-    class MyFigure(object):
+    class MyFigure:
         canvas = Canvas()
+
     assert isinstance(_try_get_matplotlib_canvas(MyFigure()), QWidget)
 
 
 def test_opengl_view():
     from phy.plot.base import BaseCanvas
+
     assert isinstance(_try_get_opengl_canvas(BaseCanvas()), QWidget)
     assert isinstance(_try_get_matplotlib_canvas(BaseCanvas()), BaseCanvas)
 
-    class MyFigure(object):
+    class MyFigure:
         canvas = BaseCanvas()
+
     assert isinstance(_try_get_opengl_canvas(MyFigure()), QWidget)
 
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Test GUI
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+
 
 def test_gui_noapp(tempdir):
     if not QApplication.instance():
@@ -73,7 +83,6 @@ def test_gui_noapp(tempdir):
 
 
 def test_gui_1(tempdir, qtbot):
-
     gui = GUI(position=(200, 100), size=(100, 100), config_dir=tempdir)
     gui.set_default_actions()
     qtbot.addWidget(gui)
@@ -84,11 +93,12 @@ def test_gui_1(tempdir, qtbot):
     @connect(sender=gui)
     def on_show():
         pass
+
     unconnect(on_show)
     qtbot.keyPress(gui, Qt.Key_Control)
     qtbot.keyRelease(gui, Qt.Key_Control)
 
-    assert isinstance(gui.dialog("Hello"), QMessageBox)
+    assert isinstance(gui.dialog('Hello'), QMessageBox)
 
     dock_view = gui.add_view(_create_canvas(), floating=True, closable=True)
     gui.add_view(_create_canvas())
@@ -113,20 +123,48 @@ def test_gui_1(tempdir, qtbot):
     dock_view.close()
     assert _close == [1, 0]
 
+    reference = gui.help_actions.show_all_shortcuts()
+    assert reference.isVisible()
+    assert reference.entries.columnCount() == 5
+    assert any(
+        reference.entries.item(row, 1).text() == 'About'
+        for row in range(reference.entries.rowCount())
+    )
+    qtbot.keyClick(reference.search, Qt.Key_Escape)
+    assert not reference.isVisible()
+    assert gui.help_actions.get('show_all_shortcuts').text() == 'Show shortcuts and commands'
+
     gui.close()
 
     assert gui.state.geometry_state['geometry']
     assert gui.state.geometry_state['state']
 
-    gui.help_actions.show_all_shortcuts()
     gui.file_actions.save()
     gui.file_actions.exit()
+
+
+def test_gui_shortcut_reference_refreshes_plugin_actions(gui, qtbot):
+    plugin_actions = Actions(gui, name='Plugin')
+
+    @plugin_actions.add(shortcut='ctrl+alt+p', alias='plugin')
+    def plugin_action():
+        """Run the plugin action."""
+
+    reference = gui.show_shortcuts_and_commands()
+    assert any(
+        reference.entries.item(row, 1).text() == 'Plugin action'
+        for row in range(reference.entries.rowCount())
+    )
+
+    qtbot.keyClicks(reference.search, 'plugin')
+    assert reference.entries.rowCount() == 1
+    assert reference.entries.item(0, 4).text() == 'Run the plugin action.'
 
 
 def test_gui_creator(tempdir, qtbot):
     class MyCanvas(BaseCanvas):
         def __init__(self, *args, **kwargs):
-            super(MyCanvas, self).__init__(*args, **kwargs)
+            super().__init__(*args, **kwargs)
             self.actions = Actions(gui, menu='MyCanvas', name='actions')
 
         def attach(self, gui):
@@ -148,8 +186,7 @@ def test_gui_creator(tempdir, qtbot):
     # Automatically create the views with the view counts.
     gui._requested_view_count = {'BaseCanvas': 1, 'MyCanvas': 2, 'UnusedClass': 0}
     gui.create_views()
-    gui.show()
-    qtbot.waitForWindowShown(gui)
+    show_and_wait(qtbot, gui)
 
     assert gui.view_count == {'BaseCanvas': 1, 'MyCanvas': 2}
     assert len(gui.list_views(BaseCanvas)) == 1
@@ -159,6 +196,11 @@ def test_gui_creator(tempdir, qtbot):
     assert len(views) == 2
 
     add_action = gui.view_actions.get('Add MyCanvas')
+    view_menu = gui.get_menu('&View')
+    add_view_menu = next(
+        action.menu() for action in view_menu.actions() if action.text() == 'Add view'
+    )
+    assert add_action in add_view_menu.actions()
 
     # Close the first dock widget.
     views[0].dock.toggleViewAction().activate(0)
@@ -195,7 +237,8 @@ def test_gui_dock_widget_1(qtbot, gui):
     v.dock.add_button(name='b1', text='hello world', callback=callback)
 
     @v.dock.add_button(
-        name='b2', checkable=True, checked=True, icon='f15c', event='button_clicked')
+        name='b2', checkable=True, checked=True, icon='f15c', event='button_clicked'
+    )
     def callback_1(checked):
         pass
 
@@ -211,16 +254,48 @@ def test_gui_dock_widget_1(qtbot, gui):
     assert not b2.isChecked()
 
     # Set and check the title bar status text.
-    v.dock.set_status("this is a status")
+    v.dock.set_status('this is a status')
     assert v.dock.status == 'this is a status'
 
     # Set and check the title bar status text.
-    v.dock.set_status("---very long---" + "------" * 10)
+    full_status = f'---very long---{"------" * 10}'
+    v.dock.set_status(full_status)
     assert len(v.dock.status) <= v.dock.max_status_length + 5
+    assert v.dock._status.toolTip() == full_status
+    assert v.dock._status.sizePolicy().horizontalPolicy() == QSizePolicy.Ignored
+    title = v.dock.titleBarWidget().findChild(QLabel)
+    assert title.toolTip() == v.dock.windowTitle()
+    assert title.sizePolicy().horizontalPolicy() == QSizePolicy.Ignored
 
     b2.click()
     v.dock.get_widget('b1').click()
     v.dock.get_widget('c1').click()
+
+
+def test_gui_dock_buttons_with_unavailable_font(qtbot, gui, tmp_path, monkeypatch):
+    from .. import qt
+
+    monkeypatch.setattr(qt, '_FONTS', {})
+    monkeypatch.setattr(qt, '_static_abs_path', lambda name: tmp_path / name)
+    view = QWidget()
+    gui.add_view(view)
+    gui.show()
+    calls = []
+    button = view.dock.add_button(
+        name='custom_action', icon='ffff', checkable=True, callback=calls.append
+    )
+    named_button = view.dock.add_button(
+        name='other_action', text='Run', icon='ffff', callback=calls.append
+    )
+
+    assert button.text() == 'custom action'
+    assert named_button.text() == 'Run'
+    qtbot.mouseClick(button, Qt.LeftButton)
+    assert button.isChecked()
+    assert calls == [True]
+    assert view.dock.get_widget('close').isEnabled()
+    view.dock.get_widget('close').click()
+    assert gui.list_views() == []
 
 
 def test_gui_view_action(qtbot, gui):
@@ -250,6 +325,7 @@ def test_gui_menu(qtbot, gui):
     @gui.file_actions.add(menu='Submenu')
     def my_action():
         pass
+
     gui.get_menu('&Edit', '&File')
 
 

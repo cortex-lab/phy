@@ -2,7 +2,7 @@
 
 Currently, phy provides two GUIs:
 
-* the **Template GUI** for [**KiloSort**](https://github.com/MouseLand/Kilosort2/)/[**SpykingCircus**](https://spyking-circus.readthedocs.io/) datasets.
+* the **Template GUI** for [**KiloSort**](https://github.com/MouseLand/Kilosort/)/[**SpykingCircus**](https://spyking-circus.readthedocs.io/) datasets.
 * the **Kwik GUI** for Kwik datasets, obtained with the [**klusta**](https://github.com/kwikteam/klusta/) spike-sorting program (not actively maintained).
 
 These GUIs let you visualize ephys data that has already been spike-sorted. You can also refine the clustering manually if needed. You can also use the GUI as a platform for interactive ephys data analysis. The **IPython view** lets you interact with the data interactively from within the GUI.
@@ -64,7 +64,8 @@ The GUI is made of several parts:
 
 Dock widgets can be moved anywhere in or outside of the GUI (floating mode). They can be closed as well. New views can be added from the `View` menu in the menu bar.
 
-Use the menu, keyboard shortcuts, or snippets to trigger actions. Press `F1` to see the list of Keyboard shortcuts.
+Use the menu, keyboard shortcuts, or snippets to trigger actions. Press `H` or choose
+**Help > Show shortcuts and commands** to open the active keyboard shortcuts and snippets.
 
 
 ### Cluster view
@@ -81,7 +82,10 @@ Select quickly one or several cluster(s) by using **snippets**: for example, typ
 
 ![image](https://user-images.githubusercontent.com/1942359/58951169-bac4a280-8790-11e9-8e7b-5fa5410de152.png)
 
-Selected clusters are assigned with a special color: blue for the first selected cluster, red for the second, yellow for the third, etc.
+Selected clusters are assigned with a special color: blue for the explicit Similarity reference,
+then red, yellow, and so on for clusters encountered with that reference. Table sorting and
+filtering do not change these colors, and a deselected cluster recovers its prior color when it is
+reselected. Choosing a new blue reference starts a new color sequence.
 
 
 #### Cluster table
@@ -103,12 +107,11 @@ Rows in the cluster view are shown in different colors according to the cluster 
 
 #### Cluster filtering
 
-You can filter the list of clusters shown in the cluster view, in the `filter` text box at the top of the cluster view. Type a boolean expression using the column names as variables, and press `Enter`. Press `Escape` to clear the filtering. You can also use the `:f` snippet. The syntax is Javascript. Here are a few examples:
+You can filter the list of clusters shown in the cluster view, in the `filter` text box at the top of the cluster view. Type a boolean expression using the column names as variables, and press `Enter`. Press `Escape` to clear the filtering. You can also use the `:f` snippet. Here are a few examples:
 
 * `group == 'good'` : only show good clusters
 * `n_spikes > 10000` : only show clusters that have more than 10,000 spikes
 * `group != 'noise' && depth >= 1000` : only show non-noise clusters at a depth larger than 1000
-``
 
 ![image](https://user-images.githubusercontent.com/1942359/58951225-d8920780-8790-11e9-8b3c-a048f929875b.png)
 
@@ -117,7 +120,9 @@ You can filter the list of clusters shown in the cluster view, in the `filter` t
 
 The similarity view is very similar to the cluster view. It has an additional column: the **similarity**. It represents the similarity to clusters selected in the cluster view. As such, its contents change every time the cluster selection changes in the cluster view. By default, clusters in the similarity view are sorted by decreasing similarity.
 
-The similarity score is obtained from the `similar_templates.npy` file, which is computed by the spike sorting algorithm (e.g. KiloSort).
+The Template GUI obtains the default score from `similar_templates.npy`, which is computed by the
+spike sorter. Its exact behavior for merged clusters, interpretation, candidate limit, and
+customization are described in [Cluster similarity](similarity.md).
 
 
 ## Graphical views
@@ -182,7 +187,16 @@ Snippets
 
 This view shows the waveforms of a selection of spikes, on the relevant channels (based on amplitude and proximity to the peak waveform amplitude channel).
 
-The parameter `controller.n_spikes_waveforms=100`, by default, specifies the maximum number of spikes per cluster to pick for visualization in the waveform view. The parameter `controller.batch_size_waveforms=10`, by default, specifies the number of batches used to extract the waveforms. Each batch corresponds to a set of successive spikes. The different batch positions are uniformly spaced in time across the entire recording.
+The parameter `controller.n_spikes_waveforms=100` specifies the maximum number
+of spikes per cluster. By default,
+`controller.n_spikes_waveforms_total=None`, so every displayed cluster gets
+its own budget. Set the total to an integer, such as `400`, to share that fixed
+number across all displayed clusters.
+Choose **View settings** in the Waveform View menu to edit both limits
+together. Each limit has its own enable checkbox; disabling a limit stores
+`None`. Changes replot immediately, while the `:wn` snippet remains available
+for quickly changing only the per-cluster value.
+The parameter `controller.batch_size_waveforms=10`, by default, specifies the number of batches used to extract the waveforms. Each batch corresponds to a set of successive spikes. The different batch positions are uniformly spaced in time across the entire recording.
 
 You can select a channel with **Control+click** (this impacts the feature view). You can change the scaling of the channel positions and the waveforms.
 
@@ -226,7 +240,7 @@ This view shows the principal component features of a selection of spikes in the
 
 Background spikes from all clusters are shown in grey.
 
-The parameter `controller.n_spikes_features=2500`, by default, specifies the maximum number of spikes per cluster to pick for visualization in the feature view. The parameter `controller.n_spikes_features_background=1000`, by default, specifies the maximum number of spikes to pick for the background features. These background spikes are uniformly spaced in time across the entire recording, and across all clusters indistinctively.
+The parameter `controller.n_spikes_features=2500`, by default, specifies the maximum number of spikes per cluster to pick for visualization in the feature view. The parameter `controller.n_spikes_features_background=2500`, by default, specifies the maximum number of spikes to pick for the background features. These background spikes are uniformly spaced in time across the entire recording, and across all clusters indistinctively.
 
 ![image](https://user-images.githubusercontent.com/1942359/74033685-fdd9b400-49b6-11ea-8b18-4492ec4f4cc0.png)
 
@@ -289,11 +303,43 @@ This view shows the autocorrelograms and cross-correlograms between all pairs of
 
 Subplot at row i, column j, shows the cross-correlogram of selected cluster #i versus cluster #j.
 
+At most 20 selected clusters are displayed by default. If more are selected, the view uses the
+first 20 clusters in the selection order. To change this limit, set the view's
+`max_n_clusters` attribute in a plugin, for example:
+
+```python
+from phy import IPlugin, connect
+from phy.cluster.views import CorrelogramView
+
+
+class CorrelogramLimitPlugin(IPlugin):
+    def attach_to_controller(self, controller):
+        @connect
+        def on_view_attached(view, gui):
+            if isinstance(view, CorrelogramView):
+                view.max_n_clusters = 30
+```
+
 The horizontal line shows the baseline firing rate. Vertical lines show the refractory period, which defaults to 2 ms. You can change it with the view menu or with the `:cr` snippet.
 
-The parameter `controller.n_spikes_correlograms` (100,000 by default) specifies the maximum number of spikes *across all selected clusters* to pick for computation of the cross-correlograms. These spikes are picked randomly.
+The parameter `controller.n_spikes_correlograms` (100,000 by default) bounds
+the number of spikes per selected cluster. The default
+`controller.n_spikes_correlograms_total=None` preserves that per-cluster
+budget as the selection grows. Set the total to an integer to bound the entire
+auto- and cross-correlogram calculation. These spikes are picked randomly.
+See [Spike sampling and performance](performance.md) before increasing them.
 
 You can dynamically change the window size and bin size with control+mouse wheel and alt+mouse wheel.
+Right-click a correlogram to transfer its row cluster between the primary and
+Similarity roles; this row rule also applies to off-diagonal cells. During Merge
+mode and proposition review, transferring the reference promotes the next staged
+cluster and retains the old reference in Similarity. The final staged cluster
+cannot be transferred without leaving Merge mode. Modified right-click is not a
+transfer alias.
+Choose **View settings** in the view menu to edit the two spike-budget modes,
+bin size, window size, and refractory period together. The budget settings are
+global controller preferences; the bin, window, and refractory settings are
+saved for the current dataset.
 
 *Note*: the central peak is artificially removed to avoid artifacts. Decrease the bin size (e.g. to 0.1 ms) if you need to visualize fine temporal structure.
 
@@ -309,6 +355,7 @@ Keyboard shortcuts for CorrelogramView
 Keyboard shortcuts
 - change_bin_size                          alt+wheel
 - change_window_size                       ctrl+wheel
+- transfer_cluster                         right click
 
 Snippets
 - set_bin                                  :cb
@@ -327,6 +374,16 @@ This view shows the raw data traces across all channels, with spikes from the se
 
 You can switch the origin (top or bottom) with the `alt+o` shortcut.
 
+To inspect short interspike intervals, open a Correlogram View and press
+`shift+alt+pgdown` in the Trace View, or choose **Go to next short isi** from
+its menu. This jumps to the first spike of the next pair whose interval is
+strictly shorter than the refractory period set in the first open Correlogram
+View. Navigation uses all spikes in the first selected cluster, wraps at the
+end, and reads the current selection and threshold each time. If no pair
+qualifies, or no Correlogram View is open, the current time stays unchanged.
+Short intervals identify candidates for inspection; they do not by themselves
+establish that either spike should be excluded.
+
 #### Keyboard shortcuts
 
 ```text
@@ -336,15 +393,16 @@ Keyboard shortcuts for TraceView
 
 Keyboard shortcuts
 - change_trace_size                        ctrl+wheel
-- decrease                                 alt+down
+- decrease                                 ctrl+alt+down
 - go_left                                  alt+left
 - go_right                                 alt+right
 - go_to                                    alt+t
 - go_to_end                                alt+end
+- go_to_next_short_isi                     shift+alt+pgdown
 - go_to_next_spike                         alt+pgdown
 - go_to_previous_spike                     alt+pgup
 - go_to_start                              alt+home
-- increase                                 alt+up
+- increase                                 ctrl+alt+up
 - jump_left                                shift+alt+left
 - jump_right                               shift+alt+right
 - narrow                                   alt++
@@ -422,11 +480,32 @@ You can toggle between different types of amplitudes by pressing `a`:
 
 #### Number of spikes.
 
-The parameter `controller.n_spikes_amplitudes=5000`, by default, specifies the maximum number of spikes per cluster to pick for visualization in the amplitude view.
+The parameter `controller.n_spikes_amplitudes=10000` bounds the selected
+spikes per cluster. The default `controller.n_spikes_amplitudes_total=None`
+preserves that budget for every selected cluster. Set the total to an integer
+to share a fixed budget across the Amplitude View.
+Choose **View settings** in the Amplitude View menu to edit the per-cluster,
+optional shared total, and gray background budgets together. Changes take
+effect immediately and are saved as global controller preferences.
 
 *Note*: currently, this number is divided by 5 for the `raw` amplitudes, so as to keep loading delays reasonable.
 
 This view supports splitting like in the feature view. When splitting, all spikes (and not just displayed spikes) are loaded before computing the spikes that belong to the lasso polygon.
+
+With exactly one cluster selected in Normal mode, you can also split by amplitude:
+hold **Alt** and right-drag to place a horizontal threshold. Spikes with a
+finite amplitude strictly below the threshold are highlighted in the Amplitude
+View and, when individual spike waveforms are displayed, in the Waveform View.
+Spikes exactly on the threshold remain in the upper group. Press `K` to split
+the highlighted lower group. The split evaluates every eligible spike in the
+cluster, not only the plotted or waveform samples, so the committed result
+matches the active amplitude type and context. A threshold selecting no spikes
+or the entire cluster is left in place and cannot be committed.
+
+The threshold remains active after the drag so you can adjust it. Use
+**Control+right-click** or **View > Clear amplitude split threshold** to clear
+it; either action also clears the Amplitude View lasso. Threshold previews only
+color individual waveform traces: mean and template waveforms are unchanged.
 
 #### Background spikes
 
@@ -434,7 +513,7 @@ Extra spikes beyond those of the selected clusters are shown in gray. These spik
 
 #### Time range
 
-The time interval currently displayed in the trace view is shown as a vertical yellow bar. You can change the current time range with `Alt+click` in the amplitude view: that will automatically change the time range in the trace view.
+The time interval currently displayed in the trace view is shown as a vertical yellow bar. You can change the current time range with `Alt+left-click` in the amplitude view: that will automatically change the time range in the trace view.
 
 #### Keyboard shortcuts
 
@@ -460,7 +539,20 @@ Keyboard shortcuts
 This generic view shows histogram related to the selected clusters. Built-in statistics views include:
 
 * Inter-spike intervals (computed using all spikes for the selected clusters)
-* Instantenous firing-rate (computed using all spikes for the selected clusters)
+* Instantaneous firing rate (computed using all spikes for the selected clusters)
+
+The Firing Rate View does not sample or impose a spike budget. Its number of
+bins and visible time range only control how all cluster spikes are grouped.
+Choose **View settings** in the Firing Rate or ISI view menu to edit bin size
+and the displayed range together. These parameters are dataset-local, so
+values saved for one recording do not clip or coarsen a fresh dataset.
+
+Amplitude and Firing Rate views display elapsed recording time on their x
+axes. Choose **View > Recording time unit > Seconds**, **Minutes**, or **Hours**;
+the setting is shared across compatible views and remembered between sessions.
+Labels show no more than two decimal places and discard unnecessary trailing
+zeroes. Unit selections update open views immediately and only change tick
+labels: navigation, selection, ranges, and firing-rate bins remain in seconds.
 
 ![image](https://user-images.githubusercontent.com/1942359/58951704-193e5080-8792-11e9-873f-91a9115a9e7c.png)
 

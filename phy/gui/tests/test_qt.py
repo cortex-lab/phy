@@ -1,38 +1,123 @@
-# -*- coding: utf-8 -*-
-
 """Test Qt utilities."""
 
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Imports
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 
-from pytest import raises
+import subprocess
+import sys
+from textwrap import dedent
 
-from phylib.utils.testing import captured_logging
+from pytest import mark, raises
+
+from .. import qt
 from ..qt import (
-    QMessageBox, Qt, QWebEngineView, QTimer, _button_name_from_enum, _button_enum_from_name,
-    prompt, screen_size, is_high_dpi, _wait_signal, require_qt, create_app, QApplication,
-    WebView, busy_cursor, AsyncCaller, _wait, Worker, _block, screenshot, screenshot_default_path,
-    Debouncer, thread_pool)
+    AsyncCaller,
+    Debouncer,
+    QApplication,
+    QMessageBox,
+    Qt,
+    QTimer,
+    QWidget,
+    Worker,
+    _block,
+    _button_enum_from_name,
+    _button_name_from_enum,
+    _wait,
+    _wait_signal,
+    busy_cursor,
+    create_app,
+    is_high_dpi,
+    prompt,
+    require_qt,
+    screen_size,
+    screenshot,
+    screenshot_default_path,
+    thread_pool,
+)
+from . import show_and_wait
 
-
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Tests
-#------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 
-def test_require_qt_with_app():
+
+@mark.parametrize('contents', [None, b'not a font'])
+def test_load_font_missing_or_invalid(qtbot, tmp_path, monkeypatch, caplog, contents):
+    font_path = tmp_path / 'unavailable.ttf'
+    if contents is not None:
+        font_path.write_bytes(contents)
+    monkeypatch.setattr(qt, '_FONTS', {})
+    monkeypatch.setattr(qt, '_static_abs_path', lambda name: font_path)
+
+    font = qt._load_font('unavailable.ttf', size=11)
+
+    assert font.family() == QApplication.font().family()
+    assert font.pointSize() == 11
+    assert "Failed to load font 'unavailable.ttf'" in caplog.text
+    assert qt._load_font('unavailable.ttf', size=11) is font
+
+
+def test_load_bundled_font(qtbot, monkeypatch, caplog):
+    monkeypatch.setattr(qt, '_FONTS', {})
+
+    font = qt._load_font('fa-solid-900.ttf')
+
+    assert font.family() in qt.QFontDatabase.applicationFontFamilies(
+        qt.QFontDatabase.addApplicationFont(str(qt._static_abs_path('fa-solid-900.ttf')))
+    )
+    assert 'Failed to load font' not in caplog.text
+
+
+@mark.parametrize('count', [256, 1024, 4096])
+def test_qt_exit_callbacks_can_replace_wrappers(count):
+    # PyQt's exit visitor must tolerate callbacks that delete/create wrappers.
+    # A subprocess is essential: the old SIP runtime crashes after Python tests
+    # have finished, so an in-process assertion cannot detect the regression.
+    code = dedent(f"""
+        from PyQt5.QtCore import QCoreApplication, QObject
+
+        app = QCoreApplication([])
+        retained = [QObject() for _ in range({count})]
+        trigger = QObject()
+
+        def rebuild(*args):
+            retained.clear()
+            retained.extend(QObject() for _ in range({count * 2}))
+            print('rebuilt', len(retained), flush=True)
+
+        trigger.destroyed.connect(rebuild)
+    """)
+    result = subprocess.run(
+        [sys.executable, '-X', 'faulthandler', '-c', code],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+    assert result.stdout.strip() == f'rebuilt {count * 2}'
+
+
+def test_require_qt_with_app(monkeypatch):
+    calls = []
+
+    class NoApplication:
+        @staticmethod
+        def instance():
+            return None
+
+    monkeypatch.setattr('phy.gui.qt.QApplication', NoApplication)
+    monkeypatch.setattr('phy.gui.qt.create_app', lambda: calls.append('create'))
 
     @require_qt
     def f():
-        pass
+        calls.append('call')
 
-    if not QApplication.instance():
-        with raises(RuntimeError):  # pragma: no cover
-            f()
+    f()
+    assert calls == ['create', 'call']
 
 
 def test_require_qt_without_app(qapp):
-
     @require_qt
     def f():
         pass
@@ -43,7 +128,7 @@ def test_require_qt_without_app(qapp):
 
 def test_qt_app(qtbot):
     create_app()
-    view = QWebEngineView()
+    view = QWidget()
     qtbot.addWidget(view)
     view.close()
 
@@ -59,13 +144,16 @@ def test_worker(qtbot):
 
     def f():  # pragma: no cover
         _l.append(0)
+
     w = Worker(f)
     pool.start(w)
     _wait(10)
     assert _l == [0]
 
 
-def test_debouncer_1(qtbot):
+def test_debouncer_1(qtbot, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr('phy.gui.qt.default_timer', lambda: now[0])
     d = Debouncer(delay=50)
     _l = []
 
@@ -73,9 +161,12 @@ def test_debouncer_1(qtbot):
         _l.append(i)
 
     for i in range(10):
-        qtbot.wait(10)
+        now[0] += 0.01
         d.submit(f, i)
-    qtbot.wait(500)
+        d._timer_callback()
+    assert _l == [0]
+    now[0] += 0.5
+    d._timer_callback()
     assert _l == [0, 9]
 
 
@@ -95,26 +186,78 @@ def test_debouncer_2(qtbot):
     assert _l == [0]
 
     # Reset
-    qtbot.wait(150)
+    qtbot.waitUntil(lambda: _l == [0, 2], timeout=500)
     _l.clear()
 
     # Step 2: with stop_waiting.
     d.submit(f, 0)
     d.submit(f, 1)
     d.submit(f, 2)
-    qtbot.wait(50)
+    assert _l == [0]
 
-    d.stop_waiting(.001)
-    qtbot.wait(30)
-    # The last submission should be called *before* the expiration of the 100ms debouncer delay,
-    # because we called stop_waiting with a very short delay.
-    assert _l == [0, 2]
+    d.stop_waiting(0.001)
+    qtbot.waitUntil(lambda: _l == [0, 2], timeout=500)
+
+
+def test_debouncer_flush(qtbot):
+    d = Debouncer(delay=1000)
+    calls = []
+
+    d.submit(calls.append, ('first', 0), key='first')
+    d.submit(calls.append, ('first', 1), key='first')
+    d.submit(calls.append, ('second', 0), key='second')
+
+    assert calls == [('first', 0)]
+    assert d.has_pending
+    assert d._timer.isActive()
+
+    d.flush()
+
+    assert calls == [('first', 0), ('first', 1), ('second', 0)]
+    assert not d.has_pending
+    assert not d._timer.isActive()
+
+    # Flushing again must not repeat an action.
+    d.flush()
+    assert calls == [('first', 0), ('first', 1), ('second', 0)]
+
+
+def test_debouncer_zero_delay():
+    d = Debouncer(delay=0)
+    calls = []
+
+    d.submit(calls.append, 0)
+    d.submit(calls.append, 1)
+
+    assert d.delay == 0
+    assert calls == [0, 1]
+
+
+def test_debouncer_flush_preserves_reentrant_submission(qtbot):
+    d = Debouncer(delay=1000)
+    calls = []
+
+    def pending():
+        calls.append('pending')
+        d.submit(calls.append, 'reentrant', key='action')
+
+    d.submit(calls.append, 'first')
+    d.submit(pending, key='action')
+    assert calls == ['first']
+
+    d.flush()
+    assert calls == ['first', 'pending']
+    assert d.has_pending
+
+    d.flush()
+    assert calls == ['first', 'pending', 'reentrant']
+    assert not d.has_pending
 
 
 def test_block(qtbot):
     create_app()
     with raises(RuntimeError):
-        _block(lambda: False, timeout=.1)
+        _block(lambda: False, timeout=0.1)
 
 
 def test_wait_signal(qtbot):
@@ -136,68 +279,22 @@ def test_wait_signal(qtbot):
     assert x == [0]
 
 
-def test_web_view(qtbot):
-
-    view = WebView()
-
-    def _assert(text):
-        return view.html == '<html><head></head><body>%s</body></html>' % text
-
-    view.set_html('hello', _assert)
-    qtbot.addWidget(view)
-    view.show()
-    qtbot.waitForWindowShown(view)
-    _block(lambda: _assert('hello'))
-
-    view.set_html("world")
-    _block(lambda: _assert('world'))
-    view.close()
-
-
-def test_javascript_1(qtbot):
-    view = WebView()
-    with captured_logging() as buf:
-        view.set_html('<script>console.log("Test.");</script>')
-        qtbot.addWidget(view)
-        view.show()
-        qtbot.waitForWindowShown(view)
-        _block(lambda: view.html is not None)
-        view.close()
-    assert buf.getvalue() == ""
-
-
-def test_javascript_2(qtbot):
-    view = WebView()
-    view._page._raise_on_javascript_error = True
-    with qtbot.capture_exceptions() as exceptions:
-        view.set_html('<script>console.error("Test.");</script>')
-        qtbot.addWidget(view)
-        view.show()
-        qtbot.waitForWindowShown(view)
-        _block(lambda: view.html is not None)
-        view.close()
-    assert len(exceptions) >= 1
-
-
 def test_screenshot(qtbot, tempdir):
-
     path = tempdir / 'capture.png'
-    view = WebView()
+    view = QWidget()
     assert str(screenshot_default_path(view, dir=tempdir)).startswith(str(tempdir))
-    view.set_html('hello', lambda e: screenshot(view, path))
     qtbot.addWidget(view)
-    view.show()
-    qtbot.waitForWindowShown(view)
+    show_and_wait(qtbot, view)
+    screenshot(view, path)
     _block(lambda: path.exists())
     view.close()
 
 
 def test_prompt(qtbot):
-
     assert _button_name_from_enum(QMessageBox.Save) == 'save'
     assert _button_enum_from_name('save') == QMessageBox.Save
 
-    box = prompt("How are you doing?", buttons=['save', 'cancel', 'close'])
+    box = prompt('How are you doing?', buttons=['save', 'cancel', 'close'])
     qtbot.mouseClick(box.buttons()[0], Qt.LeftButton)
     assert 'save' in str(box.clickedButton().text()).lower()
 
