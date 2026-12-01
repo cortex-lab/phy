@@ -411,7 +411,14 @@ def _prepare_source(
 
         # The catalog is embedded in the indented manifest; reserve its actual
         # representation and the selected token array header before planning.
-        history_bytes = len(json.dumps(source.parent_history, indent=2).encode('utf-8')) + 4096
+        history_bytes = (
+            len(
+                json.dumps(
+                    {'parent_history': {'catalog': source.parent_history}}, indent=2
+                ).encode('utf-8')
+            )
+            + 4096
+        )
         history_row_bytes = source.arrays[TOKENS].dtype.itemsize
         if history_bytes > selected_parent_history_max_bytes:
             raise ValueError('Selected parent history exceeds package budget.')

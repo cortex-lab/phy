@@ -197,6 +197,7 @@ class CorrelogramService(QObject):
             or generation != self._generation
             or cancel is not self._cancel
             or cancel.is_set()
+            or (fast and self._demand_done)
         ):
             return
         expressions, config = self._payload

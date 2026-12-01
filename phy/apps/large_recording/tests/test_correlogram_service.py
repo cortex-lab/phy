@@ -12,6 +12,27 @@ from phy.apps.large_recording.tests.test_refractory_engine import make_package
 from phy.gui.tasks import heavy_io
 
 
+def test_late_fast_delivery_cannot_revive_failed_integrity_check(qtbot, tmp_path):
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        service = correlogram_service.CorrelogramService(
+            Bunch(dir_path=package, bounded_session=session)
+        )
+        try:
+            service.request([0], bin_size=0.00025, window_size=0.1)
+            service._timer.stop()
+            service._cancel = cancel = Event()
+            generation = service._generation
+            service._completed((generation, cancel, False, {}, 'Payload changed'))
+            message = service.message
+            service._completed((generation, cancel, True, {(0, 0): {'status': 'full'}}, None))
+            assert not service.results
+            assert service.message == message
+            assert 'Payload changed' in message
+        finally:
+            service.close()
+
+
 def test_stale_config_membership_coalescing_and_close(qtbot, tmp_path, monkeypatch):
     _, package = make_package(tmp_path)
     workers = []
