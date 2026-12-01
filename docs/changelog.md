@@ -122,6 +122,9 @@ behavior they verify rather than listed separately.
 
 ### Fixed
 
+- Require PyQt5-sip 12.20.1 or later to avoid native shutdown crashes when
+  Qt cleanup callbacks create or destroy wrapped objects.
+
 - Settle pending table selections before curation actions and discard obsolete
   candidate updates after reference changes. Moving the final selected cluster
   to a quality group clears Similarity View before subsequent batch selection.
