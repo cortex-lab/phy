@@ -1,0 +1,530 @@
+"""Optional, authenticated one-predecessor membership partitions.
+
+Tokens describe disjoint leaves of the retained merge forest (the common
+refinement); composite parents name token sets. They never enter coordinate
+identity or assignment revision hashes. No ancestry is inferred from labels.
+"""
+
+import copy
+import json
+import os
+import shutil
+from pathlib import Path
+
+import numpy as np
+
+from .source import close_array, hash_file, hash_json
+
+DIRECTORY = '_phy_parent_history'
+TOKENS = DIRECTORY + '/tokens.npy'
+CATALOG = DIRECTORY + '/catalog.json'
+MAX_CATALOG = 16777216
+MAX_ATOMS = 65535
+
+
+def _json(path, value):
+    path.write_text(json.dumps(value, sort_keys=True) + '\n')
+
+
+def validate_catalog(catalog, identity, revision, n_rows):
+    """Validate binding and bounded merge topology without reading spike rows."""
+    from .curation import _digest
+
+    value = copy.deepcopy(catalog)
+    binding = value.pop('binding', None)
+    if set(value) != {
+        'version',
+        'coordinate_identity',
+        'revision',
+        'n_rows',
+        'dtype',
+        'predecessor_revision',
+        'predecessor_units',
+        'journal',
+        'journal_sha256',
+        'tokens_sha256',
+        'units',
+    }:
+        raise ValueError('Malformed parent history catalog.')
+    if binding != hash_json(value):
+        raise ValueError('Parent history catalog binding mismatch.')
+    if (
+        type(value.get('version')) is not int
+        or value.get('version') != 1
+        or value.get('coordinate_identity') != identity
+        or value.get('revision') != revision
+        or type(value.get('n_rows')) is not int
+        or value.get('n_rows') != n_rows
+        or not isinstance(value.get('predecessor_revision'), str)
+        or not value['predecessor_revision']
+        or value.get('journal_sha256') != _digest(value.get('journal'))
+    ):
+        raise ValueError('Parent history source/revision/predecessor/prefix mismatch.')
+    units = value['predecessor_units']
+    if (
+        not isinstance(units, list)
+        or not units
+        or len(set(units)) != len(units)
+        or any(type(u) is not int or u < 0 for u in units)
+    ):
+        raise ValueError('Invalid predecessor unit catalog.')
+    dtype = np.dtype(value['dtype'])
+    if dtype.name not in ('uint8', 'uint16', 'uint32'):
+        raise ValueError('Parent history requires compact unsigned tokens.')
+    atoms, references = set(), set()
+    if len(json.dumps(catalog)) > MAX_CATALOG:
+        raise ValueError('Parent history catalog exceeds budget.')
+
+    def visit(node):
+        if set(node) != {'unit', 'index', 'tokens', 'count', 'parts'}:
+            raise ValueError('Malformed parent history node.')
+        if (
+            type(node['unit']) is not int
+            or node['unit'] < 0
+            or type(node['index']) is not int
+            or node['index'] > -1
+            or type(node['count']) is not int
+            or node['count'] < 0
+        ):
+            raise ValueError('Invalid historical reference/count.')
+        ref = (node['unit'], node['index'])
+        if ref in references:
+            raise ValueError('Repeated historical reference.')
+        references.add(ref)
+        tokens = node['tokens']
+        if (
+            not isinstance(tokens, list)
+            or not tokens
+            or tokens != sorted(set(tokens))
+            or any(type(t) is not int or t <= 0 or t > np.iinfo(dtype).max for t in tokens)
+        ):
+            raise ValueError('Invalid historical token set.')
+        if node['parts'] is None:
+            if len(tokens) != 1 or atoms.intersection(tokens):
+                raise ValueError('Historical partition atoms overlap.')
+            atoms.update(tokens)
+        else:
+            if len(node['parts']) < 2:
+                raise ValueError('Historical merge needs distinct parents.')
+            child_tokens = []
+            for child in node['parts']:
+                visit(child)
+                child_tokens.extend(child['tokens'])
+            if (
+                sorted(child_tokens) != tokens
+                or sum(p['count'] for p in node['parts']) != node['count']
+            ):
+                raise ValueError('Historical parents do not partition target/count.')
+
+    from .curation import _merge_lineage
+
+    expected, _ = _merge_lineage(value['predecessor_units'], value['journal'])
+    expected = {str(u): node for u, node in expected.items() if node[2] is not None}
+    if set(expected) != set(value['units']):
+        raise ValueError('Parent history journal output topology mismatch.')
+
+    def topology(tree):
+        return (
+            tree['unit'],
+            -tree['index'] - 2 if tree['index'] < -1 else -1,
+            None if tree['parts'] is None else tuple(topology(p) for p in tree['parts']),
+        )
+
+    for unit, tree in value['units'].items():
+        if topology(tree) != expected[unit]:
+            raise ValueError('Parent history predecessor merge prefix/topology mismatch.')
+        if str(int(unit)) != unit:
+            raise ValueError('Invalid history source unit.')
+        visit(tree)
+    if len(atoms) > MAX_ATOMS or atoms != set(range(1, len(atoms) + 1)):
+        raise ValueError('Parent history atom budget/alignment mismatch.')
+    return catalog
+
+
+def initial_nodes(catalog, unit_ids, counts):
+    """Create runtime ancestry whose predicates use current source IDs, not old IDs."""
+    from .runtime import Node
+
+    def build(root, node):
+        expression = {
+            'kind': 'inherited',
+            'unit': root,
+            'binding': catalog['binding'],
+            'tokens': node['tokens'],
+        }
+        parts = None if node['parts'] is None else tuple(build(root, p) for p in node['parts'])
+        return Node(node['unit'], node['index'], parts, expression, node['count'])
+
+    nodes = {}
+    for unit, count in zip(unit_ids, counts, strict=True):
+        unit = int(unit)
+        tree = catalog['units'].get(str(unit)) if catalog else None
+        nodes[unit] = (
+            build(unit, tree)
+            if tree
+            else Node(unit, -1, None, {'kind': 'source', 'unit': unit}, int(count))
+        )
+        if tree:
+            from dataclasses import replace
+
+            nodes[unit] = replace(nodes[unit], expression={'kind': 'source', 'unit': unit})
+        if nodes[unit].count != int(count):
+            raise ValueError('Historical full count disagrees with source catalog.')
+    if catalog and not set(catalog['units']) <= set(map(str, unit_ids)):
+        raise ValueError('History references an absent source unit.')
+    return nodes
+
+
+def history_maps(catalog, unit_ids):
+    """Independent interpreters consume the same authenticated initial references."""
+    nodes = initial_nodes(
+        catalog,
+        unit_ids,
+        [
+            catalog['units'][str(u)]['count'] if catalog and str(u) in catalog['units'] else 0
+            for u in unit_ids
+        ],
+    )
+    historical, merges = {}, {}
+
+    def visit(node):
+        historical[(node.index, node.unit)] = node.expression
+        if node.parts is not None:
+            merges[node.index] = tuple(p.lineage() for p in node.parts)
+            for p in node.parts:
+                visit(p)
+
+    for n in nodes.values():
+        visit(n)
+    return nodes, historical, merges
+
+
+class MembershipMemo(dict):
+    """Mask cache carrying the evaluator's authenticated partition capability."""
+
+    def __init__(self, partition_binding=None):
+        super().__init__()
+        self.partition_binding = partition_binding
+
+
+def validate_expression(expression, catalog):
+    """Validate token sets against the current source unit and catalog binding."""
+    if (
+        catalog is None
+        or set(expression) != {'kind', 'unit', 'binding', 'tokens'}
+        or expression['kind'] != 'inherited'
+        or expression['binding'] != catalog['binding']
+        or type(expression['unit']) is not int
+    ):
+        raise ValueError('Inherited membership partition binding mismatch.')
+    tree = catalog['units'].get(str(expression['unit']))
+    tokens = expression['tokens']
+    if (
+        tree is None
+        or not isinstance(tokens, (list, tuple))
+        or not tokens
+        or any(type(t) is not int for t in tokens)
+        or list(tokens) != sorted(set(tokens))
+        or not set(tokens) <= set(tree['tokens'])
+    ):
+        raise ValueError('Inherited membership token set is absent from catalog.')
+
+
+def inherited_mask(expression, assignments, attributes, binding):
+    if expression['binding'] != binding or TOKENS not in attributes:
+        raise ValueError('Inherited membership requires its authenticated partition binding.')
+    tokens = np.asarray(attributes[TOKENS]).reshape(-1)
+    if len(tokens) != len(assignments):
+        raise ValueError('Inherited token row alignment mismatch.')
+    return (assignments == expression['unit']) & np.isin(tokens, expression['tokens'])
+
+
+def load_full(path, identity, revision, n_rows, batch_size=100000, cancel=None):
+    """Authenticate a relocatable full attachment, including token/label alignment."""
+    from .streaming import check_cancel
+
+    check_cancel(cancel)
+    path = Path(path)
+    catalog_path = path / CATALOG
+    if not catalog_path.exists():
+        if (path / TOKENS).exists():
+            raise ValueError('Parent history catalog is missing.')
+        return None, None
+    if catalog_path.stat().st_size > MAX_CATALOG:
+        raise ValueError('Parent history catalog exceeds budget.')
+    catalog = validate_catalog(json.loads(catalog_path.read_text()), identity, revision, n_rows)
+    journal = json.loads((path / '_phy_curation_journal.json').read_text())
+    lineage = json.loads((path / '_phy_curation_lineage.json').read_text())
+    if (
+        journal != catalog['journal']
+        or lineage.get('parent_revision') != catalog['predecessor_revision']
+        or lineage.get('journal_sha256') != catalog['journal_sha256']
+        or lineage.get('parent_history_binding') != catalog['binding']
+    ):
+        raise ValueError('Parent history predecessor/journal binding mismatch.')
+    token_path = path / TOKENS
+    if hash_file(token_path, cancel=cancel) != catalog['tokens_sha256']:
+        raise ValueError('Parent history partition digest mismatch.')
+    tokens = np.load(token_path, mmap_mode='r', allow_pickle=False)
+    labels = None
+    try:
+        if tokens.shape != (n_rows,) or str(tokens.dtype) != catalog['dtype']:
+            raise ValueError('Parent history token row alignment/dtype mismatch.')
+        labels = np.load(path / 'spike_clusters.npy', mmap_mode='r', allow_pickle=False).reshape(
+            -1
+        )
+        max_token = max(
+            (t for tree in catalog['units'].values() for t in tree['tokens']), default=0
+        )
+        owners = np.full(max_token + 1, -1, dtype=np.int64)
+        for unit, tree in catalog['units'].items():
+            owners[tree['tokens']] = int(unit)
+        counts = np.zeros(max_token + 1, dtype=np.int64)
+        roots = np.array(list(map(int, catalog['units'])), dtype=np.int64)
+        for start in range(0, n_rows, batch_size):
+            check_cancel(cancel)
+            end = min(n_rows, start + batch_size)
+            ts, ls = tokens[start:end], labels[start:end]
+            if np.any(ts > max_token):
+                raise ValueError('Parent history contains an invalid token.')
+            selected = ts != 0
+            if not np.array_equal(selected, np.isin(ls, roots)) or np.any(
+                owners[ts[selected]] != ls[selected]
+            ):
+                raise ValueError('Parent history token/source row order mismatch.')
+            counts += np.bincount(ts.astype(np.intp), minlength=max_token + 1)
+
+        def check(node):
+            if sum(counts[t] for t in node['tokens']) != node['count']:
+                raise ValueError('Historical all-row count mismatch.')
+            for child in node['parts'] or []:
+                check(child)
+
+        for tree in catalog['units'].values():
+            check(tree)
+    except BaseException:
+        close_array(tokens)
+        raise
+    finally:
+        close_array(labels)
+    return catalog, tokens
+
+
+def prepare_parent_history(
+    source,
+    package_dir,
+    manifest,
+    global_ids,
+    *,
+    enabled=False,
+    max_bytes=67108864,
+    final_package_dir=None,
+):
+    """Owner hook before preparation_identity is computed; copy selected rows only.
+
+    ``final_package_dir`` is the eventual publication path, not its staging path.
+    Absence/opt-out preserves legacy indivisible-source behavior.
+    """
+    if not enabled or source.parent_history is None:
+        return
+    catalog = source.parent_history
+    selected_bytes = len(global_ids) * source.arrays[TOKENS].dtype.itemsize
+    if selected_bytes + len(json.dumps(catalog)) > max_bytes:
+        raise ValueError('Selected parent history exceeds package budget.')
+    package_dir = Path(package_dir)
+    if shutil.disk_usage(package_dir).free < selected_bytes + 4096:
+        raise OSError('Insufficient disk space for selected parent history.')
+    (package_dir / DIRECTORY).mkdir()
+    selected = np.lib.format.open_memmap(
+        package_dir / TOKENS, mode='w+', dtype=catalog['dtype'], shape=(len(global_ids),)
+    )
+    try:
+        for start in range(0, len(global_ids), source.batch_size):
+            rows = global_ids[start : start + source.batch_size]
+            selected[start : start + len(rows)] = source.arrays[TOKENS][rows]
+        selected.flush()
+    finally:
+        close_array(selected)
+    from .curation import _fsync_directory
+
+    with (package_dir / TOKENS).open('r+b') as stream:
+        os.fsync(stream.fileno())
+    _fsync_directory(package_dir / DIRECTORY)
+    manifest['parent_history'] = {
+        'catalog': catalog,
+        'selected_sha256': hash_file(package_dir / TOKENS),
+        'global_ids_sha256': hash_file(package_dir / manifest['global_spike_ids_file']),
+        'full_reference': os.path.relpath(source.path, final_package_dir or package_dir),
+    }
+    manifest['source_array_inventory'][TOKENS] = {
+        'role': 'historical_partition',
+        'shape': [source.n_spikes],
+        'dtype': catalog['dtype'],
+        'bytes': source.n_spikes * np.dtype(catalog['dtype']).itemsize,
+    }
+
+
+def load_selected(package, manifest, global_ids, assignments):
+    item = manifest.get('parent_history')
+    if item is None:
+        return None, None
+    catalog = validate_catalog(
+        item['catalog'],
+        manifest['source']['identity'],
+        manifest['source']['revision'],
+        manifest['num_spikes'],
+    )
+    if (
+        hash_file(Path(package) / manifest['global_spike_ids_file']) != item['global_ids_sha256']
+        or hash_file(Path(package) / TOKENS) != item['selected_sha256']
+    ):
+        raise ValueError('Selected parent history digest/row order mismatch.')
+    tokens = np.load(Path(package) / TOKENS, mmap_mode='r', allow_pickle=False)
+    try:
+        if tokens.shape != (len(global_ids),) or str(tokens.dtype) != catalog['dtype']:
+            raise ValueError('Selected history row alignment mismatch.')
+        covered = tokens == 0
+        for unit, tree in catalog['units'].items():
+            target = assignments == int(unit)
+            if not np.array_equal(target, np.isin(tokens, tree['tokens'])):
+                raise ValueError('Selected history token/source alignment mismatch.')
+            covered |= target
+        if not covered.all():
+            raise ValueError('Invalid selected history token.')
+    except BaseException:
+        close_array(tokens)
+        raise
+    return catalog, tokens
+
+
+class HistoryWriter:
+    """Bounded full-output attachment writer; publication belongs to replay."""
+
+    def __init__(
+        self,
+        source,
+        session,
+        stage,
+        *,
+        max_bytes=17179869184,
+        max_atoms=MAX_ATOMS,
+        memory_bytes=67108864,
+        reserved_bytes=0,
+    ):
+        from .runtime import leaves
+
+        if session.parent_history is not None:
+            raise ValueError('Preserving deeper cross-round parent history is unsupported.')
+        self.roots = {u: n for u, n in session._runtime.active.items() if n.parts is not None}
+        self.leaves = {u: leaves(n.parts) for u, n in self.roots.items()}
+        n_atoms = sum(map(len, self.leaves.values()))
+        if n_atoms > min(max_atoms, MAX_ATOMS):
+            raise ValueError('Parent history atom budget exceeded.')
+        self.dtype = next(
+            np.dtype(d) for d in ('uint8', 'uint16', 'uint32') if n_atoms <= np.iinfo(d).max
+        )
+        estimate = source.n_spikes * self.dtype.itemsize + MAX_CATALOG + 4096
+        if estimate > max_bytes or shutil.disk_usage(stage).free < estimate + reserved_bytes:
+            raise ValueError(f'Parent history disk budget exceeded: need {estimate} bytes.')
+        # Masks, predicate inputs, indices, memo and token output are all charged.
+        row_bytes = 128 + 16 * max(1, n_atoms)
+        catalog_bytes = len(json.dumps(session.events)) + max(1, n_atoms) * 2048
+        if catalog_bytes > MAX_CATALOG:
+            raise ValueError('Parent history catalog budget exceeded.')
+        if row_bytes + catalog_bytes > memory_bytes:
+            raise ValueError('Parent history batch/membership memory budget exceeded.')
+        self.batch_size = min(source.batch_size, (memory_bytes - catalog_bytes) // row_bytes)
+        self.stage, self.source, self.session = Path(stage), source, session
+        (self.stage / DIRECTORY).mkdir()
+        self.tokens = np.lib.format.open_memmap(
+            self.stage / (TOKENS + '.pending'),
+            mode='w+',
+            dtype=self.dtype,
+            shape=(source.n_spikes,),
+        )
+        self.lookup, self.counts = {}, {}
+        token = 0
+        for u, nodes in self.leaves.items():
+            for node in nodes:
+                token += 1
+                self.lookup[(u, id(node))] = token
+                self.counts[token] = 0
+
+    def write(self, batch, projected):
+        for start in range(0, len(projected), self.batch_size):
+            stop = min(len(projected), start + self.batch_size)
+            chunk = {k: v[start:stop] for k, v in batch.items() if isinstance(v, np.ndarray)}
+            chunk.update(start=batch['start'] + start, stop=batch['start'] + stop)
+            self._write_chunk(chunk, projected[start:stop])
+
+    def _write_chunk(self, batch, projected):
+        from .curation import _membership_mask
+
+        values = np.zeros(len(projected), dtype=self.dtype)
+        memo = {}
+        for u, nodes in self.leaves.items():
+            target = projected == u
+            covered = np.zeros(len(projected), dtype=bool)
+            for node in nodes:
+                mask = _membership_mask(node.expression, batch['spike_clusters.npy'], batch, memo)
+                mask = mask & target
+                if np.any(covered & mask):
+                    raise ValueError('Historical parent atoms overlap.')
+                token = self.lookup[(u, id(node))]
+                values[mask] = token
+                self.counts[token] += int(mask.sum())
+                covered |= mask
+            if not np.array_equal(covered, target):
+                raise ValueError('Historical parents leave uncovered output rows.')
+        self.tokens[batch['start'] : batch['stop']] = values
+
+    def finish(self, revision):
+        from .curation import _digest
+
+        self.tokens.flush()
+        close_array(self.tokens)
+        self.tokens = None
+        os.replace(self.stage / (TOKENS + '.pending'), self.stage / TOKENS)
+
+        def tree(u, node):
+            parts = None if node.parts is None else [tree(u, p) for p in node.parts]
+            tokens = (
+                [self.lookup[(u, id(node))]]
+                if parts is None
+                else sorted(t for p in parts for t in p['tokens'])
+            )
+            return {
+                'unit': node.unit,
+                'index': -node.index - 2 if node.index >= 0 else -1,
+                'parts': parts,
+                'tokens': tokens,
+                'count': sum(self.counts[t] for t in tokens),
+            }
+
+        catalog = {
+            'version': 1,
+            'coordinate_identity': self.source.identity,
+            'revision': revision,
+            'predecessor_revision': self.source.revision,
+            'journal': self.session.events,
+            'journal_sha256': _digest(self.session.events),
+            'predecessor_units': list(map(int, self.source.unit_ids)),
+            'n_rows': self.source.n_spikes,
+            'dtype': self.dtype.name,
+            'tokens_sha256': hash_file(self.stage / TOKENS),
+            'units': {str(u): tree(u, n) for u, n in self.roots.items()},
+        }
+        catalog['binding'] = hash_json(catalog)
+        validate_catalog(catalog, self.source.identity, revision, self.source.n_spikes)
+        self.catalog = catalog
+        _json(self.stage / CATALOG, catalog)
+        from .curation import _fsync_directory
+
+        for name in (TOKENS, CATALOG):
+            with (self.stage / name).open('r+b') as stream:
+                os.fsync(stream.fileno())
+        _fsync_directory(self.stage / DIRECTORY)
+
+    def close(self):
+        close_array(self.tokens)
+        self.tokens = None

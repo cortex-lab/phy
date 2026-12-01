@@ -10,7 +10,7 @@ from .source import hash_json
 
 
 def ancestors(expression):
-    if expression['kind'] == 'source':
+    if expression['kind'] in ('source', 'inherited'):
         return {expression['unit']}
     if expression['kind'] == 'split':
         return ancestors(expression['parent'])

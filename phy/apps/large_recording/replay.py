@@ -50,6 +50,10 @@ def apply_curation(
     workers=1,
     cancel=None,
     progress=None,
+    keep_parent_history=False,
+    parent_history_max_bytes=17179869184,
+    parent_history_max_atoms=65535,
+    parent_history_memory_bytes=67108864,
 ):
     """Validate identity/revision and replay only the last committed generation.
 
@@ -74,7 +78,19 @@ def apply_curation(
             cancel=cancel,
             progress=progress,
         )
-        return _apply_curation(source, session, output_dir, batch_size, workers, cancel, progress)
+        return _apply_curation(
+            source,
+            session,
+            output_dir,
+            batch_size,
+            workers,
+            cancel,
+            progress,
+            keep_parent_history,
+            parent_history_max_bytes,
+            parent_history_max_atoms,
+            parent_history_memory_bytes,
+        )
     finally:
         if source is not None:
             source.close()
@@ -82,7 +98,17 @@ def apply_curation(
 
 
 def _apply_curation(
-    source, session, output_dir, batch_size, workers=1, cancel=None, progress=None
+    source,
+    session,
+    output_dir,
+    batch_size,
+    workers=1,
+    cancel=None,
+    progress=None,
+    keep_parent_history=False,
+    parent_history_max_bytes=17179869184,
+    parent_history_max_atoms=65535,
+    parent_history_memory_bytes=67108864,
 ):
     session.validate_proposition_documents()
     manifest = session.manifest
@@ -118,6 +144,17 @@ def _apply_curation(
             session.base_assignments[start : start + batch_size],
         ):
             raise ValueError('Immutable bounded assignments do not match source rows.')
+    from .parent_history import TOKENS
+
+    if session.parent_history is not None:
+        if source.parent_history != session.parent_history:
+            raise ValueError('Replay parent history binding mismatch.')
+        for start in range(0, len(session.global_ids), batch_size):
+            rows = session.global_ids[start : start + batch_size]
+            if not np.array_equal(
+                source.arrays[TOKENS][rows], session.attributes[TOKENS][start : start + batch_size]
+            ):
+                raise ValueError('Replay parent history selected row alignment mismatch.')
     for name in sorted(source.arrays.keys() & (PER_SPIKE - {'spike_clusters.npy'})):
         bounded = np.load(session.path / name, mmap_mode='r', allow_pickle=False)
         try:
@@ -134,7 +171,7 @@ def _apply_curation(
         finally:
             close_array(bounded)
     active_units, metadata, _ = interpret_events(
-        source.unit_ids, session.base_metadata, session.events
+        source.unit_ids, session.base_metadata, session.events, session.parent_history
     )
     output = Path(output_dir).resolve()
     if output.exists():
@@ -159,11 +196,11 @@ def _apply_curation(
         copy_bytes = sum(
             (source.path / name).stat().st_size
             for name in source.arrays
-            if name != 'spike_clusters.npy'
+            if name not in ('spike_clusters.npy', TOKENS)
         )
         for name in source.arrays:
             check_cancel(cancel)
-            if name != 'spike_clusters.npy':
+            if name not in ('spike_clusters.npy', TOKENS):
                 copy_source_file(source.path / name, stage / name, estimated_bytes)
                 copied += (source.path / name).stat().st_size
                 if progress:
@@ -208,17 +245,40 @@ def _apply_curation(
             (None, None) if has_split else _merge_mapping(source.unit_ids, session.events)
         )
         lookup = UnitRows(keys) if keys is not None else None
-        program = AssignmentProgram(source.unit_ids, session.events) if has_split else None
+        program = (
+            AssignmentProgram(source.unit_ids, session.events, session.parent_history)
+            if has_split
+            else None
+        )
+
+        from .parent_history import HistoryWriter
+
+        history_writer = (
+            HistoryWriter(
+                source,
+                session,
+                stage,
+                max_bytes=parent_history_max_bytes,
+                max_atoms=parent_history_max_atoms,
+                memory_bytes=parent_history_memory_bytes,
+                reserved_bytes=estimated_bytes,
+            )
+            if keep_parent_history
+            else None
+        )
 
         def project(batch):
             check_cancel(cancel)
             values = batch['spike_clusters.npy']
             projected = program.project(values, batch) if has_split else targets[lookup(values)]
-            return batch['start'], batch['stop'], projected
+            return batch, projected
 
-        for start, stop, projected in bounded_map(project, source.iter_batches(), workers):
+        for batch, projected in bounded_map(project, source.iter_batches(), workers):
             check_cancel(cancel)
+            start, stop = batch['start'], batch['stop']
             flat[start:stop] = projected
+            if history_writer is not None:
+                history_writer.write(batch, projected)
             if progress:
                 progress('replaying assignments', stop, source.n_spikes)
         assignments.flush()
@@ -259,7 +319,9 @@ def _apply_curation(
             # This validation is intentionally not replaced by a second call to
             # the new compiler. Merge-only journals retain their existing fast map.
             expected_batch = (
-                project_assignments(batch['spike_clusters.npy'], session.events, batch)
+                project_assignments(
+                    batch['spike_clusters.npy'], session.events, batch, session.parent_history
+                )
                 if has_split
                 else targets[lookup(batch['spike_clusters.npy'])]
             )
@@ -270,6 +332,8 @@ def _apply_curation(
         for stop in bounded_map(verify, source.iter_batches(), workers):
             if progress:
                 progress('verifying replay', stop, source.n_spikes)
+        if history_writer is not None:
+            history_writer.finish(curated.revision)
         _write_json(
             stage / '_phy_curation_lineage.json',
             {
@@ -286,6 +350,11 @@ def _apply_curation(
                 'proposition_documents': proposition_hashes,
                 'metadata_provenance': session.metadata_provenance,
                 'metadata_policy': session.metadata_policy,
+                **(
+                    {'parent_history_binding': history_writer.catalog['binding']}
+                    if history_writer is not None
+                    else {}
+                ),
             },
         )
         curated.close()
@@ -303,6 +372,8 @@ def _apply_curation(
         publish_directory(stage, output)
         _fsync_directory(output.parent)
     except BaseException:
+        if 'history_writer' in locals() and history_writer is not None:
+            history_writer.close()
         if curated is not None:
             curated.close()
         if assignments is not None:

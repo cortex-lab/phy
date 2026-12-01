@@ -46,7 +46,7 @@ def release_source_engine(key):
             del _reader_pool[key]
 
 
-def _union(parts):
+def _union(parts, parent_history=None):
     flattened = []
     for part in parts:
         flattened.extend(part['parts'] if part['kind'] == 'union' else [part])
@@ -60,28 +60,60 @@ def _union(parts):
             if previous is not None and flattened[previous]['selected'] != part['selected']:
                 return _union(
                     [p for i, p in enumerate(flattened) if i not in (previous, index)]
-                    + [part['parent']]
+                    + [part['parent']],
+                    parent_history=parent_history,
                 )
             siblings[binding] = index
+    if parent_history is not None:
+        from .parent_history import validate_expression
+
+        inherited, ordinary = {}, []
+        for part in flattened:
+            if part['kind'] != 'inherited':
+                ordinary.append(part)
+                continue
+            validate_expression(part, parent_history)
+            inherited.setdefault(part['unit'], set()).update(part['tokens'])
+        flattened = ordinary
+        for unit, tokens in inherited.items():
+            if tokens == set(parent_history['units'][str(unit)]['tokens']):
+                flattened.append({'kind': 'source', 'unit': unit})
+            else:
+                flattened.append(
+                    {
+                        'kind': 'inherited',
+                        'unit': unit,
+                        'binding': parent_history['binding'],
+                        'tokens': sorted(tokens),
+                    }
+                )
     flattened.sort(key=hash_json)
     return flattened[0] if len(flattened) == 1 else {'kind': 'union', 'parts': flattened}
 
 
-def membership_expressions(unit_ids, events, *, restore_sources=None, history=None):
+def membership_expressions(
+    unit_ids, events, *, restore_sources=None, history=None, parent_history=None
+):
     """Resolve journal memberships without retaining labels or allocated IDs.
 
     The caller supplies an already validated semantic journal. Expressions are
     JSON values rooted exclusively in the preparation's original unit IDs.
     """
-    active = {int(unit): {'kind': 'source', 'unit': int(unit)} for unit in unit_ids}
+    from .parent_history import history_maps
+
+    if parent_history is None:
+        active = {int(unit): {'kind': 'source', 'unit': int(unit)} for unit in unit_ids}
+        historical = {(-1, unit): expression for unit, expression in active.items()}
+    else:
+        nodes, historical, _ = history_maps(parent_history, list(unit_ids))
+        active = {unit: node.expression for unit, node in nodes.items()}
     merges = {}
-    historical = {(-1, unit): expression for unit, expression in active.items()}
     for index, event in enumerate(events):
         operation = event['operation']
         if operation == 'merge':
             parts = [active.pop(unit) for unit in event['parents']]
             merges[index] = parts
-            active[event['target']] = _union(parts)
+            active[event['target']] = _union(parts, parent_history=parent_history)
             historical[(index, event['target'])] = active[event['target']]
         elif operation == 'threshold_split':
             parent = active.pop(event['parent'])
@@ -101,7 +133,7 @@ def membership_expressions(unit_ids, events, *, restore_sources=None, history=No
                     historical[(ref['event_index'], ref['unit'])]
                     for ref in event['parent_references']
                 ]
-                if event['version'] == 4
+                if event['version'] in (4, 5)
                 else merges[event['merge_event_index']]
             )
             active.update(dict(zip(event['children'], parts, strict=True)))
@@ -134,7 +166,15 @@ def _membership_contains(actual, required, memo=None):
         memo[key] = True
         return True
     memo[key] = False
-    if required['kind'] == 'union':
+    if actual['kind'] == required['kind'] == 'inherited':
+        proof = (
+            actual['unit'] == required['unit']
+            and actual['binding'] == required['binding']
+            and set(required['tokens']) <= set(actual['tokens'])
+        )
+    elif actual['kind'] == 'source' and required['kind'] == 'inherited':
+        proof = actual['unit'] == required['unit']
+    elif required['kind'] == 'union':
         proof = all(_membership_contains(actual, part, memo) for part in required['parts'])
     elif required['kind'] == 'split' and _membership_contains(actual, required['parent'], memo):
         proof = True
@@ -189,7 +229,20 @@ class LiveSummaryEngine:
     ):
         self.path = Path(package_path)
         self.manifest = json.loads((self.path / '_phy_curation_manifest.json').read_text())
-        self.source_dir = Path(source_dir or self.manifest['source']['path'])
+        if 'parent_history' in self.manifest:
+            from .parent_history import validate_catalog
+
+            validate_catalog(
+                self.manifest['parent_history']['catalog'],
+                self.manifest['source']['identity'],
+                self.manifest['source']['revision'],
+                self.manifest['num_spikes'],
+            )
+        reference = self.manifest.get('parent_history', {}).get('full_reference')
+        default_source = (
+            self.path / reference if reference is not None else self.manifest['source']['path']
+        )
+        self.source_dir = Path(source_dir or default_source)
         if self.source_dir.name == 'params.py':
             self.source_dir = self.source_dir.parent
         self.batch_size = int(batch_size)
@@ -476,7 +529,13 @@ class LiveSummaryEngine:
                 ):
                     raise ValueError(f'Source must contain scalar rows: {name}.')
                 if name != 'spike_clusters.npy':
-                    expected = self.manifest['source']['identity']['arrays'][name]
+                    from .parent_history import TOKENS
+
+                    expected = (
+                        self.manifest['parent_history']['catalog']['tokens_sha256']
+                        if name == TOKENS
+                        else self.manifest['source']['identity']['arrays'][name]
+                    )
                     if digest.hexdigest() != expected:
                         raise ValueError(f'Source hash mismatch: {name}.')
                 else:
@@ -508,6 +567,12 @@ class LiveSummaryEngine:
 
     def _required(self, expression):
         kind = expression['kind']
+        if kind == 'inherited':
+            from .parent_history import TOKENS, validate_expression
+
+            catalog = self.manifest.get('parent_history', {}).get('catalog')
+            validate_expression(expression, catalog)
+            return {TOKENS}
         if kind == 'source':
             return set()
         if kind == 'union':
@@ -525,6 +590,14 @@ class LiveSummaryEngine:
         kind = expression['kind']
         if kind == 'source':
             mask = batch['spike_clusters.npy'] == expression['unit']
+        elif kind == 'inherited':
+            from .parent_history import inherited_mask
+
+            self._required(expression)
+            catalog = self.manifest.get('parent_history', {}).get('catalog', {})
+            mask = inherited_mask(
+                expression, batch['spike_clusters.npy'], batch, catalog.get('binding')
+            )
         elif kind == 'union':
             mask = np.zeros(len(batch['spike_times.npy']), dtype=bool)
             for part in expression['parts']:
@@ -571,11 +644,13 @@ class LiveSummaryEngine:
         return min(self.batch_size, max(1, self.max_bytes // (row_bytes + 2 * len(nodes))))
 
     def _indexed(self, expressions, cancel, progress):
-        from .summary_store import StoreIntegrityError, SummaryStore
-
         # Template predicates are supported by the source fallback. They must
         # never be evaluated from a lossy or absent indexed scalar.
-        if any(self._required(e) - {'amplitudes.npy'} for e in expressions.values()):
+        from .parent_history import TOKENS
+        from .summary_store import StoreIntegrityError, SummaryStore
+
+        inherited = any(TOKENS in self._required(e) for e in expressions.values())
+        if any(self._required(e) - {'amplitudes.npy', TOKENS} for e in expressions.values()):
             return None
 
         # Keep authenticated immutable pages across worker queries. Reattachment
@@ -592,7 +667,7 @@ class LiveSummaryEngine:
             self.range_reference = reference
             with suppress(OSError, ValueError, KeyError, TypeError, OverflowError):
                 self.range_index = AmplitudeRangeIndex(self)
-        if self.range_index is not None:
+        if self.range_index is not None and not inherited:
             try:
                 result = self.range_index.resolve(expressions, cancel, progress)
                 self.last_resolution_path = 'amplitude-index'
@@ -604,7 +679,7 @@ class LiveSummaryEngine:
                 self.range_index = None
 
         def ancestors(expression):
-            if expression['kind'] == 'source':
+            if expression['kind'] in ('source', 'inherited'):
                 return {expression['unit']}
             if expression['kind'] == 'split':
                 return ancestors(expression['parent'])
@@ -618,6 +693,8 @@ class LiveSummaryEngine:
         except (OSError, ValueError, KeyError, TypeError, OverflowError):
             return None
         with store:
+            if inherited and not store.parent_tokens:
+                return None
             total = sum(store.index['units'][str(u)]['count'] for u in originals)
             done = 0
             # Bound all masks, input records and bin-index scratch space, even
@@ -633,6 +710,10 @@ class LiveSummaryEngine:
                         'spike_times.npy': columns,
                         'spike_clusters.npy': np.full(len(data), original, dtype=np.int64),
                     }
+                    from .parent_history import TOKENS
+
+                    if 'parent_token' in data.dtype.names:
+                        batch[TOKENS] = data['parent_token']
                     if 'amplitude' in self.fields:
                         batch['amplitudes.npy'] = data['amplitude']
                     memo = {}
