@@ -13,6 +13,58 @@ from phy.apps.large_recording.progress import ProgressReporter
 from phy.apps.large_recording.tests.test_source import make_sorting
 
 
+def test_full_correlogram_cli_preparation_and_retry(tmp_path):
+    import numpy as np
+
+    params = make_sorting(tmp_path / 'source')
+    params.write_text(params.read_text().replace('sample_rate = 1.0', 'sample_rate = 30000.0'))
+    np.save(params.parent / 'similar_templates.npy', np.eye(3))
+    bounded = tmp_path / 'bounded'
+    runner = CliRunner()
+    result = runner.invoke(
+        phycli,
+        [
+            'prepare-large',
+            str(params),
+            str(bounded),
+            '--correlogram-summaries',
+            '--correlogram-max-bytes',
+            '1',
+        ],
+    )
+    assert result.exit_code == 1, result.output
+    assert 'Bounded package is ready' in result.output
+    reference = bounded / '.phy' / 'correlograms.json'
+    assert not reference.exists()
+    result = runner.invoke(
+        phycli, ['build-correlogram-summaries', str(bounded), '--neighbors', '0']
+    )
+    assert result.exit_code == 0, result.output
+    assert reference.is_file()
+
+
+def test_apply_cli_keeps_history_for_normal_next_preparation(tmp_path):
+    from phy.apps.large_recording.curation import BoundedSession
+    from phy.apps.large_recording.tests.test_parent_history import prepare_with_history
+
+    params = make_sorting(tmp_path / 'source')
+    bounded = prepare_with_history(params, tmp_path / 'bounded')
+    with BoundedSession(bounded) as session:
+        session.record_merge([0, 1], 100)
+        session.save()
+    full = tmp_path / 'full'
+    result = CliRunner().invoke(
+        phycli,
+        ['apply-curation', str(params), str(bounded), str(full), '--keep-parent-history'],
+    )
+    assert result.exit_code == 0, result.output
+    next_package = prepare_with_history(full / 'params.py', tmp_path / 'next')
+    with BoundedSession(next_package) as session:
+        session.record_restore_parents(100, [101, 102])
+        assert session.membership_counts()[101] == 4
+        assert session.membership_counts()[102] == 3
+
+
 def test_progress_reporter_throttles_and_reports_counts_rate_and_eta():
     now = [0.0]
     output = StringIO()

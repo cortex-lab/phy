@@ -220,6 +220,21 @@ def cli_template_describe(ctx, params_path):
 )
 @click.option('--store-timestamps', is_flag=True, help='Include exact ticks in --summary-store.')
 @click.option('--summary-store-max-bytes', type=click.IntRange(min=1), default=68719476736)
+@click.option(
+    '--correlogram-summaries',
+    is_flag=True,
+    help='Prepare exact full-recording ACGs and candidate CCGs.',
+)
+@click.option('--correlogram-max-bytes', type=click.IntRange(min=1), default=2147483648)
+@click.option('--correlogram-memory-bytes', type=click.IntRange(min=1), default=536870912)
+@click.option('--correlogram-max-pairs', type=click.IntRange(min=1), default=100000)
+@click.option('--correlogram-neighbors', type=click.IntRange(min=0, max=100), default=50)
+@click.option(
+    '--inherit-parent-history/--no-inherit-parent-history',
+    default=True,
+    help='Carry verified previous-round parent partitions when available.',
+)
+@click.option('--selected-parent-history-max-bytes', type=click.IntRange(min=1), default=67108864)
 def cli_prepare_large(params_path, output_dir, valid_intervals=None, **kwargs):
     """Prepare bounded shared-window evidence and complete-sorting summaries.
 
@@ -278,6 +293,31 @@ def cli_build_rp_summaries(bounded_dir, **kwargs):
     except (ValueError, OSError) as error:
         raise click.ClickException(str(error)) from error
     click.echo(f'Prepared RP summaries: {output}')
+
+
+@phycli.command('build-correlogram-summaries')
+@click.argument('bounded-dir', type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option('--source-dir', type=click.Path(exists=True, path_type=Path))
+@click.option('--max-bytes', type=click.IntRange(min=1), default=2147483648)
+@click.option('--memory-bytes', type=click.IntRange(min=1), default=536870912)
+@click.option('--max-pairs', type=click.IntRange(min=1), default=100000)
+@click.option('--neighbors', type=click.IntRange(min=0, max=100), default=50)
+@click.option('--batch-size', type=click.IntRange(min=1), default=100000)
+def cli_build_correlogram_summaries(bounded_dir, **kwargs):
+    """Prepare optional full-recording ACGs and candidate-pair CCGs."""
+    from .large_recording.correlogram_store import build_correlogram_store
+    from .large_recording.progress import ProgressReporter
+
+    try:
+        with ProgressReporter() as progress:
+            output = build_correlogram_store(
+                bounded_dir, cancel=progress.check_cancelled, progress=progress, **kwargs
+            )
+    except CancelledError as error:
+        raise click.ClickException('Operation cancelled.') from error
+    except (ValueError, OSError, OverflowError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f'Prepared correlogram summaries: {output}')
 
 
 @phycli.command('build-summary-store')
@@ -429,13 +469,41 @@ def cli_attach_amplitude_index(bounded_dir, index_dir):
 @click.argument('output-dir', type=click.Path(path_type=Path))
 @click.option('--batch-size', type=click.IntRange(min=1), default=100000)
 @click.option('--workers', type=click.IntRange(min=1, max=32), default=1, show_default=True)
-def cli_apply_curation(source_params, bounded_dir, output_dir, batch_size, workers):
+@click.option(
+    '--keep-parent-history',
+    is_flag=True,
+    help='Retain exact parent partitions for restoration in the next round.',
+)
+@click.option('--parent-history-max-bytes', type=click.IntRange(min=1), default=17179869184)
+@click.option('--parent-history-max-atoms', type=click.IntRange(min=1, max=65535), default=65535)
+@click.option('--parent-history-memory-bytes', type=click.IntRange(min=1), default=67108864)
+def cli_apply_curation(
+    source_params,
+    bounded_dir,
+    output_dir,
+    batch_size,
+    workers,
+    keep_parent_history,
+    parent_history_max_bytes,
+    parent_history_max_atoms,
+    parent_history_memory_bytes,
+):
     """Replay committed bounded curation into a new complete sorting."""
     from .large_recording.progress import ProgressReporter
     from .large_recording.replay import apply_curation
 
     try:
         with ProgressReporter() as progress:
+            history = (
+                {
+                    'keep_parent_history': True,
+                    'parent_history_max_bytes': parent_history_max_bytes,
+                    'parent_history_max_atoms': parent_history_max_atoms,
+                    'parent_history_memory_bytes': parent_history_memory_bytes,
+                }
+                if keep_parent_history
+                else {}
+            )
             output = apply_curation(
                 source_params,
                 bounded_dir,
@@ -444,6 +512,7 @@ def cli_apply_curation(source_params, bounded_dir, output_dir, batch_size, worke
                 workers=workers,
                 cancel=progress.check_cancelled,
                 progress=progress,
+                **history,
             )
     except CancelledError as error:
         raise click.ClickException('Operation cancelled.') from error

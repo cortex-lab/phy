@@ -35,15 +35,17 @@ class SampledCorrelogramView(CorrelogramView):
         exclusion_correlograms=None,
         proposition_context=None,
         full_service=None,
+        full_default=True,
         **kwargs,
     ):
         # An explicit provider preserves the original three-argument plugin API.
         self.exclusion_correlograms = exclusion_correlograms
         self.full_service = full_service
-        self.show_full, self.deduplicate_full_acg = True, True
+        self.show_full, self.deduplicate_full_acg = bool(full_default), True
         self._full_enabled = True
         self._cell_states = {}
-        if full_service is not None:
+        self._sampled_data_cache = None
+        if full_service is not None and full_default:
             self.bin_size, self.window_size = 0.00025, 0.1
         self.exclusion_ms = 0.3
         self.exclude_auto = False
@@ -377,8 +379,48 @@ class SampledCorrelogramView(CorrelogramView):
         return status
 
     def _get_correlograms_data(self):
+        if self.full_service is not None and self.show_full and self.cluster_ids:
+            rows = []
+            for a in self.cluster_ids:
+                row = []
+                for b in self.cluster_ids:
+                    result = self.full_service.results.get((a, b))
+                    reverse = result is None
+                    if reverse:
+                        result = self.full_service.results.get((b, a))
+                    if result is None or result.get('status') != 'full':
+                        break
+                    value = result['counts']
+                    row.append(value[::-1] if reverse else value)
+                if len(row) != len(self.cluster_ids):
+                    break
+                rows.append(row)
+            if len(rows) == len(self.cluster_ids):
+                return np.asarray(rows), None
+        # Progress and full-cell deliveries must not repeat the expensive
+        # sampled provider for an unchanged membership/configuration.
+        controller = getattr(self.full_service, 'controller', None)
+        session = getattr(controller, 'bounded_session', None)
+        key = None
+        if session is not None:
+            from .source import hash_json
+
+            key = hash_json(
+                [
+                    session.membership_snapshot(self.cluster_ids),
+                    list(self.cluster_ids),
+                    self.bin_size,
+                    self.window_size,
+                    self.exclusion_ms,
+                    self.exclude_auto,
+                    self.exclude_cross,
+                ]
+            )
+        if key is not None and self._sampled_data_cache is not None:
+            if self._sampled_data_cache[0] == key:
+                return self._sampled_data_cache[1]
         if self.exclusion_correlograms is not None:
-            return self.exclusion_correlograms(
+            data = self.exclusion_correlograms(
                 self.cluster_ids,
                 self.bin_size,
                 self.window_size,
@@ -386,7 +428,12 @@ class SampledCorrelogramView(CorrelogramView):
                 exclude_auto=self.exclude_auto,
                 exclude_cross=self.exclude_cross,
             )
-        return self.correlograms(self.cluster_ids, self.bin_size, self.window_size)
+        else:
+            data = self.correlograms(self.cluster_ids, self.bin_size, self.window_size)
+        if key is not None:
+            size = sum(value.nbytes for value in data if isinstance(value, np.ndarray))
+            self._sampled_data_cache = (key, data) if size <= 16 * 1024**2 else None
+        return data
 
     def _update_exclusion(self):
         if hasattr(self, 'actions'):

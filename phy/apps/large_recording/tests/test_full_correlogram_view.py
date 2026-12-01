@@ -1,6 +1,7 @@
 """Full/sample controls retain legacy interaction and per-cell baseline scope."""
 
 import numpy as np
+import pytest
 from phylib.utils import emit
 
 from phy.apps.large_recording.views import SampledCorrelogramView
@@ -25,6 +26,46 @@ class Service(QObject):
 
 def sampled(ids, *args, **kwargs):
     return np.ones((len(ids), len(ids), 5), dtype=np.int64), np.full((len(ids), len(ids)), 2.0)
+
+
+def test_all_full_cells_skip_sampled_computation(qtbot, tmp_path):
+    gui = GUI(config_dir=tmp_path / 'config')
+    qtbot.addWidget(gui)
+    service = Service()
+    service.results = {(1, 1): {'status': 'full', 'counts': np.ones(401, dtype=np.int64)}}
+    view = SampledCorrelogramView(
+        correlograms=lambda *a, **k: pytest.fail('A full grid must not compute sampled counts'),
+        sample_rate=30000,
+        full_service=service,
+    )
+    try:
+        gui.add_view(view)
+        view.on_select([1])
+        assert view.get_clusters_data()[0].full
+    finally:
+        gui.close()
+
+
+def test_legacy_package_does_not_start_full_source_work(qtbot, tmp_path):
+    gui = GUI(config_dir=tmp_path / 'config')
+    qtbot.addWidget(gui)
+    service = Service()
+    view = SampledCorrelogramView(
+        correlograms=sampled,
+        sample_rate=30000,
+        full_service=service,
+        full_default=False,
+    )
+    try:
+        gui.add_view(view)
+        view.on_select([1])
+        assert not view.show_full
+        assert not service.requests[-1][1]['enabled']
+        assert view.bin_size == 0.001
+        view.toggle_full_recording(True)
+        assert service.requests[-1][1]['enabled']
+    finally:
+        gui.close()
 
 
 def test_mixed_cells_toggles_labels_baseline_grid_controls_and_close(qtbot, tmp_path):

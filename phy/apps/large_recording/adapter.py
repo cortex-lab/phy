@@ -254,6 +254,7 @@ class BoundedTemplateController(TemplateController):
             proposition_context=proposition_context,
             sample_rate=self.model.sample_rate,
             full_service=CorrelogramService(self),
+            full_default=(self.dir_path / '.phy' / 'correlograms.json').exists(),
         )
 
         @connect(sender=view)
@@ -357,26 +358,26 @@ class BoundedTemplateController(TemplateController):
         cached = getattr(self, '_lineage_cache', None)
         if cached is not None and cached[0] is version:
             return cached[1].get(int(cluster_id))
-        from .live_summaries import membership_expressions
 
         def sources(expression):
             if expression['kind'] == 'source':
                 return {expression['unit']}
-            if expression['kind'] == 'split':
+            if expression['kind'] in ('split', 'inherited'):
                 return None
             parts = [sources(part) for part in expression['parts']]
             return None if any(part is None for part in parts) else set.union(*parts)
 
         units = {
             unit: sources(expression)
-            for unit, expression in membership_expressions(
-                self.bounded_session.unit_ids, self.bounded_session.events
-            ).items()
+            for unit, expression in self.bounded_session.membership_snapshot().items()
         }
         self._lineage_cache = version, units
         return units.get(int(cluster_id))
 
     def get_full_count(self, cluster_id):
+        known = self.bounded_session.membership_counts([cluster_id]).get(int(cluster_id))
+        if known is not None:
+            return int(known)
         units = self._source_units(cluster_id)
         if units is None:
             summary = self.get_live_summary(cluster_id)

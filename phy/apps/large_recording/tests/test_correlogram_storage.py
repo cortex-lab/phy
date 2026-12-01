@@ -58,6 +58,34 @@ def assert_counts(engine, expressions, ticks, masks, amplitudes, dedup=True, **p
     return actual
 
 
+@pytest.mark.parametrize('dedup', [False, True])
+def test_inherited_restore_and_remerge_use_offline_token_timestamps(tmp_path, dedup):
+    from phy.apps.large_recording.tests.test_parent_history import (
+        first_round,
+        prepare_with_history,
+    )
+
+    _, full, labels, amplitudes = first_round(tmp_path, split=True)
+    ticks = np.load(full / 'spike_times.npy').reshape(-1)
+    package = prepare_with_history(full / 'params.py', tmp_path / 'second')
+    build_summary_store(package, tmp_path / 'timestamps', timestamps=True, batch_size=2)
+    full.rename(tmp_path / 'offline-source')
+    with BoundedSession(package) as session, LiveSummaryEngine(package, batch_size=2) as reader:
+        session.record_restore_parents(103, [104, 105, 106], recursive=True)
+        reader._open = lambda *a, **k: pytest.fail('Inherited CCGs must use capable offline rows')
+        engine = CorrelogramEngine(reader)
+        masks = {
+            104: (labels == 0) & (amplitudes < 4),
+            105: labels == 1,
+            100: (labels == 0) & (amplitudes >= 4),
+        }
+        assert_counts(engine, session.membership_snapshot(masks), ticks, masks, amplitudes, dedup)
+        assert engine.last_path == 'timestamps'
+        session.record_merge([104, 105], 107)
+        masks = {107: ((labels == 0) & (amplitudes < 4)) | (labels == 1), 106: labels == 2}
+        assert_counts(engine, session.membership_snapshot(masks), ticks, masks, amplitudes, dedup)
+
+
 @pytest.mark.parametrize('timestamps', [False, True])
 @pytest.mark.parametrize('dedup', [False, True])
 def test_source_timestamp_edit_memberships_and_readonly(tmp_path, timestamps, dedup):

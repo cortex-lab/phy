@@ -167,6 +167,13 @@ def prepare_large(
     rp_summary_max_bytes=DEFAULT_RP_MAX_BYTES,
     store_timestamps=False,
     rp_summary_memory_bytes=DEFAULT_RP_MEMORY_BYTES,
+    correlogram_summaries=False,
+    correlogram_max_bytes=2147483648,
+    correlogram_memory_bytes=536870912,
+    correlogram_max_pairs=100000,
+    correlogram_neighbors=50,
+    inherit_parent_history=True,
+    selected_parent_history_max_bytes=67108864,
 ):
     """Choose complete shared windows, write bounded arrays, and publish atomically.
 
@@ -235,6 +242,8 @@ def prepare_large(
             workers,
             cancel,
             progress,
+            inherit_parent_history=inherit_parent_history,
+            selected_parent_history_max_bytes=selected_parent_history_max_bytes,
         )
     if rp_summaries:
         from .refractory_store import build_refractory_summaries
@@ -249,7 +258,7 @@ def prepare_large(
                 cancel=cancel,
                 progress=progress,
             )
-        except (ValueError, OSError) as error:
+        except (ValueError, OSError, OverflowError) as error:
             raise ValueError(
                 f'Bounded package is ready at {output}; optional RP summaries failed: {error}. '
                 'Use build-rp-summaries to retry without preparing again.'
@@ -286,10 +295,30 @@ def prepare_large(
                     progress=progress,
                     expected_reference=reference,
                 )
-        except (ValueError, OSError) as error:
+        except (ValueError, OSError, OverflowError) as error:
             raise ValueError(
                 f'Bounded package is ready at {output}; optional summary store failed: '
                 f'{error}. Use build-summary-store to retry without preparing again.'
+            ) from error
+    if correlogram_summaries:
+        from .correlogram_store import build_correlogram_store
+
+        try:
+            build_correlogram_store(
+                output,
+                source_dir=source.path,
+                max_bytes=correlogram_max_bytes,
+                memory_bytes=correlogram_memory_bytes,
+                max_pairs=correlogram_max_pairs,
+                neighbors=correlogram_neighbors,
+                batch_size=batch_size,
+                cancel=cancel,
+                progress=progress,
+            )
+        except (ValueError, OSError, OverflowError) as error:
+            raise ValueError(
+                f'Bounded package is ready at {output}; optional correlograms failed: '
+                f'{error}. Use build-correlogram-summaries to retry without preparing again.'
             ) from error
     return output
 
@@ -308,6 +337,8 @@ def _prepare_source(
     workers=1,
     cancel=None,
     progress=None,
+    inherit_parent_history=True,
+    selected_parent_history_max_bytes=67108864,
 ):
     if window_policy not in ('auto', 'producer', 'generated'):
         raise ValueError('window_policy must be auto, producer, or generated.')
@@ -373,11 +404,24 @@ def _prepare_source(
     )
     overhead = 32768 + metadata_bytes + 1024 * len(source.arrays)
     fixed_bytes += overhead
+    history_bytes = 0
+    history_row_bytes = 0
+    if inherit_parent_history and getattr(source, 'parent_history', None) is not None:
+        from .parent_history import TOKENS
+
+        # The catalog is embedded in the indented manifest; reserve its actual
+        # representation and the selected token array header before planning.
+        history_bytes = len(json.dumps(source.parent_history, indent=2).encode('utf-8')) + 4096
+        history_row_bytes = source.arrays[TOKENS].dtype.itemsize
+        if history_bytes > selected_parent_history_max_bytes:
+            raise ValueError('Selected parent history exceeds package budget.')
+        fixed_bytes += history_bytes
     # Candidate records remain present even when rejected. Reserve them before
     # selection so an omission cannot silently exceed the byte budget.
     if resolved_policy == 'producer':
         fixed_bytes += len(producer[0]) * 512
     row_bytes = 16  # int64 global row mapping and baseline assignment
+    row_bytes += history_row_bytes
     for name in source.arrays.keys() & PER_SPIKE:
         array = source.arrays[name]
         row_bytes += array.dtype.itemsize * int(np.prod(array.shape[1:], dtype=np.int64))
@@ -415,9 +459,15 @@ def _prepare_source(
         }
         if (len(plan) + len(omitted) + 1) * 256 + fixed_bytes > max_bytes:
             raise ValueError('Window plan metadata exceeds max_bytes; increase max_bytes.')
-        if n > max_spikes or size > max_bytes:
+        history_exceeded = (
+            history_bytes + n * history_row_bytes > selected_parent_history_max_bytes
+        )
+        if n > max_spikes or size > max_bytes or history_exceeded:
             omitted.append(
-                {**record, 'reason': 'spike_budget' if n > max_spikes else 'byte_budget'}
+                {
+                    **record,
+                    'reason': 'spike_budget' if n > max_spikes else 'byte_budget',
+                }
             )
             return False
         windows[:] = candidate
@@ -789,6 +839,19 @@ def _prepare_source(
                     progress=progress,
                     stage=f'copying producer document {document.name}',
                 )
+        if inherit_parent_history and getattr(source, 'parent_history', None) is not None:
+            from .parent_history import prepare_parent_history
+
+            global_ids.flush()
+            prepare_parent_history(
+                source,
+                temporary,
+                manifest,
+                global_ids,
+                enabled=True,
+                max_bytes=selected_parent_history_max_bytes,
+                final_package_dir=output_dir,
+            )
         bound_paths = [
             *temporary.glob('*.npy'),
             temporary / 'params.py',
@@ -802,16 +865,22 @@ def _prepare_source(
         (temporary / '_phy_curation_manifest.json').write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + '\n', encoding='utf-8'
         )
-        actual_bytes = sum(p.stat().st_size for p in temporary.iterdir())
+        actual_bytes = sum(p.stat().st_size for p in temporary.rglob('*') if p.is_file())
         if actual_bytes > max_bytes:
             raise ValueError(f'Final output exceeds max_bytes: {actual_bytes} bytes.')
         for array in (global_ids, base, *destinations.values()):
             close_array(array)
-        for path in temporary.iterdir():
+        for path in temporary.rglob('*'):
             if path.is_file():
                 # Windows _commit (os.fsync) requires a writable descriptor.
                 with path.open('r+b') as stream:
                     os.fsync(stream.fileno())
+        for directory in sorted(
+            (p for p in temporary.rglob('*') if p.is_dir()),
+            key=lambda p: len(p.parts),
+            reverse=True,
+        ):
+            _fsync_directory(directory)
         _fsync_directory(temporary)
         if output_dir.exists():
             raise ValueError(f'Output already exists: {output_dir}.')

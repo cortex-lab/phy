@@ -249,6 +249,8 @@ class CorrelogramStore:
 
     def __init__(self, source, grid):
         self.reference = source.path / '.phy' / REFERENCE
+        if self.reference.stat().st_size > 65536:
+            raise StoreIntegrityError('Oversized correlogram reference.')
         self.reference_bytes = self.reference.read_bytes()
         if len(self.reference_bytes) > 65536:
             raise StoreIntegrityError('Oversized correlogram reference.')

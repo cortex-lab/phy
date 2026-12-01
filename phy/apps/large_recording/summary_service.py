@@ -152,7 +152,12 @@ class LiveSummaryService(QObject):
         revision = getattr(self._session, 'membership_revision', self._session.events)
         if self._events is revision:
             return False
-        expressions = membership_expressions(self._session.unit_ids, self._session.events)
+        snapshot = getattr(self._session, 'membership_snapshot', None)
+        expressions = (
+            snapshot()
+            if callable(snapshot)
+            else membership_expressions(self._session.unit_ids, self._session.events)
+        )
         changed = expressions != self._expressions
         self._expressions = expressions
         self._events = revision
@@ -164,6 +169,10 @@ class LiveSummaryService(QObject):
                 if total is not None:
                     totals[self._engine.key(expression)] = total
             self._totals = totals
+            counts = getattr(self._session, 'membership_counts', None)
+            for unit, count in (counts() if callable(counts) else {}).items():
+                if count is not None:
+                    self._totals[self._engine.key(expressions[unit])] = int(count)
             self._completed_keys.intersection_update(
                 self._engine.key(expression) for expression in expressions.values()
             )

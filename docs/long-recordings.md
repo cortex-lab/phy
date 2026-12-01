@@ -200,6 +200,62 @@ process to include first-use source authentication for those cases; the default
 uncontrolled; a fresh process is not a cold disk.
 
 
+### Preparing full-recording correlograms
+
+Full-recording correlogram preparation is opt-in:
+
+```bash
+phy prepare-large /data/full/params.py /data/bounded --correlogram-summaries
+```
+
+For an existing bounded package, use:
+
+```bash
+phy build-correlogram-summaries /data/bounded
+```
+
+Preparation stores raw autocorrelograms (ACGs), amplitude-deduplicated original-unit
+ACGs, and raw cross-correlograms (CCGs) for a bounded candidate graph. It does not
+prepare every possible pair. The default is 50 neighbors per unit, at most
+100,000 pairs, a 2 GiB artifact budget and 512 MiB working-memory budget.
+`prepare-large` exposes `--correlogram-neighbors`, `--correlogram-max-pairs`,
+`--correlogram-max-bytes` and `--correlogram-memory-bytes`; the standalone builder
+uses `--neighbors`, `--max-pairs`, `--max-bytes` and `--memory-bytes`.
+Requests exceeding a budget fail explicitly. Retry optional preparation with the
+standalone builder; a completed bounded package remains usable.
+
+The **Toggle full recording** action in Sampled Correlogram View enables exact
+full-recording requests for the selected memberships. It starts enabled when a
+prepared correlogram attachment exists; otherwise sampled mode remains the
+default until explicitly enabled. Disabling it returns to sampled evidence.
+Prepared cells appear independently while missing pairs, edited memberships or
+changed grids compute in the background. Each cell reports `F raw`, `F dedup` or
+`S legacy` with its pending/unavailable status. A missing prepared pair is never
+interpreted as zero. If full evidence is unavailable, the cell retains its
+explicit sampled label.
+
+Full cells use centered 0.25 ms bins over ±50 ms by default, with half-bin ties
+assigned away from zero and inclusive window endpoints on the integer source
+clock. Sampled cells retain their legacy folded-center grid, so their bin counts
+are not interchangeable. The gray ±0.3 ms band is a visual reference, independent
+of the exclusion switches. Full cells have no sampled-window chance line.
+
+**Toggle full acg duplicates** starts enabled and removes spikes within 0.3 ms
+by descending absolute source amplitude, using complete chained components and
+earlier spikes to break ties. It applies to full ACGs only; full CCGs remain raw.
+It changes diagnostic counts without changing assignments or exports. The
+separate auto/cross exclusion controls below remove pair contributions rather
+than spikes and also apply to full requests.
+
+Authenticated prepared cells can be read without the original source. Missing
+cells and supported edits can use an attached exact-timestamp summary store;
+otherwise they require the unchanged original source. Missing amplitudes can
+make deduplicated ACGs unavailable while raw counts remain possible. Unsupported
+membership predicates, missing source evidence or exceeded resource budgets
+report unavailable rather than an approximate full result. Older packages do
+not acquire prepared correlograms automatically; use the builder explicitly.
+
+
 ### Comparing clusters on a real recording
 
 These actual Qt captures use the same converted AIND test export, selected
@@ -448,11 +504,11 @@ recording-time range. Unit Stability keeps the full-recording time context
 visible while individual windows are inspected.
 
 The Sampled ISI view excludes intervals crossing retained-window boundaries.
-The Sampled Correlogram view shows raw pair counts from retained windows and a
+In sampled mode, Sampled Correlogram View shows raw pair counts from retained windows and a
 thin horizontal chance line computed from those same windows. Conditional on
 each unit's window count, the line averages the expected off-center bin counts
 for independent uniform sample times, including finite-window exposure. It does
-not use full-recording counts or duration. Both views are explicitly labeled as
+not use full-recording counts or duration. These results are explicitly labeled as
 sampled evidence. The line is not an exact lag-dependent null curve or a
 confidence limit, and its expectation does not describe the folded central bin.
 The central bin counts unordered within-unit pairs and combines both temporal orientations for cross-unit pairs whose absolute delay
@@ -482,11 +538,12 @@ with 0.5 ms bins and a ±0.3 ms zone, a 0.1 ms pair is excluded while a 0.4 ms p
 in the same bin remains counted. Boundaries are inclusive on the recording's
 sample clock; at 30 kHz, ±0.3 ms excludes delays up to nine samples. Setting the
 width to zero excludes exact-time pairs when enabled. Auto and cross switches
-operate independently, and no pair is formed across separate observation windows.
+operate independently. In sampled mode, no pair is formed across separate
+observation windows; full mode uses the complete recording.
 
 The same retained spikes are used before and after toggling. These controls
-change only displayed pair contributions and the corresponding window-local
-chance calculation. They do not delete duplicate events, change spike times or
+change only displayed pair contributions and, in sampled mode, the corresponding
+window-local chance calculation. They do not delete duplicate events, change spike times or
 assignments, or create curation-history entries. Pairs outside the zone remain
 unchanged, including longer-lag pairs involving a near-coincident spike. An
 artificially suppressed near-zero count is not evidence of a clean refractory
@@ -853,6 +910,40 @@ the original session; re-preparation starts a new curation round. Replay
 applies the recorded threshold split to every source spike using its source
 amplitude value.
 
+### Retaining parents for the next round
+
+To restore merge parents after replaying and preparing a new bounded package,
+retain exact parent partitions during apply:
+
+```bash
+phy apply-curation /data/recording/params.py /data/recording-bounded \
+  /data/recording-curated --keep-parent-history
+phy prepare-large /data/recording-curated/params.py /data/next-round
+```
+
+`prepare-large` automatically inherits verified previous-round history when it
+is present. Use `--no-inherit-parent-history` to opt out. The selected-row copy
+has a separate 64 MiB limit, controlled by
+`--selected-parent-history-max-bytes`. Apply defaults to a 16 GiB history disk
+budget, 65,535 partition atoms and 64 MiB working memory; adjust
+`--parent-history-max-bytes`, `--parent-history-max-atoms` and
+`--parent-history-memory-bytes` when needed. Admission failures stop the operation
+rather than silently omitting requested history.
+
+Parent restoration resolves recorded partitions, including parents with no
+retained evidence, and assigns fresh cluster IDs. Restored memberships start
+unreviewed with producer metrics, source-unit IDs and custom metadata cleared;
+old labels are not automatically reinstated. Undo/Redo and saved checkpoints
+retain the restoration's membership identity.
+
+History covers one previous curation round. Applying each later round with
+`--keep-parent-history` replaces that inherited catalog with the current round's
+restorable partitions; it does not accumulate an unlimited chain of rounds.
+Outputs made without retained history remain indivisible source units in a
+later round. There is no automatic backfill for legacy outputs; retain the
+original source and saved bounded journal if another apply is needed.
+
+
 Replay tries native copy-on-write file clones on supported Linux and macOS
 filesystems, then falls back to ordinary copies when cloning is unsupported.
 Fallback checks free space, and output is verified before publication. These
@@ -883,7 +974,8 @@ the original source again alone does not transfer those saved edits.
 
 ## Interpreting evidence
 
-Full counts and exposure-based rates describe the complete sorting. Window plots,
+Full counts, exposure-based rates and cells labeled `F` describe the complete
+sorting. Window plots,
 waveforms, feature scatterplots, and other bounded measurements describe only
 the retained evidence. Survey and rescue selection can overrepresent some
 periods or units, and waveform availability can vary across units and time.

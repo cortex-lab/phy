@@ -382,9 +382,12 @@ class CorrelogramEngine:
                 pass
             required = set().union(*(source._required(e) for e in expressions.values()))
             # Future stores may carry extra capabilities. Ask for what is consumed.
-            timestamp_ok = (
-                store is not None and store.timestamps and required <= {'amplitudes.npy'}
-            )
+            from .parent_history import TOKENS
+
+            available = {'amplitudes.npy'}
+            if store is not None and getattr(store, 'parent_tokens', False):
+                available.add(TOKENS)
+            timestamp_ok = store is not None and store.timestamps and required <= available
             if timestamp_ok:
                 if 'amplitudes.npy' in required and 'amplitude' not in store.dtype.names:
                     raise ValueError('Amplitude membership requires authenticated raw amplitudes.')

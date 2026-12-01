@@ -285,8 +285,11 @@ def test_all_metric_layouts_fit_renderer(summary_view, size, dpi):
             if ax.get_visible() and ax.axison:
                 box = ax.get_tightbbox(renderer)
                 assert box.x0 >= -1 and box.x1 <= figure.bbox.width + 1, (
-                    combination, [(text.get_text(), text.get_window_extent(renderer).bounds)
-                                  for text in [ax.title, ax.xaxis.label, *ax.texts]]
+                    combination,
+                    [
+                        (text.get_text(), text.get_window_extent(renderer).bounds)
+                        for text in [ax.title, ax.xaxis.label, *ax.texts]
+                    ],
                 )
                 assert box.y0 >= -1 and box.y1 <= figure.bbox.height + 1
                 boxes.append(box)

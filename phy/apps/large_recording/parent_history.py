@@ -26,6 +26,37 @@ def _json(path, value):
     path.write_text(json.dumps(value, sort_keys=True) + '\n')
 
 
+def _round_lineage(unit_ids, events):
+    """Retain this round's merges; imported restores start current-round leaves.
+
+    Source ancestry is an opaque boundary here, even when it was inspectable in
+    the previous GUI. Imported token masks still define exact row membership.
+    """
+    from .curation import _flatten_parent_nodes
+
+    active = {int(unit): (int(unit), -1, None) for unit in unit_ids}
+    for index, event in enumerate(events):
+        operation = event['operation']
+        if operation == 'merge':
+            parts = tuple(active.pop(parent) for parent in event['parents'])
+            active[event['target']] = (event['target'], index, parts)
+        elif operation == 'threshold_split':
+            active.pop(event['parent'])
+            active.update({child: (child, index, None) for child in event['children']})
+        elif operation == 'restore_parents':
+            target = active.pop(event['target'])
+            if event['version'] == 5:
+                parts = [(child, index, None) for child in event['children']]
+            else:
+                parts = target[2]
+                if event['version'] == 4:
+                    parts = _flatten_parent_nodes(parts)
+            active.update(dict(zip(event['children'], parts, strict=True)))
+        elif operation not in ('label', 'metadata_policy'):
+            raise ValueError('Unsupported parent-history journal operation.')
+    return active
+
+
 def validate_catalog(catalog, identity, revision, n_rows):
     """Validate binding and bounded merge topology without reading spike rows."""
     from .curation import _digest
@@ -116,9 +147,21 @@ def validate_catalog(catalog, identity, revision, n_rows):
             ):
                 raise ValueError('Historical parents do not partition target/count.')
 
-    from .curation import _merge_lineage
-
-    expected, _ = _merge_lineage(value['predecessor_units'], value['journal'])
+    for event in value['journal']:
+        if event.get('version') == 5:
+            origin = event.get('merge_event_index')
+            partition = event.get('partition_binding')
+            if (
+                type(origin) is not int
+                or not isinstance(partition, str)
+                or len(partition) != 64
+                or any(c not in '0123456789abcdef' for c in partition)
+                or event.get('source_revision') != value['predecessor_revision']
+                or event.get('merge_prefix_sha256')
+                != hash_json(value['journal'][: origin + 1] if origin >= 0 else [])
+            ):
+                raise ValueError('Inherited history predecessor/prefix binding mismatch.')
+    expected = _round_lineage(value['predecessor_units'], value['journal'])
     expected = {str(u): node for u, node in expected.items() if node[2] is not None}
     if set(expected) != set(value['units']):
         raise ValueError('Parent history journal output topology mismatch.')
@@ -411,11 +454,33 @@ class HistoryWriter:
         memory_bytes=67108864,
         reserved_bytes=0,
     ):
-        from .runtime import leaves
+        from .live_summaries import membership_expressions
+        from .runtime import Node, leaves
 
-        if session.parent_history is not None:
-            raise ValueError('Preserving deeper cross-round parent history is unsupported.')
-        self.roots = {u: n for u, n in session._runtime.active.items() if n.parts is not None}
+        history = {}
+        membership_expressions(
+            session.unit_ids,
+            session.events,
+            parent_history=session.parent_history,
+            history=history,
+        )
+        history.update({(-1, int(u)): {'kind': 'source', 'unit': int(u)} for u in source.unit_ids})
+
+        def node(tree):
+            unit, index, parts = tree
+            return Node(
+                unit,
+                index,
+                None if parts is None else tuple(node(p) for p in parts),
+                history[index, unit],
+                None,
+            )
+
+        self.roots = {
+            u: node(tree)
+            for u, tree in _round_lineage(source.unit_ids, session.events).items()
+            if tree[2] is not None
+        }
         self.leaves = {u: leaves(n.parts) for u, n in self.roots.items()}
         n_atoms = sum(map(len, self.leaves.values()))
         if n_atoms > min(max_atoms, MAX_ATOMS):
@@ -461,7 +526,9 @@ class HistoryWriter:
         from .curation import _membership_mask
 
         values = np.zeros(len(projected), dtype=self.dtype)
-        memo = {}
+        memo = MembershipMemo(
+            self.session.parent_history['binding'] if self.session.parent_history else None
+        )
         for u, nodes in self.leaves.items():
             target = projected == u
             covered = np.zeros(len(projected), dtype=bool)

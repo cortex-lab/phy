@@ -25,7 +25,7 @@ from phy.apps.large_recording.tests.test_source import make_sorting
 
 
 def prepare_with_history(params, output, **kwargs):
-    """Exercise the owner hook without editing prepare.py."""
+    """Exercise normal preparation, including automatic history inheritance."""
     with Source(params, batch_size=2) as source:
         fs = source.sample_rate
     options = {
@@ -35,16 +35,7 @@ def prepare_with_history(params, output, **kwargs):
         'batch_size': 2,
     }
     options.update(kwargs)
-    path = prepare_large(params, output, **options)
-    manifest_path = path / '_phy_curation_manifest.json'
-    manifest = json.loads(manifest_path.read_text())
-    ids = np.load(path / manifest['global_spike_ids_file'])
-    with Source(params, batch_size=2) as source:
-        prepare_parent_history(source, path, manifest, ids, enabled=True)
-    manifest.pop('preparation_identity', None)
-    manifest['preparation_identity'] = hash_json(manifest)
-    manifest_path.write_text(json.dumps(manifest))
-    return path
+    return prepare_large(params, output, **options)
 
 
 def first_round(tmp_path, split=True):
@@ -159,15 +150,16 @@ def test_two_round_nested_restore_oracle_reopen_undo_later_edits(tmp_path, split
     final = apply_curation(full / 'params.py', package, tmp_path / 'final', batch_size=2)
     np.testing.assert_array_equal(np.load(final / 'spike_clusters.npy'), expected)
     assert original_hashes == {p.name: hash_file(p) for p in params.parent.iterdir()}
-    with pytest.raises(ValueError, match='deeper cross-round'):
-        apply_curation(
-            full / 'params.py',
-            package,
-            tmp_path / 'deeper',
-            batch_size=2,
-            keep_parent_history=True,
-        )
-    assert not (tmp_path / 'deeper').exists()
+    preserved = apply_curation(
+        full / 'params.py',
+        package,
+        tmp_path / 'next-round',
+        batch_size=2,
+        keep_parent_history=True,
+    )
+    with Source(preserved / 'params.py') as next_round:
+        assert next_round.parent_history is not None
+        assert not next_round.parent_history['units']  # All current merges were restored.
 
 
 def test_timestamp_v3_offline_tokens_and_v2_fallback(tmp_path):
@@ -205,12 +197,25 @@ def test_attachment_relocation_and_legacy_optout(tmp_path):
         summaries = reader.resolve(s.membership_snapshot([104, 105, 106]))
         assert [int(summaries[u]['counts'].sum()) for u in [104, 105, 106]] == [4, 3, 3]
     legacy = prepare_large(
-        full / 'params.py', tmp_path / 'legacy', window_seconds=20, stratum_seconds=20
+        full / 'params.py',
+        tmp_path / 'legacy',
+        window_seconds=20,
+        stratum_seconds=20,
+        inherit_parent_history=False,
     )
     with BoundedSession(legacy) as s:
         assert s.parent_history is None
         with pytest.raises(ValueError, match='No recoverable'):
             s.restore_parent_groups(103)
+
+
+def test_selected_history_budget_refused_before_publication(tmp_path):
+    _, full, _, _ = first_round(tmp_path, split=False)
+    output = tmp_path / 'too-small'
+    with pytest.raises(ValueError, match='Selected parent history exceeds package budget'):
+        prepare_with_history(full / 'params.py', output, selected_parent_history_max_bytes=1)
+    assert not output.exists()
+    assert not list(tmp_path.glob('.too-small.prepare-*'))
 
 
 @pytest.mark.parametrize(
@@ -375,6 +380,7 @@ def test_v2_timestamp_store_cannot_answer_inherited_membership(tmp_path):
         window_seconds=20 / 30000,
         stratum_seconds=20 / 30000,
         bin_seconds=5 / 30000,
+        inherit_parent_history=False,
     )
     build_summary_store(package, tmp_path / 'v2', timestamps=True, batch_size=2)
     manifest_path = package / '_phy_curation_manifest.json'
@@ -479,3 +485,44 @@ def test_inherited_reassembly_canonical_membership_and_provenance(tmp_path):
         s.record_restore_parents(107, [108, 109, 110], recursive=True)
         s.record_merge([108, 110], 111)
         assert s.membership_snapshot()[111] == ac
+
+
+@pytest.mark.parametrize('restore_older', [False, True])
+def test_each_successive_round_preserves_only_its_immediate_history(tmp_path, restore_older):
+    _, first, original, _ = first_round(tmp_path, split=False)
+    second = prepare_with_history(first / 'params.py', tmp_path / 'second')
+    with BoundedSession(second) as session:
+        if restore_older:
+            session.record_restore_parents(103, [104, 105, 106], recursive=True)
+            session.record_merge([104, 106], 107)
+            target, parents = 107, {104: original == 0, 106: original == 2}
+        else:
+            session.record_merge([103, 99], 104)
+            target, parents = 104, {103: original != 99, 99: original == 99}
+        session.save()
+    full = apply_curation(
+        first / 'params.py',
+        second,
+        tmp_path / 'round-two-output',
+        keep_parent_history=True,
+        batch_size=2,
+    )
+    third = prepare_with_history(full / 'params.py', tmp_path / 'third')
+    with BoundedSession(third) as session:
+        assert session.restore_parent_counts(target, recursive=True) == {
+            parent: int(mask.sum()) for parent, mask in parents.items()
+        }
+        fresh = list(range(session.next_cluster_id, session.next_cluster_id + 2))
+        session.record_restore_parents(target, fresh, recursive=True)
+        expected = np.load(full / 'spike_clusters.npy').reshape(-1).copy()
+        for parent, child in zip(parents, fresh):
+            expected[parents[parent]] = child
+        session.save()
+        assert_membership(session, third, full, expected)
+        for child in fresh:
+            with pytest.raises(ValueError, match='No recoverable'):
+                session.restore_parent_groups(child, recursive=True)
+    output = apply_curation(
+        full / 'params.py', third, tmp_path / 'round-three-output', batch_size=2
+    )
+    np.testing.assert_array_equal(np.load(output / 'spike_clusters.npy').reshape(-1), expected)

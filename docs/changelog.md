@@ -13,6 +13,16 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Optional prepared full-recording correlograms provide exact original-unit ACGs
+  and candidate-pair CCGs. The view switches between labeled full and sampled
+  evidence, computes missing cells on demand, and offers diagnostic full-ACG
+  deduplication with explicit unavailable states.
+- `apply-curation --keep-parent-history` retains exact merge-parent partitions
+  for the next bounded curation round. Preparation inherits verified history by
+  default within explicit budgets; restoration allocates fresh IDs and clears
+  membership-specific metadata. Only the immediately preceding round is retained;
+  legacy outputs are not backfilled automatically.
+
 - Combine Similarity candidates across primary or staged units, rank by each
   candidate's best matching member, and show that member in **Closest to**.
   Ctrl+Space follows the combined visible list while preserving reference colors
