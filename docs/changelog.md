@@ -204,6 +204,9 @@ behavior they verify rather than listed separately.
 
 ### Changed
 
+- Remove `pip` and `setuptools` from runtime dependencies; the embedded console
+  continues to receive `ipykernel` through `qtconsole`.
+
 - Load cluster-label columns in one silent bulk operation, avoiding duplicate
   metadata assignment and thousands of unnecessary undo-event scans at startup.
 
