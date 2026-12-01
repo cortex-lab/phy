@@ -19,6 +19,9 @@ behavior they verify rather than listed separately.
 
 ### Added
 
+- Install the legacy Kwik GUI dependencies with the optional `phy[kwik]`
+  extra. The supported legacy environment uses Python 3.10 or 3.11 and NumPy
+  1.23 without constraining regular Template GUI installations.
 - Expose `--allow-python-execution` for trusted legacy `params.py` files in
   template, trace, waveform-extraction, and ALF-conversion commands when using
   phylib's new configuration API. Unsupported configurations are never retried
