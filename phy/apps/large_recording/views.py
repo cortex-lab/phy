@@ -6,6 +6,7 @@ from phylib.utils import connect, unconnect
 from phy.cluster._proposition_annotations import project_proposition_labels
 from phy.cluster.views import AmplitudeView, CorrelogramView, ISIView
 from phy.gui.qt import QApplication, QKeySequence, QLabel, Qt, QWidget
+from phy.plot.visuals import PatchVisual
 
 
 class SampledISIView(ISIView):
@@ -28,9 +29,22 @@ class SampledCorrelogramView(CorrelogramView):
         'toggle_cross_exclusion': 'shift+d',
     }
 
-    def __init__(self, *args, exclusion_correlograms=None, proposition_context=None, **kwargs):
+    def __init__(
+        self,
+        *args,
+        exclusion_correlograms=None,
+        proposition_context=None,
+        full_service=None,
+        **kwargs,
+    ):
         # An explicit provider preserves the original three-argument plugin API.
         self.exclusion_correlograms = exclusion_correlograms
+        self.full_service = full_service
+        self.show_full, self.deduplicate_full_acg = True, True
+        self._full_enabled = True
+        self._cell_states = {}
+        if full_service is not None:
+            self.bin_size, self.window_size = 0.00025, 0.1
         self.exclusion_ms = 0.3
         self.exclude_auto = False
         self.exclude_cross = False
@@ -46,6 +60,134 @@ class SampledCorrelogramView(CorrelogramView):
         attrs = ('exclusion_ms', 'exclude_auto', 'exclude_cross')
         self.state_attrs += attrs
         self.local_state_attrs += attrs
+        self.state_attrs += ('show_full', 'deduplicate_full_acg')
+        self.local_state_attrs += ('show_full', 'deduplicate_full_acg')
+        if full_service is not None:
+            self.zone_visual = PatchVisual(primitive_type='triangles')
+            self.full_visual = PatchVisual(primitive_type='triangles')
+            self.canvas.add_visual(self.zone_visual)
+            self.canvas.add_visual(self.full_visual)
+            full_service.changed.connect(self._full_changed)
+
+    def _full_changed(self):
+        if self._full_enabled and self.cluster_ids:
+            self.plot()
+
+    def _request_full(self):
+        if self.full_service is not None:
+            self.full_service.request(
+                self.cluster_ids,
+                bin_size=self.bin_size,
+                window_size=self.window_size,
+                dedup=self.deduplicate_full_acg,
+                enabled=self.show_full and self._full_enabled,
+                exclusion_ms=self.exclusion_ms,
+                exclude_auto=self.exclude_auto,
+                exclude_cross=self.exclude_cross,
+            )
+
+    def toggle_full_recording(self, checked):
+        """Compare full centered-grid evidence with sampled legacy-grid evidence."""
+        self.show_full = bool(checked)
+        self._request_full()
+        if self.cluster_ids:
+            self.plot()
+
+    def toggle_full_acg_duplicates(self, checked):
+        """Remove amplitude-priority duplicates in full ACGs; CCGs remain raw."""
+        self.deduplicate_full_acg = bool(checked)
+        self._request_full()
+        if self.cluster_ids:
+            self.plot()
+
+    def get_clusters_data(self, load_all=None):
+        self._request_full()
+        bunches = super().get_clusters_data(load_all)
+        self._cell_states = {}
+        for bunch in bunches:
+            i, j = bunch.pair_index
+            a, b = self.cluster_ids[i], self.cluster_ids[j]
+            results = self.full_service.results if self.full_service and self.show_full else {}
+            result = results.get((a, b), results.get((b, a), {}))
+            state = result.get(
+                'status', 'computing' if self.show_full and self.full_service else 'sampled'
+            )
+            bunch.full = state == 'full'
+            if bunch.full:
+                value = result['counts']
+                if (a, b) not in results:
+                    value = value[::-1]
+                bunch.correlogram = value
+                bunch.firing_rate = None  # The window-local baseline has sampled scope only.
+                bunch.data_bounds = (
+                    -self.window_size / 2,
+                    0,
+                    self.window_size / 2,
+                    max(1, int(value.max())),
+                )
+            bunch.scope = (
+                ('F dedup' if i == j and self.deduplicate_full_acg else 'F raw')
+                if bunch.full
+                else ('S legacy / ' + state if state != 'sampled' else 'S legacy')
+            )
+            self._cell_states[a, b] = bunch.scope
+        return bunches
+
+    def _plot_pair(self, bunch):
+        if not getattr(bunch, 'full', False):
+            super()._plot_pair(bunch)
+        else:
+            # Geometry follows exact centered edges, including clipped outer bins.
+            counts = bunch.correlogram
+            centers = (np.arange(len(counts)) - len(counts) // 2) * self.bin_size
+            edges = np.clip(
+                np.r_[
+                    -self.window_size / 2, (centers[:-1] + centers[1:]) / 2, self.window_size / 2
+                ],
+                -self.window_size / 2,
+                self.window_size / 2,
+            )
+            vertices = np.stack(
+                (
+                    np.c_[edges[:-1], np.zeros(len(counts))],
+                    np.c_[edges[1:], np.zeros(len(counts))],
+                    np.c_[edges[1:], counts],
+                    np.c_[edges[:-1], np.zeros(len(counts))],
+                    np.c_[edges[1:], counts],
+                    np.c_[edges[:-1], counts],
+                ),
+                axis=1,
+            ).reshape(-1, 2)
+            self.full_visual.add_batch_data(
+                pos=vertices,
+                color=bunch.color,
+                data_bounds=bunch.data_bounds,
+                box_index=bunch.pair_index,
+            )
+        if self.full_service is not None:
+            x = min(1, 0.0006 / self.window_size)
+            self.zone_visual.add_batch_data(
+                pos=np.array([[-x, -1], [x, -1], [x, 1], [-x, -1], [x, 1], [-x, 1]]),
+                color=(0.6, 0.6, 0.6, 0.15),
+                box_index=bunch.pair_index,
+            )
+
+    def plot(self, **kwargs):
+        if self.full_service is not None:
+            self.zone_visual.reset_batch()
+            self.full_visual.reset_batch()
+        super().plot(**kwargs)
+        if self.full_service is not None:
+            self.canvas.update_visual(self.zone_visual)
+            self.canvas.update_visual(self.full_visual)
+            self.update_status()
+
+    def _update_display_scale(self, *args, **kwargs):
+        scale = super()._update_display_scale(*args, **kwargs)
+        if hasattr(self, 'zone_visual'):
+            for visual in (self.zone_visual, self.full_visual):
+                visual.program['u_display_scale'] = scale
+        return scale
 
     def on_key_press(self, e):
         # Native window focus may leave QWidget focus in a different dock, so
@@ -151,6 +293,17 @@ class SampledCorrelogramView(CorrelogramView):
                     data_bounds=None,
                     box_index=box_index,
                 )
+        # Label-only proposition refreshes reset this same text buffer. Keep
+        # cell scope in the label path so mixed-grid evidence stays identified.
+        if self.full_service is not None:
+            for i, a in enumerate(self.cluster_ids):
+                for j, b in enumerate(self.cluster_ids):
+                    self.text_visual.add_batch_data(
+                        pos=[-1, 1],
+                        anchor=[-1, 1],
+                        text=self._cell_states.get((a, b), 'S legacy'),
+                        box_index=(i, j),
+                    )
 
     def _display_scale_for_size(self, width, height):
         sx, sy = super()._display_scale_for_size(width, height)
@@ -205,6 +358,12 @@ class SampledCorrelogramView(CorrelogramView):
     @property
     def status(self):
         status = super().status
+        if self.full_service is not None:
+            full = sum(s.startswith('F') for s in self._cell_states.values())
+            status = (
+                f'Full {full}/{len(self._cell_states)}; S=sampled legacy grid; '
+                f'F=centered full grid | {self.full_service.message} | {status}'
+            )
         if self.exclusion_correlograms is not None:
             enabled = [
                 name
@@ -263,6 +422,14 @@ class SampledCorrelogramView(CorrelogramView):
 
     def attach(self, gui):
         super().attach(gui)
+        if self.full_service is not None:
+            self.actions.add(self.toggle_full_recording, checkable=True, checked=self.show_full)
+            self.actions.add(
+                self.toggle_full_acg_duplicates, checkable=True, checked=self.deduplicate_full_acg
+            )
+            self.dock.visibilityChanged.connect(self._full_visibility)
+            connect(self._close_full, event='close_view', sender=self)
+            connect(self._close_full, event='closed', sender=gui)
         if self.proposition_context is not None:
             self.proposition_legend = QLabel()
             self.proposition_legend.setWordWrap(True)
@@ -287,12 +454,28 @@ class SampledCorrelogramView(CorrelogramView):
         # Other view shortcuts are window-wide. Scope these two to this dock so
         # typing in a table/filter cannot silently change the displayed counts.
         self.dock._widget.setFocusPolicy(Qt.StrongFocus)
+        if isinstance(self.canvas, QWidget):
+            # The QWidget canvas backend otherwise inherits NoFocus. Give a
+            # clicked canvas the same dock-scoped keyboard behavior as native GL.
+            self.canvas.setFocusPolicy(Qt.StrongFocus)
         for name in ('toggle_auto_exclusion', 'toggle_cross_exclusion'):
             action = self.actions.get(name)
             gui.removeAction(action)
             self.dock.addAction(action)
             action.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         self.update_status()
+
+    def _full_visibility(self, visible):
+        self._full_enabled = visible
+        self._request_full()
+        if visible and self.cluster_ids:
+            self.plot()
+
+    def _close_full(self, *args):
+        self._full_enabled = False
+        if self.full_service:
+            self.full_service.close()
+        unconnect(self._close_full)
 
 
 class EvidenceAmplitudeView(AmplitudeView):
