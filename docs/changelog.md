@@ -13,10 +13,17 @@ behavior they verify rather than listed separately.
 
 ### Documentation
 
+- Added software citation metadata for GitHub's “Cite this repository” option.
 - Documented uv-first installation of exact previous phy releases in separate
   environments, including how to intentionally replace a tool installation.
 
 ### Added
+
+- Cluster View shows how many clusters match the filter alongside the total.
+- Select the preceding Similarity View batch with `Control+Shift+Space`, using
+  the same saved batch size as `Control+Space`.
+- Drag the blue reference row anywhere in Merge View while preserving its
+  reference identity and color. Scientific views follow the reordered rows.
 
 - Added session-only, opt-in background lookahead for TraceView and TraceImageView
   with supporting phylib readers. Explicit scrolling hints share the reader cache
@@ -117,6 +124,11 @@ behavior they verify rather than listed separately.
 
 - Require PyQt5-sip 12.20.1 or later to avoid native shutdown crashes when
   Qt cleanup callbacks create or destroy wrapped objects.
+
+- Settle pending table selections before curation actions and discard obsolete
+  candidate updates after reference changes. Moving the final selected cluster
+  to a quality group clears Similarity View before subsequent batch selection.
+- Keep correlogram chance baselines visible when they exceed histogram counts.
 
 - Clean up synthetic scene windows before the graphics diagnostic exits, including
   failed probes, instead of leaving native Qt window destruction to interpreter shutdown.

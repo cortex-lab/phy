@@ -13,7 +13,7 @@ import numpy as np
 from numpy.testing import assert_array_equal as ae
 from phylib.utils import Bunch, connect, emit, unconnect
 from phylib.utils.event import _EVENT
-from pytest import fixture, raises
+from pytest import fixture, mark, raises
 
 from phy.gui import GUI
 from phy.gui.actions import _get_shortcut_string
@@ -208,6 +208,35 @@ def data():
         for i in range(10)
     ]
     return _data
+
+
+def test_cluster_view_filter_count(qtbot, gui):
+    cv = ClusterView(gui, data=[{'id': i, 'n_spikes': i} for i in range(3)])
+    _wait_until_table_ready(qtbot, cv)
+    assert cv._count_label.text() == '3 of 3 clusters'
+    cv.filter('n_spikes > 0')
+    assert cv._count_label.text() == '2 of 3 clusters'
+    cv.select([1])
+    assert cv._count_label.text() == '2 of 3 clusters'
+    cv.filter('n_spikes > 3')
+    assert cv._count_label.text() == '0 of 3 clusters'
+    cv.add([{'id': 4, 'n_spikes': 4}])
+    assert cv._count_label.text() == '1 of 4 clusters'
+    cv.add([{'id': 5, 'n_spikes': 1}])
+    assert cv._count_label.text() == '1 of 5 clusters'
+    cv.filter('')
+    assert cv._count_label.text() == '5 of 5 clusters'
+    cv.filter('n_spikes > 3')
+    cv.change([{'id': 5, 'n_spikes': 6}])
+    assert cv._count_label.text() == '2 of 5 clusters'
+    cv.change([{'id': 5, 'n_spikes': 1}])
+    assert cv._count_label.text() == '1 of 5 clusters'
+    cv.remove([4])
+    assert cv._count_label.text() == '0 of 4 clusters'
+    cv.remove([0])
+    assert cv._count_label.text() == '0 of 3 clusters'
+    cv.remove_all()
+    assert cv._count_label.text() == '0 of 0 clusters'
 
 
 def test_cluster_view_1(qtbot, gui, data):
@@ -558,6 +587,60 @@ def test_supervisor_merge_candidate_interactions_follow_visible_role_order(super
         for cluster_id in supervisor.selected
     } == colors_before
     unconnect(on_select)
+
+
+def test_merge_reference_drag_preserves_identity_palette_and_candidate_context(supervisor):
+    _select(supervisor, [30], [20, 11])
+    entry = supervisor.selection.snapshot()
+    supervisor.toggle_merge_mode()
+    view = supervisor.merge_view
+    similarity = supervisor.similarity_view
+    colors = dict(supervisor.selection_color_indices)
+    candidates = similarity.get_ids()
+    rows = similarity._model._rows
+    assert view._drag_ids_for_index(view._proxy_index_for_id(30)) == (30,)
+
+    view.emit_cluster_drop(view, (30,), 3)
+
+    assert supervisor.selected_merge == [20, 11, 30]
+    assert supervisor.selected == [20, 11, 30]
+    assert supervisor.selection.state.reference_id == 30
+    assert dict(supervisor.selection_color_indices) == colors
+    assert similarity.get_ids() == candidates
+    assert similarity._model._rows is rows
+    candidate = similarity.get_navigable_ids()[0]
+    view.emit_cluster_drop(similarity, (candidate,), 0)
+    assert supervisor.selected_merge == [candidate, 20, 11, 30]
+    assert supervisor.selection.state.reference_id == 30
+    assert supervisor.selection_color_indices[30] == 0
+    supervisor.remove_from_merge(20)
+    assert supervisor.selection.state.reference_id == 30
+    supervisor.deselect_from_merge((11,))
+    assert supervisor.selection.state.reference_id == 30
+    supervisor.toggle_merge_mode()
+    assert supervisor.selection.state is entry
+
+
+def test_moved_blue_reference_merge_undo_restores_row_order_and_palette(supervisor):
+    _select(supervisor, [30], [20, 11])
+    before = supervisor.clustering.spike_clusters.copy()
+    supervisor.toggle_merge_mode()
+    supervisor.merge_view.emit_cluster_drop(supervisor.merge_view, (30,), 3)
+    staged = supervisor.selection.snapshot()
+    assert staged.merge_ids == (20, 11, 30)
+    supervisor.actions.merge()
+    supervisor.block()
+    merged = supervisor.clustering.spike_clusters.copy()
+    supervisor.undo()
+    supervisor.block()
+    ae(supervisor.clustering.spike_clusters, before)
+    assert supervisor.selection.state == staged
+    assert supervisor.merge_view.get_ids() == [20, 11, 30]
+    assert supervisor.selection_color_indices[30] == 0
+    supervisor.redo()
+    supervisor.block()
+    ae(supervisor.clustering.spike_clusters, merged)
+    assert not supervisor.selection.state.is_merge_mode
 
 
 def test_merge_backspace_removes_similarity_tail_without_recoloring_merge(supervisor):
@@ -1108,6 +1191,46 @@ def test_clicking_nonactionable_proposition_cancels_active_workspace(
         supervisor.merge_propositions.catalog.status_for(first.key) is PropositionStatus.REJECTED
     )
     assert third.key in view.actionable_keys()
+
+
+def test_reordered_blue_proposition_accept_undo_redo_and_reset(
+    gui, cluster_ids, cluster_groups, cluster_labels, similarity, tempdir
+):
+    supervisor = _proposition_supervisor(
+        gui, cluster_ids, cluster_groups, cluster_labels, similarity, tempdir
+    )
+    first = supervisor.merge_propositions.catalog.propositions[0]
+    supervisor._activate_merge_proposition(supervisor.merge_propositions_view, first.key)
+    original = supervisor.selection.snapshot()
+    reference = original.reference_id
+    view = supervisor.merge_view
+    view.emit_cluster_drop(view, (reference,), len(original.merge_ids))
+    moved = supervisor.selection.snapshot()
+    assert moved.merge_ids == original.merge_ids[1:] + (reference,)
+    assert moved.reference_id == reference
+    assert moved.color_slots == original.color_slots
+
+    supervisor.actions.merge()
+    supervisor.block()
+    assignments = supervisor.clustering.spike_clusters.copy()
+    assert (
+        supervisor.merge_propositions.catalog.status_for(first.key)
+        is PropositionStatus.ACCEPTED_MODIFIED
+    )
+    supervisor.undo()
+    supervisor.block()
+    assert supervisor.selection.state == moved
+    assert supervisor.merge_propositions.catalog.status_for(first.key) is PropositionStatus.PENDING
+    supervisor.redo()
+    supervisor.block()
+    ae(supervisor.clustering.spike_clusters, assignments)
+    supervisor.undo()
+    supervisor.block()
+    supervisor._reset_merge_proposition(supervisor.merge_propositions_view, first.key)
+    supervisor.block()
+    assert supervisor.selection.state.merge_ids == original.merge_ids
+    assert supervisor.selection.state.reference_id == reference
+    assert supervisor.selection.state.color_slots == original.color_slots
 
 
 def test_merge_proposition_accept_returns_to_cluster_then_navigates_explicitly(
@@ -1747,6 +1870,137 @@ def test_select_first_similar_settles_pending_mutations_in_merge_mode(qtbot, sup
 
     assert tuple(view.get_selected_ids()) == supervisor.selection.state.similar_ids
     assert set(supervisor.selected_merge).isdisjoint(supervisor.selected_similar)
+
+
+@mark.parametrize('filtered', [False, True])
+@mark.parametrize('which', ['best', 'all'])
+def test_batch_selection_after_moving_last_primary_is_empty(supervisor, filtered, which):
+    supervisor.cluster_view.sort_by('id', 'asc')
+    last = supervisor.cluster_view.get_navigable_ids()[-1]
+    _select(supervisor, [last])
+    if filtered:
+        supervisor.cluster_view.filter(f'id == {last} and group != "good"')
+    assert supervisor.similarity_view.get_navigable_ids()
+    if which == 'all':
+        supervisor.similarity_view.select(supervisor.similarity_view.get_navigable_ids()[:1])
+        supervisor.block()
+
+    getattr(supervisor.actions, f'move_{which}_to_good')()
+    supervisor.block()
+
+    assert supervisor.selection.state.reference_id is None
+    assert supervisor.similarity_view.get_ids() == []
+    supervisor.select_actions.select_first_similar()
+    supervisor.block()
+    assert supervisor.selected == []
+    assert supervisor.similarity_view.get_selected_ids() == []
+    assert not supervisor.task_logger._processing
+
+
+@mark.parametrize('context', ['reference', 'clear', 'filter', 'model', 'merge_mode', 'close'])
+@mark.parametrize('backwards', [False, True])
+def test_batch_selection_has_no_deferred_context_mutation(
+    supervisor, monkeypatch, context, backwards
+):
+    _select(supervisor, [30])
+    view = supervisor.similarity_view
+    eligible = view.get_navigable_ids()
+    n = supervisor.n_similar_clusters_to_select
+    expected = eligible[-n:] if backwards else eligible[:n]
+    scheduled, completed = [], []
+
+    def schedule(callback, *args):
+        if callback is not None:
+            scheduled.append((callback, args))
+
+    monkeypatch.setattr(view, '_schedule_callback', schedule)
+    select_batch = (
+        supervisor.select_previous_similar if backwards else supervisor.select_first_similar
+    )
+    select_batch(callback=completed.append)
+    view.debouncer.flush()
+    # Only completion is deferred. No callback may create a selection from old rows.
+    assert supervisor.selected_similar == expected
+    assert not completed
+    assert len(scheduled) == 1
+    if context == 'reference':
+        supervisor.select([20])
+        supervisor.cluster_view.debouncer.flush()
+    elif context == 'clear':
+        supervisor.select([])
+        supervisor.cluster_view.debouncer.flush()
+    elif context == 'filter':
+        view.filter('id < 2')
+    elif context == 'model':
+        supervisor.actions.merge()
+    elif context == 'merge_mode':
+        supervisor.toggle_merge_mode()
+    else:
+        supervisor.gui.close()
+    settled = supervisor.selection.snapshot()
+    for callback, args in scheduled:
+        callback(*args)
+    assert supervisor.selection.state == settled
+    assert len(completed) == 1
+
+
+def test_similarity_reset_without_primary_clears_candidates(supervisor):
+    _select(supervisor, [30], [20])
+    view = supervisor.similarity_view
+    view.reset(())
+    assert view.get_ids() == []
+    assert view.get_selected_ids() == []
+
+
+@mark.parametrize('merge_mode', [False, True])
+def test_reverse_batch_shortcut_and_rapid_direction_changes(qtbot, supervisor, gui, merge_mode):
+    _select(supervisor, [30])
+    if merge_mode:
+        supervisor.toggle_merge_mode()
+    view = supervisor.similarity_view
+    view.sort_by('id', 'asc')
+    supervisor.n_similar_clusters_to_select = 2
+    eligible = view.get_navigable_ids()
+    assert len(eligible) >= 4
+    modifier = Qt.MetaModifier if sys.platform == 'darwin' else Qt.ControlModifier
+    qtbot.keyClick(gui, Qt.Key_Space, modifier | Qt.ShiftModifier)
+    supervisor.block()
+    assert supervisor.selected_similar == eligible[-2:]
+    # Multiple directions before a Qt turn must still reduce in input order.
+    supervisor.select_actions.select_previous_similar()
+    supervisor.select_actions.select_first_similar()
+    supervisor.select_actions.select_previous_similar()
+    supervisor.block()
+    assert supervisor.selected_similar == eligible[-4:-2]
+    assert supervisor.n_similar_clusters_to_select == 2
+    assert tuple(view._selected_ids) == supervisor.selection.state.similar_ids
+    assert not supervisor.task_logger._processing
+
+
+def test_reverse_batch_obeys_visible_order_masks_and_clipped_start(supervisor):
+    _select(supervisor, [30])
+    view = supervisor.similarity_view
+    view.sort_by('id', 'asc')
+    view.filter('id != 11')
+    supervisor.n_similar_clusters_to_select = 2
+    eligible = view.get_navigable_ids()
+    # A directly selected masked row is not an eligible batch anchor.
+    view.select([10])
+    supervisor.select_previous_similar()
+    supervisor.block()
+    assert supervisor.selected_similar == eligible[-2:]
+    # Anchor at the first row in visible order, irrespective of selection order.
+    view.select([eligible[-1], eligible[1]])
+    supervisor.select_previous_similar()
+    supervisor.block()
+    assert supervisor.selected_similar == eligible[:1]
+    supervisor.select_previous_similar()
+    supervisor.block()
+    assert supervisor.selected_similar == []
+    view.filter('id > 1000')
+    supervisor.select_previous_similar()
+    supervisor.block()
+    assert supervisor.selected_similar == []
 
 
 def test_filter_release_restores_space_shortcut(qtbot, supervisor, gui):
@@ -2513,3 +2767,158 @@ def test_supervisor_wizard_primary_navigation_clears_similar(supervisor):
     supervisor.block()
     assert supervisor.selected_clusters == [30]
     assert supervisor.selected_similar == []
+
+
+@mark.parametrize('merge_mode', [False, True])
+def test_debounced_similarity_batch_matches_sequential_reduction(supervisor, merge_mode):
+    from phy.cluster._selection import CurationSelectionController
+
+    _select(supervisor, [30])
+    if merge_mode:
+        supervisor.toggle_merge_mode()
+    view = supervisor.similarity_view
+    view.select([1, 11, 20])
+    supervisor.block()
+    view.sort_by('id', 'asc')
+    initial = supervisor.selection.state
+    events = []
+
+    @connect(event='select', sender=supervisor)
+    def selected(sender, cluster_ids, **kwargs):
+        events.append((cluster_ids, kwargs))
+
+    try:
+        view.debouncer.delay = 60_000
+        view.debouncer._last_submission_time = default_timer()
+        view.select_toggle(11)
+        view.next()
+        view.select_until(20)
+        view.select_toggle(1)
+        payload = next(iter(view.debouncer.pending_functions.values()))[1][0]
+        operations = payload['kwargs']['_selection_mutations']
+        expected = CurationSelectionController(initial)
+        expected.apply_similarity_mutations(operations, supervisor._presentation_order_from_tables)
+        view.debouncer.flush()
+        assert supervisor.selection.state == expected.state
+        assert len(events) == 1
+        assert events[0][1] == {}
+        assert tuple(view._selected_ids) == supervisor.selection.state.similar_ids
+    finally:
+        unconnect(selected)
+
+
+def test_pending_similarity_batch_retains_hidden_ids_and_reference_reset(supervisor):
+    _select(supervisor, [30], [1, 11, 20])
+    view = supervisor.similarity_view
+    view.filter('id != 11')
+    view.debouncer.delay = 60_000
+    view.debouncer._last_submission_time = default_timer()
+    view.select_toggle(1)
+    view.select_toggle(20)
+    view.debouncer.flush()
+    assert supervisor.selection.state.similar_ids == (11,)
+    assert view.get_selected_ids() == []
+
+    view.select_toggle(1)
+    view.select_toggle(20)
+    supervisor.cluster_view.select([10])
+    supervisor.cluster_view.debouncer.flush()
+    view.debouncer.flush()
+    assert supervisor.selection.state.cluster_ids == (10,)
+    assert supervisor.selection.state.similar_ids == ()
+    assert view._pending_selection_mutations == []
+
+
+def test_rapid_next_actions_keep_ordered_selection_chain(qtbot, supervisor):
+    _select(supervisor, [30], [1])
+    view = supervisor.similarity_view
+    view.sort_by('id', 'asc')
+    view.debouncer.delay = 60_000
+    view.debouncer._last_submission_time = default_timer()
+    for _ in range(3):
+        supervisor.select_actions.next()
+        qtbot.wait(1)
+    assert view.debouncer.has_pending
+    assert supervisor.selected_similar == [1]
+    view.debouncer.flush()
+    assert supervisor.selected_similar == view.get_selected_ids()
+    assert not supervisor.task_logger._processing
+
+
+def test_settle_selection_drains_observer_generated_operations(supervisor):
+    _select(supervisor, [30], [1])
+    view = supervisor.similarity_view
+    view.debouncer.delay = 60_000
+    view.debouncer._last_submission_time = default_timer()
+    view.select([11])
+    calls = []
+
+    @connect(event='select', sender=supervisor)
+    def selected(sender, cluster_ids):
+        calls.append(cluster_ids)
+        if len(calls) == 1:
+            view.select([20])
+
+    try:
+        supervisor._settle_selection()
+        assert supervisor.selected_similar == [20]
+        assert not view.debouncer.has_pending
+        assert calls == [[30, 11], [30, 20]]
+    finally:
+        unconnect(selected)
+
+
+def test_settle_selection_rejects_reentrant_curation(supervisor):
+    _select(supervisor, [30], [1])
+    view = supervisor.similarity_view
+    view.debouncer.delay = 60_000
+    view.debouncer._last_submission_time = default_timer()
+    view.select([11])
+    assignments = supervisor.clustering.spike_clusters.copy()
+
+    @connect(event='select', sender=supervisor)
+    def selected(sender, cluster_ids):
+        supervisor.merge()
+
+    try:
+        with raises(RuntimeError, match='selection observers'):
+            supervisor._settle_selection()
+        ae(supervisor.clustering.spike_clusters, assignments)
+        assert not supervisor._settling_selection
+    finally:
+        unconnect(selected)
+
+
+def test_role_transfer_settles_other_pending_similarity_members(supervisor):
+    _select(supervisor, [30], [1])
+    view = supervisor.similarity_view
+    view.debouncer.delay = 60_000
+    view.debouncer._last_submission_time = default_timer()
+    view.select_toggle(11)
+    supervisor.transfer_cluster(1)
+    assert supervisor.selection.state.cluster_ids == (30, 1)
+    assert supervisor.selection.state.similar_ids == (11,)
+    view.debouncer.flush()
+    assert supervisor.selection.state.similar_ids == (11,)
+
+
+def test_never_settling_selection_observer_blocks_curation(supervisor):
+    _select(supervisor, [30], [1])
+    view = supervisor.similarity_view
+    view.debouncer.delay = 60_000
+    view.debouncer._last_submission_time = default_timer()
+    view.select([11])
+    assignments = supervisor.clustering.spike_clusters.copy()
+
+    @connect(event='select', sender=supervisor)
+    def selected(sender, cluster_ids):
+        view.select([1] if supervisor.selected_similar == [11] else [11])
+
+    try:
+        with raises(RuntimeError, match='did not settle'):
+            supervisor.merge()
+        ae(supervisor.clustering.spike_clusters, assignments)
+        assert not supervisor._settling_selection
+    finally:
+        unconnect(selected)
+        view.debouncer.flush()
