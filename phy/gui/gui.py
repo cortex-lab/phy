@@ -289,6 +289,8 @@ class DockWidget(QDockWidget):
         button = QPushButton(chr(int(icon, 16)) if icon else text)
         if self._font:
             button.setFont(self._font)
+        if icon and not button.fontMetrics().inFont(chr(int(icon, 16))):
+            button.setText(text or name.replace('_', ' '))
         button.setCheckable(checkable)
         if checkable:
             button.setChecked(checked)

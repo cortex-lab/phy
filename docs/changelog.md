@@ -129,6 +129,9 @@ behavior they verify rather than listed separately.
 
 ### Fixed
 
+- Use the system font when a bundled font cannot load, and readable text for
+  dock buttons whose icon glyph is unavailable.
+
 - Require PyQt5-sip 12.20.1 or later to avoid native shutdown crashes when
   Qt cleanup callbacks create or destroy wrapped objects.
 

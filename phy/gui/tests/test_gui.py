@@ -272,6 +272,32 @@ def test_gui_dock_widget_1(qtbot, gui):
     v.dock.get_widget('c1').click()
 
 
+def test_gui_dock_buttons_with_unavailable_font(qtbot, gui, tmp_path, monkeypatch):
+    from .. import qt
+
+    monkeypatch.setattr(qt, '_FONTS', {})
+    monkeypatch.setattr(qt, '_static_abs_path', lambda name: tmp_path / name)
+    view = QWidget()
+    gui.add_view(view)
+    gui.show()
+    calls = []
+    button = view.dock.add_button(
+        name='custom_action', icon='ffff', checkable=True, callback=calls.append
+    )
+    named_button = view.dock.add_button(
+        name='other_action', text='Run', icon='ffff', callback=calls.append
+    )
+
+    assert button.text() == 'custom action'
+    assert named_button.text() == 'Run'
+    qtbot.mouseClick(button, Qt.LeftButton)
+    assert button.isChecked()
+    assert calls == [True]
+    assert view.dock.get_widget('close').isEnabled()
+    view.dock.get_widget('close').click()
+    assert gui.list_views() == []
+
+
 def test_gui_view_action(qtbot, gui):
     gui.show()
 
