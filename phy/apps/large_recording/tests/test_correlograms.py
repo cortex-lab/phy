@@ -1,0 +1,135 @@
+"""Independent timestamp-pair checks for exact full-recording histograms."""
+
+from fractions import Fraction
+from itertools import combinations_with_replacement
+
+import numpy as np
+import pytest
+
+from phy.apps.large_recording.correlograms import (
+    CorrelogramGrid,
+    DuplicateFilter,
+    PairAccumulator,
+    checked_add,
+    merge_raw_acg,
+)
+from phy.apps.large_recording.refractory import RefractoryUnavailable, deduplicate
+
+
+def _oracle(ticks, labels, pairs, fs, cutoff=None, auto=False, cross=False):
+    result = {pair: np.zeros(401, dtype=np.int64) for pair in pairs}
+    for left, right in __import__('itertools').combinations(range(len(ticks)), 2):
+        delta = int(ticks[right]) - int(ticks[left])
+        seconds = Fraction(delta, fs)
+        if seconds > Fraction(1, 20):
+            continue
+        a, b = int(labels[left]), int(labels[right])
+        key = tuple(sorted((a, b)))
+        if key not in result:
+            continue
+        if cutoff is not None and delta <= cutoff and ((a == b and auto) or (a != b and cross)):
+            continue
+        # Enumerate rational bin intervals independently of the integer kernel.
+        index = 0
+        for k in range(1, 201):
+            if seconds >= Fraction(2 * k - 1, 8000):
+                index = k
+        direction = 1 if a <= b else -1
+        result[key][200 + direction * index] += 1
+        if a == b and index:
+            result[key][200 - index] += 1
+    return result
+
+
+@pytest.mark.parametrize('fs', [20000, 30000, 32000, 44100])
+@pytest.mark.parametrize('chunk', [1, 3, 17, 100])
+def test_streaming_matches_independent_pairs_at_late_clocks(fs, chunk):
+    rng = np.random.default_rng(42)
+    ticks = 10**15 + np.sort(rng.integers(0, 3000, 43))
+    labels = rng.choice([7, 30, 2_000_000_000], len(ticks))
+    pairs = list(combinations_with_replacement([7, 30, 2_000_000_000], 2))
+    grid = CorrelogramGrid(fs)
+    acc = PairAccumulator(grid, pairs, batch_size=100, max_tail=100, max_bytes=1000000)
+    for first in range(0, len(ticks), chunk):
+        acc.feed(ticks[first : first + chunk], labels[first : first + chunk])
+    for (a, b), expected in _oracle(ticks, labels, pairs, fs).items():
+        np.testing.assert_array_equal(acc.pair(a, b), expected)
+        np.testing.assert_array_equal(acc.pair(b, a), expected[::-1])
+
+
+def test_exact_edges_ties_central_merge_and_exclusion_inside_bin():
+    fs = 32000  # 0.25 ms = 8 ticks, half-bin ties at +/-4 ticks.
+    ticks = np.array([0, 0, 4, 8, 9, 10, 1600, 1601], dtype=np.int64)
+    labels = np.array([7, 30, 7, 30, 7, 30, 30, 7])
+    pairs = [(7, 7), (7, 30), (30, 30)]
+    grid = CorrelogramGrid(fs)
+    acc = PairAccumulator(grid, pairs)
+    acc.feed(ticks, labels)
+    merged = PairAccumulator(grid, [(7, 7)])
+    merged.feed(ticks, np.full(len(ticks), 7))
+    np.testing.assert_array_equal(
+        merge_raw_acg([acc.pair(7, 7), acc.pair(30, 30)], [acc.pair(7, 30)]),
+        merged.pair(7, 7),
+    )
+    assert grid.positive_bins(np.array([3, 4, 1599, 1600])).tolist() == [0, 1, 200, 200]
+    for auto, cross in ((True, False), (False, True), (True, True)):
+        filtered = PairAccumulator(grid, pairs, exclude_auto=auto, exclude_cross=cross)
+        filtered.feed(ticks, labels)
+        for (a, b), expected in _oracle(
+            ticks, labels, pairs, fs, cutoff=9, auto=auto, cross=cross
+        ).items():
+            np.testing.assert_array_equal(filtered.pair(a, b), expected)
+
+
+def test_central_merge_counts_cross_once():
+    grid = CorrelogramGrid(30000)
+    acc = PairAccumulator(grid, [(1, 1), (1, 2), (2, 2)])
+    acc.feed(np.array([100, 101]), np.array([1, 2]))
+    assert merge_raw_acg([acc.pair(1, 1), acc.pair(2, 2)], [acc.pair(1, 2)])[200] == 1
+
+
+@pytest.mark.parametrize('chunk', [1, 2, 5, 50])
+def test_duplicate_filter_retains_complete_chains_and_revived_spike(chunk):
+    ticks = np.array([0, 8, 16, 25, 30, 31, 40, 100, 101], dtype=np.int64)
+    amplitudes = np.array([6, 5, 4, -1, 0.5, 3, 3, 2, -2])
+    filtered = DuplicateFilter(30000)
+    pieces = []
+    for first in range(0, len(ticks), chunk):
+        pieces.append(
+            filtered.feed(ticks[first : first + chunk], amplitudes[first : first + chunk])
+        )
+    pieces.append(filtered.feed(np.empty(0, dtype=np.int64), np.empty(0), final=True))
+    actual = np.concatenate(pieces)
+    np.testing.assert_array_equal(actual, ticks[deduplicate(ticks, amplitudes, 9)])
+    assert 16 in actual and 8 not in actual
+
+
+def test_budgets_overflow_missing_pairs_and_cancel_fail_explicitly():
+    grid = CorrelogramGrid(30000)
+    with pytest.raises(ValueError, match='memory budget'):
+        PairAccumulator(grid, [(1, 1)], max_bytes=100)
+    acc = PairAccumulator(grid, [(1, 1)], max_tail=1)
+    with pytest.raises(ValueError, match='row budget'):
+        acc.feed(np.array([0, 1]), np.array([1, 1]))
+    with pytest.raises(KeyError):
+        acc.pair(1, 2)
+    target = np.array([np.iinfo(np.int64).max])
+    with pytest.raises(OverflowError):
+        checked_add(target, np.array([1]))
+    assert target[0] == np.iinfo(np.int64).max
+    with pytest.raises(RefractoryUnavailable, match='component'):
+        DuplicateFilter(30000, max_component=1).feed(np.array([0, 1]), np.array([1.0, 2.0]))
+    from concurrent.futures import CancelledError
+
+    with pytest.raises(CancelledError):
+        PairAccumulator(grid, [(1, 1)]).feed(np.array([0, 1]), np.array([1, 1]), lambda: True)
+
+
+def test_unknown_units_and_empty_batches_do_not_create_pairs():
+    grid = CorrelogramGrid(30000)
+    acc = PairAccumulator(grid, [(7, 7)], batch_size=10, max_tail=10)
+    acc.feed(np.array([], dtype=np.int64), np.array([], dtype=np.int64))
+    acc.feed(np.array([0, 1, 2]), np.array([7, 99, 7]))
+    acc.feed(np.array([3000]), np.array([99]))
+    assert acc.pair(7, 7)[200] == 1
+    assert len(acc.tail_ticks) == 0
