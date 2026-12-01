@@ -19,6 +19,8 @@ behavior they verify rather than listed separately.
 
 ### Added
 
+- Reclustering example actions for the Template GUI, using ISO-SPLIT or a
+  Gaussian mixture on existing PC features.
 - Install the legacy Kwik GUI dependencies with the optional `phy[kwik]`
   extra. The supported legacy environment uses Python 3.10 or 3.11 and NumPy
   1.23 without constraining regular Template GUI installations.
