@@ -26,10 +26,12 @@ REFERENCE = 'live-summary-store.json'
 def binding(engine, version=VERSION):
     """Bind a store to the same exact source snapshot and native grid as summaries."""
     result = {'version': version, 'summary_binding': engine.binding}
-    if version == 2:
+    if version in (2, 3):
         from .refractory_store import refractory_binding
 
         result['refractory_binding'] = refractory_binding(engine)
+    if version == 3:
+        result['partition_binding'] = engine.manifest['parent_history']['catalog']['binding']
     return result
 
 
@@ -73,7 +75,7 @@ class SummaryStorePublishedError(OSError):
         super().__init__(message)
 
 
-def _layout(engine, timestamps=False):
+def _layout(engine, timestamps=False, parent_tokens=None):
     inventory = engine.manifest['source_array_inventory']
     names = {'spike_times.npy', 'spike_clusters.npy'}
     specs = [('bin', _bin_dtype(engine.bins))]
@@ -88,6 +90,13 @@ def _layout(engine, timestamps=False):
     if timestamps:
         span = int(np.max(np.diff(engine.edges)))
         specs.append(('tick_offset', _bin_dtype(span)))
+    if parent_tokens is None:
+        parent_tokens = timestamps and 'parent_history' in engine.manifest
+    if parent_tokens:
+        from .parent_history import TOKENS
+
+        names.add(TOKENS)
+        specs.append(('parent_token', np.dtype(inventory[TOKENS]['dtype'])))
     return np.dtype(specs), names, scalar_names
 
 
@@ -241,6 +250,10 @@ def build_summary_store(
                         if times.dtype.kind not in 'iu' or np.any(times > np.iinfo(np.int64).max):
                             raise ValueError('Exact timestamps require signed int64 ticks.')
                         data['tick_offset'] = times.astype(np.int64) - engine.edges[data['bin']]
+                    if 'parent_token' in dtype.names:
+                        from .parent_history import TOKENS
+
+                        data['parent_token'] = read_rows(TOKENS, start, stop).reshape(-1)
                     for field, name in scalar_names.items():
                         axis = (
                             engine.manifest['source']['identity']['acquisition']['depth_axis']
@@ -288,8 +301,17 @@ def build_summary_store(
                 os.fsync(stream.fileno())
             engine._unchanged()
             catalog = {
-                'binding': binding(engine, 2 if timestamps else VERSION),
-                'capabilities': ['timestamps'] if timestamps else [],
+                'binding': binding(
+                    engine,
+                    3
+                    if timestamps and 'parent_history' in engine.manifest
+                    else (2 if timestamps else VERSION),
+                ),
+                'capabilities': (
+                    ['timestamps', 'parent_tokens']
+                    if timestamps and 'parent_history' in engine.manifest
+                    else (['timestamps'] if timestamps else [])
+                ),
                 'dtype': dtype.descr,
                 'payload_bytes': payload_bytes,
                 'units': {
@@ -354,17 +376,19 @@ class SummaryStore:
             raise StoreIntegrityError('Summary store catalog exceeds limit.')
         self.index = json.loads(index_path.read_text())
         version = self.index['binding']['version']
-        if version not in (1, 2):
+        if version not in (1, 2, 3):
             raise StoreIntegrityError('Unsupported summary store version.')
         if (
             'index_sha256' in reference and hash_json(self.index) != reference['index_sha256']
         ) or self.index['binding'] != binding(engine, version):
             raise StoreIntegrityError('Summary store binding mismatch.')
         self.dtype = np.dtype([tuple(s) for s in self.index['dtype']])
-        self.timestamps = version == 2 and self.index.get('capabilities') == ['timestamps']
-        if version == 2 and not self.timestamps:
+        self.parent_tokens = version == 3
+        expected_caps = ['timestamps', 'parent_tokens'] if version == 3 else ['timestamps']
+        self.timestamps = version in (2, 3) and self.index.get('capabilities') == expected_caps
+        if version in (2, 3) and not self.timestamps:
             raise StoreIntegrityError('Invalid timestamp capability.')
-        expected, _, _ = _layout(engine, self.timestamps)
+        expected, _, _ = _layout(engine, self.timestamps, parent_tokens=self.parent_tokens)
         if self.dtype.hasobject or self.dtype != expected:
             raise StoreIntegrityError('Summary store scalar dtype mismatch.')
         end = 0

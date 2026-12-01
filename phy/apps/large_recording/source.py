@@ -555,6 +555,18 @@ class Source:
                     'Curation lineage does not match immutable identity or assignments.'
                 )
 
+        from .parent_history import TOKENS, load_full
+
+        self.parent_history, tokens = load_full(
+            self.path, self.identity, self.revision, self.n_spikes, self.batch_size, self.cancel
+        )
+        declared = lineage.get('parent_history_binding') if lineage else None
+        if declared != (self.parent_history['binding'] if self.parent_history else None):
+            close_array(tokens)
+            raise ValueError('Declared parent history attachment is missing or has wrong binding.')
+        if tokens is not None:
+            self.arrays[TOKENS] = tokens
+
     def close(self):
         """Release canonical array mappings after a batch command."""
         for array in self.arrays.values():
@@ -573,7 +585,9 @@ class Source:
             check_cancel(self.cancel)
             stop = min(start + self.batch_size, self.n_spikes)
             batch = {'start': start, 'stop': stop}
-            for name in self.arrays.keys() & PER_SPIKE:
+            from .parent_history import TOKENS
+
+            for name in self.arrays.keys() & (PER_SPIKE | {TOKENS}):
                 array = self.arrays[name]
                 if name in ('spike_times.npy', 'spike_clusters.npy', 'spike_templates.npy'):
                     array = _vector(array, name)

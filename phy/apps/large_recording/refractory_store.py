@@ -272,11 +272,16 @@ def _unit_batches(store, source, root, batch_size, cancel):
             raise StoreIntegrityError('Timestamp rows must be monotonic.')
         if len(ticks):
             previous = int(ticks[-1])
-        yield {
+        batch = {
             'spike_times.npy': ticks,
             'spike_clusters.npy': np.full(len(rows), root, dtype=np.int64),
             'amplitudes.npy': rows['amplitude'],
         }
+        if 'parent_token' in rows.dtype.names:
+            from .parent_history import TOKENS
+
+            batch[TOKENS] = rows['parent_token']
+        yield batch
 
 
 def _chronological(store, source, roots, cancel):
@@ -332,8 +337,10 @@ def resolve_prepared(engine, expressions, cancel, progress):
     except (OSError, ValueError, KeyError, TypeError):
         pass  # Authenticated source fallback remains available.
     remaining = {u: e for u, e in expressions.items() if u not in results}
+    from .parent_history import TOKENS
+
     supported = {
-        u: e for u, e in remaining.items() if not source._required(e) - {'amplitudes.npy'}
+        u: e for u, e in remaining.items() if not source._required(e) - {'amplitudes.npy', TOKENS}
     }
     if not supported or summary_store_reference(source.path, allow_invalid=True) is None:
         return results
@@ -341,6 +348,13 @@ def resolve_prepared(engine, expressions, cancel, progress):
         reference = summary_store_reference(source.path)
         with SummaryStore(source) as store:
             if not store.timestamps or 'amplitude' not in store.dtype.names:
+                return results
+            supported = {
+                u: e
+                for u, e in supported.items()
+                if TOKENS not in source._required(e) or store.parent_tokens
+            }
+            if not supported:
                 return results
             if (
                 _result_bytes(source, len(supported))

@@ -69,10 +69,9 @@ class SemanticState:
 
     @classmethod
     def initial(cls, session):
-        nodes = {
-            unit: Node(unit, -1, None, {'kind': 'source', 'unit': unit}, int(count))
-            for unit, count in zip(session.unit_ids, session.manifest['counts'], strict=True)
-        }
+        from .parent_history import initial_nodes
+
+        nodes = initial_nodes(session.parent_history, session.unit_ids, session.manifest['counts'])
         return cls(
             nodes,
             copy.deepcopy(session.base_metadata),
@@ -114,7 +113,7 @@ class SemanticState:
             # Migration is exceptional and must retain historical explicit-label intent.
             session._validate_event_capabilities([*prefix, event])
             _, metadata, minimum = interpret_events(
-                session.unit_ids, session.base_metadata, [*prefix, event]
+                session.unit_ids, session.base_metadata, [*prefix, event], session.parent_history
             )
             return SemanticState(
                 self.active,
@@ -125,7 +124,9 @@ class SemanticState:
                 self.membership_key,
             )
         session._require_capability(operation, event.get('predicate'))
-        expected_version = (3, 4) if operation == 'restore_parents' else (2 if self.policy else 1,)
+        expected_version = (
+            (3, 4, 5) if operation == 'restore_parents' else (2 if self.policy else 1,)
+        )
         if type(event.get('version')) is not int or event['version'] not in expected_version:
             raise ValueError('Semantic event version disagrees with metadata policy.')
         children = [event.get('target')] if operation == 'merge' else event.get('children', [])
@@ -158,7 +159,7 @@ class SemanticState:
                 event['target'],
                 index,
                 parts,
-                _union([p.expression for p in parts]),
+                _union([p.expression for p in parts], parent_history=session.parent_history),
                 sum(counts) if None not in counts else None,
             )
         elif operation == 'threshold_split':
@@ -172,7 +173,9 @@ class SemanticState:
                 }
                 active[child] = Node(child, index, None, expression, None)
         elif operation == 'restore_parents':
-            _, parts = self.restore_nodes(event['target'], event['version'] == 4)
+            _, parts = self.restore_nodes(
+                event['target'], event.get('recursive', event['version'] == 4)
+            )
             active.pop(event['target'])
             active.update(dict(zip(event['children'], parts, strict=True)))
         return SemanticState(
@@ -189,18 +192,28 @@ class SemanticState:
             'merge_prefix_sha256',
             'source_revision',
             'metadata',
-        } | ({'parent_references'} if event['version'] == 4 else set())
+        } | ({'parent_references'} if event['version'] in (4, 5) else set())
+        if event['version'] == 5:
+            required |= {'partition_binding', 'recursive'}
+            if (
+                session.parent_history is None
+                or event.get('partition_binding') != session.parent_history['binding']
+                or type(event.get('recursive')) is not bool
+            ):
+                raise ValueError('Inherited restore partition binding mismatch.')
+        if session.parent_history is not None and event['version'] != 5:
+            raise ValueError('Inherited ancestry requires restore event version 5.')
         if not self.policy or set(event) != required:
             raise ValueError('Malformed restore-parents event.')
         target = _integer(event['target'], 'Restore target ID')
-        origin, parts = self.restore_nodes(target, event['version'] == 4)
-        if _integer(event['merge_event_index'], 'Merge event index') != origin:
+        origin, parts = self.restore_nodes(target, event.get('recursive', event['version'] == 4))
+        if type(event['merge_event_index']) is not int or event['merge_event_index'] != origin:
             raise ValueError('Restore requires an unchanged live recorded merge membership.')
-        if event['merge_prefix_sha256'] != hash_json(prefix[: origin + 1]):
+        if event['merge_prefix_sha256'] != hash_json(prefix[: origin + 1] if origin >= 0 else []):
             raise ValueError('Restore merge prefix binding is invalid.')
         if event['source_revision'] != session.manifest['source']['revision']:
             raise ValueError('Restore source revision disagrees with preparation.')
-        if event['version'] == 4:
+        if event['version'] in (4, 5):
             refs = event['parent_references']
             expected = [{'unit': p.unit, 'event_index': p.index} for p in parts]
             if (

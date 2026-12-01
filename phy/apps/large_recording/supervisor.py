@@ -449,7 +449,10 @@ class BoundedSupervisor(Supervisor):
             return {}
         history = {}
         active = membership_expressions(
-            self.session.unit_ids, self.session.events, history=history
+            self.session.unit_ids,
+            self.session.events,
+            history=history,
+            parent_history=self.session.parent_history,
         )
         historical_by_unit = {unit: expression for (_, unit), expression in history.items()}
 

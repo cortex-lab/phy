@@ -6,6 +6,7 @@ import numpy as np
 
 from .curation import _membership_mask, _restore_batch_size, evaluate_predicate
 from .live_summaries import membership_expressions
+from .parent_history import MembershipMemo
 from .streaming import UnitRows
 
 
@@ -18,7 +19,8 @@ class AssignmentProgram:
     The reference journal interpreter remains independent of this implementation.
     """
 
-    def __init__(self, unit_ids, events):
+    def __init__(self, unit_ids, events, parent_history=None):
+        self.partition_binding = parent_history['binding'] if parent_history else None
         events = deepcopy(events)
         active = set(map(int, unit_ids))
         self.steps = []
@@ -27,9 +29,15 @@ class AssignmentProgram:
             for event in events
             if event['operation'] == 'threshold_split'
         }
+        if parent_history is not None:
+            from .parent_history import TOKENS
+
+            self.predicate_names.add(TOKENS)
         restores = {}
         if any(event['operation'] == 'restore_parents' for event in events):
-            membership_expressions(unit_ids, events, restore_sources=restores)
+            membership_expressions(
+                unit_ids, events, restore_sources=restores, parent_history=parent_history
+            )
         mapping = {unit: unit for unit in active}
 
         def flush():
@@ -100,7 +108,7 @@ class AssignmentProgram:
                         if name in attributes
                     }
                     covered = np.zeros(len(chunk), dtype=bool)
-                    memo = {}
+                    memo = MembershipMemo(self.partition_binding)
                     for child, expression in zip(event['children'], expressions, strict=True):
                         mask = _membership_mask(expression, base, values, memo)
                         if np.any(covered & mask):

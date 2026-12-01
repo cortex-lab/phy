@@ -288,7 +288,7 @@ def _merge_lineage(unit_ids, events):
     return active, merges
 
 
-def interpret_events(unit_ids, metadata, events):
+def interpret_events(unit_ids, metadata, events, parent_history=None):
     """Validate event intent and resolve the final catalog and metadata."""
     active = set(map(int, unit_ids))
     if not active or any(i < 0 for i in active):
@@ -297,16 +297,23 @@ def interpret_events(unit_ids, metadata, events):
     origins = dict.fromkeys(active)
     merge_parents = {}
     lineage = {unit: (unit, -1, None) for unit in active}
+    from .parent_history import history_maps
+
     merge_nodes = {}
+    if parent_history is not None:
+        nodes, _, merge_nodes = history_maps(parent_history, list(active))
+        lineage = {u: n.lineage() for u, n in nodes.items()}
+        origins = {u: n.index if n.parts is not None else None for u, n in nodes.items()}
+        merge_parents = {i: [p[0] for p in parts] for i, parts in merge_nodes.items()}
     metadata = normalize_metadata(metadata)
     if not isinstance(events, list):
         raise ValueError('Semantic journal must be an ordered event list.')
     next_id = max(active) + 1
     for event_index, event in enumerate(events):
-        if not isinstance(event, dict) or event.get('version') not in (1, 2, 3, 4):
+        if not isinstance(event, dict) or event.get('version') not in (1, 2, 3, 4, 5):
             raise ValueError('Unsupported semantic journal event version.')
         operation = event.get('operation')
-        if event['version'] in (3, 4) and operation != 'restore_parents':
+        if event['version'] in (3, 4, 5) and operation != 'restore_parents':
             raise ValueError('Version 3 requires a restore-parents event.')
         if operation == 'metadata_policy':
             if (
@@ -418,6 +425,8 @@ def interpret_events(unit_ids, metadata, events):
             for field, values in resolved.items():
                 metadata.setdefault(field, {}).update(values)
         elif operation == 'restore_parents':
+            if parent_history is not None and event['version'] != 5:
+                raise ValueError('Inherited ancestry requires restore event version 5.')
             if set(event) != (
                 {
                     'version',
@@ -429,11 +438,21 @@ def interpret_events(unit_ids, metadata, events):
                     'source_revision',
                     'metadata',
                 }
-                | ({'parent_references'} if event['version'] == 4 else set())
-            ) or event['version'] not in (3, 4):
+                | ({'parent_references'} if event['version'] in (4, 5) else set())
+                | ({'partition_binding', 'recursive'} if event['version'] == 5 else set())
+            ) or event['version'] not in (3, 4, 5):
                 raise ValueError('Malformed restore-parents event.')
+            if event['version'] == 5:
+                if (
+                    parent_history is None
+                    or event['partition_binding'] != parent_history['binding']
+                    or type(event['recursive']) is not bool
+                ):
+                    raise ValueError('Inherited restore partition binding mismatch.')
             target = _integer(event['target'], 'Restore target ID')
-            origin = _integer(event['merge_event_index'], 'Merge event index')
+            origin = event['merge_event_index']
+            if type(origin) is not int or (origin < 0 and event['version'] != 5):
+                raise ValueError('Invalid merge event index.')
             children = [_integer(i, 'Restored child ID') for i in event['children']]
             if (
                 target not in active
@@ -441,13 +460,16 @@ def interpret_events(unit_ids, metadata, events):
                 or origin not in merge_parents
             ):
                 raise ValueError('Restore requires an unchanged live recorded merge membership.')
-            if event['merge_prefix_sha256'] != hash_json(events[: origin + 1]):
+            if event['merge_prefix_sha256'] != hash_json(
+                events[: origin + 1] if origin >= 0 else []
+            ):
                 raise ValueError('Restore merge prefix binding is invalid.')
             if not isinstance(event['source_revision'], str) or not event['source_revision']:
                 raise ValueError('Restore requires a source revision binding.')
             parts = merge_nodes[origin]
-            if event['version'] == 4:
+            if event.get('recursive', event['version'] == 4):
                 parts = _flatten_parent_nodes(parts)
+            if event['version'] in (4, 5):
                 references = event['parent_references']
                 if not isinstance(references, list) or any(
                     not isinstance(ref, dict)
@@ -455,7 +477,7 @@ def interpret_events(unit_ids, metadata, events):
                     or type(ref['unit']) is not int
                     or ref['unit'] < 0
                     or type(ref['event_index']) is not int
-                    or ref['event_index'] < -1
+                    or (ref['event_index'] < -1 and event['version'] != 5)
                     for ref in references
                 ):
                     raise ValueError('Malformed recursive restore parent references.')
@@ -493,15 +515,19 @@ def interpret_events(unit_ids, metadata, events):
     return active, metadata, next_id
 
 
-def project_assignments(assignments, events, attributes=None):
+def project_assignments(assignments, events, attributes=None, parent_history=None):
     """Interpret a validated journal against a bounded array or full-source batch."""
     output = np.asarray(assignments, dtype=np.int64).reshape(-1).copy()
     attributes = attributes or {}
+    from .parent_history import TOKENS, MembershipMemo
+
     predicate_names = {
         event['predicate']['attribute']
         for event in events
         if event['operation'] == 'threshold_split'
     }
+    if parent_history is not None:
+        predicate_names.add(TOKENS)
     restores = {}
     if any(event['operation'] == 'restore_parents' for event in events):
         from .live_summaries import membership_expressions
@@ -519,7 +545,11 @@ def project_assignments(assignments, events, attributes=None):
             elif event['operation'] == 'restore_parents':
                 initial.add(event['target'])
                 allocated.update(event['children'])
-        membership_expressions(initial - allocated, events, restore_sources=restores)
+        if parent_history is not None:
+            initial.update(map(int, parent_history['units']))
+        membership_expressions(
+            initial - allocated, events, restore_sources=restores, parent_history=parent_history
+        )
     for event_index, event in enumerate(events):
         if event['operation'] == 'merge':
             output[np.isin(output, event['parents'])] = event['target']
@@ -549,9 +579,14 @@ def project_assignments(assignments, events, attributes=None):
                     if name in attributes
                 }
                 covered = np.zeros(len(chunk), dtype=bool)
-                memo = {}
+                memo = MembershipMemo(parent_history['binding'] if parent_history else None)
                 for child, expression in zip(event['children'], expressions, strict=True):
-                    mask = _membership_mask(expression, base, values, memo)
+                    mask = _membership_mask(
+                        expression,
+                        base,
+                        values,
+                        memo,
+                    )
                     if np.any(covered & mask):
                         raise ValueError('Restored source parent memberships overlap.')
                     output[chunk[mask]] = child
@@ -587,6 +622,12 @@ def _membership_mask(expression, assignments, attributes, memo):
     kind = expression['kind']
     if kind == 'source':
         mask = assignments == expression['unit']
+    elif kind == 'inherited':
+        from .parent_history import inherited_mask
+
+        mask = inherited_mask(
+            expression, assignments, attributes, getattr(memo, 'partition_binding', None)
+        )
     elif kind == 'union':
         mask = np.zeros(len(assignments), dtype=bool)
         for part in expression['parts']:
@@ -803,6 +844,13 @@ class BoundedSession:
         if np.any(window_ids < 0) or np.any(bounded_times >= windows[window_ids, 1]):
             raise ValueError('Bounded spikes lie outside the recorded evidence windows.')
         self.attributes = {}
+        from .parent_history import TOKENS, load_selected
+
+        self.parent_history, tokens = load_selected(
+            self.path, manifest, self.global_ids, self.base_assignments
+        )
+        if tokens is not None:
+            self.attributes[TOKENS] = tokens
         for name in ('amplitudes.npy', 'spike_templates.npy'):
             if (self.path / name).exists():
                 self.attributes[name] = np.load(self.path / name, mmap_mode='r')
@@ -931,7 +979,7 @@ class BoundedSession:
         # Events have already passed the complete-unit journal validator.
         if hasattr(self, '_runtime'):
             return copy.deepcopy(self._catalog_projection()[0])
-        interpret_events(self.unit_ids, self.base_metadata, self.events)
+        interpret_events(self.unit_ids, self.base_metadata, self.events, self.parent_history)
         for event in self.events:
             if event['operation'] == 'merge':
                 for parent in event['parents']:
@@ -953,13 +1001,15 @@ class BoundedSession:
         """Display origins for fresh restored identities still in the live catalog."""
         if hasattr(self, '_runtime'):
             return dict(self._catalog_projection()[1])
-        active, _, _ = interpret_events(self.unit_ids, self.base_metadata, self.events)
+        active, _, _ = interpret_events(
+            self.unit_ids, self.base_metadata, self.events, self.parent_history
+        )
         result = {}
         for event in self.events:
             if event['operation'] == 'restore_parents':
                 original = (
                     [ref['unit'] for ref in event['parent_references']]
-                    if event['version'] == 4
+                    if event['version'] in (4, 5)
                     else self.events[event['merge_event_index']]['parents']
                 )
                 result.update(dict(zip(event['children'], original, strict=True)))
@@ -988,7 +1038,7 @@ class BoundedSession:
             if operation == 'restore_parents':
                 original = (
                     [ref['unit'] for ref in event['parent_references']]
-                    if event['version'] == 4
+                    if event['version'] in (4, 5)
                     else self.events[event['merge_event_index']]['parents']
                 )
                 origins.update(dict(zip(children, original, strict=True)))
@@ -1001,9 +1051,11 @@ class BoundedSession:
     def _validated_state(self, assignments, metadata, events, next_cluster_id):
         self._validate_event_capabilities(events)
         _, projected_metadata, minimum = interpret_events(
-            self.unit_ids, self.base_metadata, events
+            self.unit_ids, self.base_metadata, events, self.parent_history
         )
-        projected = project_assignments(self.base_assignments, events, self.attributes)
+        projected = project_assignments(
+            self.base_assignments, events, self.attributes, self.parent_history
+        )
         values = np.asarray(assignments)
         if values.dtype.kind not in 'iu' or values.shape != projected.shape:
             raise ValueError('Checkpoint assignments have invalid shape or dtype.')
@@ -1132,10 +1184,14 @@ class BoundedSession:
         # Eviction, deserialized history, and arbitrary externally supplied states
         # retain the independent replay path. Nothing is mutated until it succeeds.
         self._validate_event_capabilities(events)
-        _, metadata, minimum = interpret_events(self.unit_ids, self.base_metadata, events)
+        _, metadata, minimum = interpret_events(
+            self.unit_ids, self.base_metadata, events, self.parent_history
+        )
         if next_id < max(minimum, self.base_next_cluster_id):
             raise ValueError('History allocator collides with semantic journal IDs.')
-        assignments = project_assignments(self.base_assignments, events, self.attributes)
+        assignments = project_assignments(
+            self.base_assignments, events, self.attributes, self.parent_history
+        )
         self.assignments, self.metadata = assignments, metadata
         self._events = freeze(events)
         self.next_cluster_id = max(self.next_cluster_id, next_id)
@@ -1167,15 +1223,28 @@ class BoundedSession:
         """Opaque identity shared by metadata-only transitions and their undo."""
         return self._runtime.membership_key
 
-    def membership_snapshot(self, unit_ids):
+    def membership_snapshot(self, unit_ids=None):
         """Return authoritative immutable expressions without replaying the journal."""
+        if unit_ids is None:
+            unit_ids = self._runtime.active
         return {
             int(unit): self._runtime.active[int(unit)].expression
             for unit in unit_ids
             if int(unit) in self._runtime.active
         }
 
+    def membership_counts(self, unit_ids=None):
+        """Known all-row counts, including inherited parents; genuine new splits are unknown."""
+        if unit_ids is None:
+            unit_ids = self._runtime.active
+        return {
+            int(unit): self._runtime.active[int(unit)].count
+            for unit in unit_ids
+            if int(unit) in self._runtime.active
+        }
+
     def _prepare_event(self, event):
+        from .parent_history import MembershipMemo
         from .runtime import Transition
 
         prepared = self._prepared
@@ -1191,6 +1260,8 @@ class BoundedSession:
         # Reject cyclic/non-JSON payloads before recursively freezing records.
         _json_bytes(event)
         event = freeze(copy.deepcopy(event))
+        if event.get('operation') == 'restore_parents' and self.parent_history is not None:
+            self.restore_parent_groups(event['target'], recursive=event.get('recursive', False))
         semantic = self._runtime.advance(
             self, event, len(self.events), self.events, allocator=self.next_cluster_id
         )
@@ -1220,7 +1291,9 @@ class BoundedSession:
             selected = evaluate_predicate(np.asarray(values).reshape(-1)[rows], predicate)
             new = dict(zip(event['children'], (rows[~selected], rows[selected]), strict=True))
         elif operation == 'restore_parents':
-            _, parts = self._runtime.restore_nodes(event['target'], event['version'] == 4)
+            _, parts = self._runtime.restore_nodes(
+                event['target'], event.get('recursive', event['version'] == 4)
+            )
             expressions = [part.expression for part in parts]
             rows = old[event['target']]
             gathered = [[] for _ in parts]
@@ -1232,9 +1305,17 @@ class BoundedSession:
                     name: np.asarray(attribute).reshape(-1)[chunk]
                     for name, attribute in self.attributes.items()
                 }
-                covered, memo = np.zeros(len(chunk), dtype=bool), {}
+                covered = np.zeros(len(chunk), dtype=bool)
+                memo = MembershipMemo(
+                    self.parent_history['binding'] if self.parent_history else None
+                )
                 for i, expression in enumerate(expressions):
-                    mask = _membership_mask(expression, base, values, memo)
+                    mask = _membership_mask(
+                        expression,
+                        base,
+                        values,
+                        memo,
+                    )
                     if np.any(covered & mask):
                         raise ValueError('Restored source parent memberships overlap.')
                     covered |= mask
@@ -1308,7 +1389,7 @@ class BoundedSession:
                     self._require_capability(operation, event.get('predicate'))
                 elif operation == 'restore_parents':
                     self._require_capability(operation)
-                    if not policy or event.get('version') not in (3, 4):
+                    if not policy or event.get('version') not in (3, 4, 5):
                         raise ValueError(
                             'Restore parents requires current metadata policy/version.'
                         )
@@ -1392,7 +1473,7 @@ class BoundedSession:
                         ),
                         **(
                             {'parent_references': copy.deepcopy(event['parent_references'])}
-                            if operation == 'restore_parents' and event['version'] == 4
+                            if operation == 'restore_parents' and event['version'] in (4, 5)
                             else {}
                         ),
                         'policy': POLICY if event['version'] >= 2 else 'legacy_inherited',
@@ -1415,7 +1496,7 @@ class BoundedSession:
                     values[unit] = copy.deepcopy(event['value'])
             elif operation == 'metadata_policy':
                 _, metadata, _ = interpret_events(
-                    self.unit_ids, self.base_metadata, events[: index + 1]
+                    self.unit_ids, self.base_metadata, events[: index + 1], self.parent_history
                 )
         return result
 
@@ -1474,7 +1555,7 @@ class BoundedSession:
         """Return authenticated historical parent references and exact expressions."""
         target = _integer(target, 'Restore target ID')
         index, nodes = self._runtime.restore_nodes(target, recursive)
-        if recursive:
+        if recursive or index < 0 or self.parent_history is not None:
             refs = [{'unit': node.unit, 'event_index': node.index} for node in nodes]
         else:
             # Legacy immediate aliases use their then-live IDs in this public API.
@@ -1496,6 +1577,8 @@ class BoundedSession:
         expands recorded merges only; source units and threshold-split children
         remain indivisible historical components.
         """
+        from .parent_history import MembershipMemo
+
         index, refs, expressions = self.restore_parent_plan(target, recursive=recursive)
         rows = self._assignment_groups.get(target, np.empty(0, dtype=np.int64))
         parents = [ref['unit'] for ref in refs]
@@ -1507,9 +1590,15 @@ class BoundedSession:
             chunk = rows[start : start + size]
             base = self.base_assignments[chunk]
             attributes = {name: values[chunk] for name, values in self.attributes.items()}
-            memo, covered = {}, np.zeros(len(chunk), dtype=bool)
+            memo = MembershipMemo(self.parent_history['binding'] if self.parent_history else None)
+            covered = np.zeros(len(chunk), dtype=bool)
             for parent, expression in zip(parents, expressions, strict=True):
-                mask = _membership_mask(expression, base, attributes, memo)
+                mask = _membership_mask(
+                    expression,
+                    base,
+                    attributes,
+                    memo,
+                )
                 if np.any(mask & covered):
                     raise ValueError('Recorded parents overlap in target membership.')
                 covered |= mask
@@ -1522,6 +1611,13 @@ class BoundedSession:
             parent: np.concatenate(parts) if parts else np.empty(0, dtype=np.int64)
             for parent, parts in gathered.items()
         }
+        if self.parent_history is not None:
+            for parent, group in groups.items():
+                if not len(group):
+                    raise ValueError(
+                        f'Historical parent {parent} has no retained evidence; '
+                        're-prepare with suitable evidence.'
+                    )
         return index, groups
 
     def restore_parent_counts(self, target, *, recursive=False):
@@ -1535,23 +1631,29 @@ class BoundedSession:
         if not self.metadata_policy:
             raise ValueError('Migrate metadata before restoring merge parents.')
         index, references, _ = self.restore_parent_plan(target, recursive=recursive)
+        inherited = self.parent_history is not None
+        if inherited:
+            self.restore_parent_groups(target, recursive=recursive)
         children = [_integer(child, 'Restored child ID') for child in children]
         if any(child < self.next_cluster_id for child in children):
             raise ValueError('Restored children collide with the complete catalog allocator.')
         event = {
-            'version': 4 if recursive else 3,
+            'version': 5 if inherited else (4 if recursive else 3),
             'operation': 'restore_parents',
             'target': int(target),
             'children': children,
             'merge_event_index': index,
-            'merge_prefix_sha256': hash_json(self.events[: index + 1]),
+            'merge_prefix_sha256': hash_json(self.events[: index + 1] if index >= 0 else []),
             'source_revision': self.manifest['source']['revision'],
             'metadata': {
                 field: dict.fromkeys(children) for field in set(self.metadata) | {'group'}
             },
         }
-        if recursive:
+        if recursive or inherited:
             event['parent_references'] = references
+        if inherited:
+            event['partition_binding'] = self.parent_history['binding']
+            event['recursive'] = recursive
         self._prepare_event(event)
         return event
 
