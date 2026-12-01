@@ -16,6 +16,16 @@ from phy.apps.large_recording.correlograms import (
 from phy.apps.large_recording.refractory import RefractoryUnavailable, deduplicate
 
 
+@pytest.fixture(autouse=True, params=['numpy', 'native'])
+def counting_backend(request, monkeypatch):
+    from phy.apps.large_recording import correlograms
+
+    if request.param == 'numpy':
+        monkeypatch.setattr(correlograms, '_native', None)
+    elif correlograms._native is None:
+        pytest.skip('Optional native extension is not built.')
+
+
 def _oracle(ticks, labels, pairs, fs, cutoff=None, auto=False, cross=False):
     result = {pair: np.zeros(401, dtype=np.int64) for pair in pairs}
     for left, right in __import__('itertools').combinations(range(len(ticks)), 2):
@@ -133,3 +143,107 @@ def test_unknown_units_and_empty_batches_do_not_create_pairs():
     acc.feed(np.array([3000]), np.array([99]))
     assert acc.pair(7, 7)[200] == 1
     assert len(acc.tail_ticks) == 0
+
+
+def test_native_buffer_bounds_and_overflow():
+    native = pytest.importorskip('phy.apps.large_recording._correlograms')
+    ticks = np.array([0, 4], dtype=np.int64)
+    labels = np.zeros(2, dtype=np.int64)
+    lookup = np.zeros((1, 1), dtype=np.int64)
+    counts = np.zeros((1, 401), dtype=np.int64)
+
+    def call(
+        t=ticks,
+        labels=labels,
+        lookup=lookup,
+        counts=counts,
+        owned=0,
+        lag=1500,
+        numerator=15,
+        denominator=2,
+    ):
+        return native.sweep(
+            t, labels, lookup, counts, owned, lag, numerator, denominator, 9, False, False
+        )
+
+    bad_counts = counts.copy()
+    bad_counts.flags.writeable = False
+    for kwargs in [
+        {'t': ticks.astype(np.float64)},
+        {'t': ticks[::-1]},
+        {'t': ticks.astype('>i8')},
+        {'t': np.array([1, 0])},
+        {'t': np.array([-1, 0])},
+        {'labels': np.array([0, 1])},
+        {'labels': np.array([0])},
+        {'lookup': np.array([[1]])},
+        {'lookup': np.array([[-2]])},
+        {'lookup': np.zeros((1, 2), dtype=np.int64)},
+        {'counts': bad_counts},
+        {'counts': np.zeros((1, 400), dtype=np.int64)},
+        {'owned': -1},
+        {'owned': 3},
+        {'numerator': 0},
+        {'denominator': 0},
+        {'lag': 2**63 - 1},
+        {'counts': -np.ones_like(counts)},
+        {'counts': np.zeros((1, 1), dtype=np.int64)},
+        {'t': np.ndarray((2,), dtype=np.int64, buffer=bytearray(17), offset=1)},
+    ]:
+        with pytest.raises((ValueError, BufferError)):
+            call(**kwargs)
+    counts[0, 201] = np.iinfo(np.int64).max
+    with pytest.raises(OverflowError):
+        call()
+    assert counts[0, 201] == np.iinfo(np.int64).max
+    assert counts[0, 199] == 0  # Overflow is checked before either symmetric increment.
+
+
+def test_cancellation_after_bounded_native_call(monkeypatch):
+    from concurrent.futures import CancelledError
+
+    from phy.apps.large_recording import correlograms
+
+    native = correlograms._native
+    if native is None:
+        pytest.skip('Native-specific cancellation boundary.')
+    completed = []
+
+    class Wrapped:
+        @staticmethod
+        def sweep(*args):
+            value = native.sweep(*args)
+            completed.append(True)
+            return value
+
+    monkeypatch.setattr(correlograms, '_native', Wrapped)
+    acc = PairAccumulator(CorrelogramGrid(30000), [(1, 1)])
+    with pytest.raises(CancelledError):
+        acc.feed(np.array([0, 1]), np.array([1, 1]), lambda: bool(completed))
+    assert completed == [True]
+
+
+def test_native_nondefault_grid_batch_invariance():
+    rng = np.random.default_rng(73)
+    ticks = 10**15 + np.sort(rng.integers(0, 8000, 300))
+    labels = rng.choice([1, 7, 99], len(ticks))
+    grid = CorrelogramGrid(44100, bin_size=0.00017, window_size=0.02)
+    pairs = [(1, 1), (1, 7), (7, 7)]
+    from phy.apps.large_recording import correlograms
+
+    native = correlograms._native
+    results = []
+    try:
+        for backend, batch in [(None, 300), (native, 1), (native, 37), (native, 300)]:
+            correlograms._native = backend
+            acc = PairAccumulator(
+                grid, pairs, batch_size=batch, exclude_auto=True, exclude_cross=True
+            )
+            for first in range(0, len(ticks), batch):
+                acc.feed(ticks[first : first + batch], labels[first : first + batch])
+            results.append((acc.counts.copy(), acc.examined, acc.kept))
+        for counts, examined, kept in results[1:]:
+            np.testing.assert_array_equal(counts, results[0][0])
+            assert (examined, kept) == results[0][1:]
+    finally:
+        correlograms._native = native

@@ -13,6 +13,11 @@ from .live_summaries import _check_cancel
 from .refractory import RefractoryUnavailable, deduplicate
 from .statistics import _exclusion_sample_radius
 
+try:
+    from . import _correlograms as _native
+except ImportError:
+    _native = None
+
 VERSION = 1
 MAX_INT = np.iinfo(np.int64).max
 
@@ -79,6 +84,10 @@ class PairAccumulator:
     A batch owns pairs ending at one of its rows, including equal timestamps.
     The retained tail is only the preceding maximum-lag window. Dense bursts
     exceeding the explicit row budget fail rather than dropping evidence.
+    An optional native sweep releases the GIL inside each bounded feed; NumPy
+    remains the compiler-free fallback. Do not mutate input/output buffers from
+    another thread during feed. Discard an accumulator after any feed error or
+    cancellation: counts can already contain part of the failed batch.
     """
 
     def __init__(
@@ -157,6 +166,32 @@ class PairAccumulator:
         tail_count = len(self.tail_ticks)
         times = np.concatenate((self.tail_ticks, ticks))
         clusters = np.concatenate((self.tail_labels, dense))
+        _check_cancel(cancel)
+        start = np.searchsorted(times, self.last_tick - self.grid.max_lag)
+        if len(times) - start > self.max_tail:
+            raise ValueError('Exact correlogram lag window exceeds row budget.')
+        if _native is not None and self.grid.denominator <= MAX_INT:
+            examined, kept = _native.sweep(
+                times,
+                clusters,
+                self.lookup,
+                self.counts,
+                tail_count,
+                self.grid.max_lag,
+                self.grid.numerator,
+                self.grid.denominator,
+                self.exclusion,
+                self.exclude_auto,
+                self.exclude_cross,
+            )
+            _check_cancel(cancel)
+            self.examined += examined
+            self.kept += kept
+        else:
+            self._feed_numpy(times, clusters, tail_count, cancel)
+        self.tail_ticks, self.tail_labels = times[start:].copy(), clusters[start:].copy()
+
+    def _feed_numpy(self, times, clusters, tail_count, cancel):
         center = self.grid.half_bins
         for shift in range(1, len(times)):
             _check_cancel(cancel)
@@ -181,10 +216,7 @@ class PairAccumulator:
             auto = same[eligible] & (offsets > 0)
             self._add(pair_ids[auto], center - offsets[auto])
             self.kept += len(pair_ids)
-        start = np.searchsorted(times, self.last_tick - self.grid.max_lag)
-        if len(times) - start > self.max_tail:
-            raise ValueError('Exact correlogram lag window exceeds row budget.')
-        self.tail_ticks, self.tail_labels = times[start:].copy(), clusters[start:].copy()
+        _check_cancel(cancel)
 
     def pair(self, left, right):
         dense = np.searchsorted(self.units, [left, right])
