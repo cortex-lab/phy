@@ -156,6 +156,19 @@ def test_unrepresentable_grid_and_unsigned_counts_fail_before_mutation():
     assert counts.tolist() == [0, 0]
 
 
+def test_dense_compute_budget_refuses_before_counts_and_smaller_batches_are_exact():
+    grid = CorrelogramGrid(30000)
+    ticks, labels = np.zeros(6, dtype=np.int64), np.ones(6, dtype=np.int64)
+    acc = PairAccumulator(grid, [(1, 1)], max_pair_checks=10)
+    with pytest.raises(ValueError, match='comparison budget'):
+        acc.feed(ticks, labels)
+    assert not acc.counts.any()
+    acc = PairAccumulator(grid, [(1, 1)], max_pair_checks=10)
+    for i in range(len(ticks)):
+        acc.feed(ticks[i : i + 1], labels[i : i + 1])
+    assert acc.pair(1, 1)[200] == 15
+
+
 def test_native_buffer_bounds_and_overflow():
     native = pytest.importorskip('phy.apps.large_recording._correlograms')
     ticks = np.array([0, 4], dtype=np.int64)

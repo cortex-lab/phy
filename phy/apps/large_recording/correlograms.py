@@ -104,6 +104,7 @@ class PairAccumulator:
         batch_size=100000,
         max_tail=1000000,
         max_bytes=536870912,
+        max_pair_checks=20000000,
         counts=None,
         exclusion_ms=0.3,
         exclude_auto=False,
@@ -116,7 +117,8 @@ class PairAccumulator:
         self.pairs = np.unique(np.sort(pairs, axis=1), axis=0)
         self.units = np.unique(self.pairs)
         self.batch_size, self.max_tail = int(batch_size), int(max_tail)
-        if min(self.batch_size, self.max_tail, max_bytes) <= 0:
+        self.max_pair_checks = int(max_pair_checks)
+        if min(self.batch_size, self.max_tail, max_bytes, self.max_pair_checks) <= 0:
             raise ValueError('Correlogram budgets must be positive.')
         shape = (len(self.pairs), grid.n_bins)
         histogram_bytes = len(self.pairs) * grid.n_bins * 8
@@ -176,6 +178,13 @@ class PairAccumulator:
         start = np.searchsorted(times, self.last_tick - self.grid.max_lag)
         if len(times) - start > self.max_tail:
             raise ValueError('Exact correlogram lag window exceeds row budget.')
+        # A dense tied burst can fit in memory yet require quadratic work in a
+        # single native call. Refuse before counting; smaller input batches
+        # preserve every pair while keeping cancellation checkpoints bounded.
+        first = np.searchsorted(times, times[tail_count:] - self.grid.max_lag)
+        checks = np.arange(tail_count, len(times), dtype=np.int64) - first
+        if np.any(checks > self.max_pair_checks) or checks.sum() > self.max_pair_checks:
+            raise ValueError('Correlogram batch exceeds comparison budget; reduce batch_size.')
         if _native is not None and self.grid.denominator <= MAX_INT:
             examined, kept = _native.sweep(
                 times,
