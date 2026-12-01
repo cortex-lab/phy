@@ -1,5 +1,11 @@
 # Plan for Carl's November 28 requests
 
+Implementation follow-up: the approved work is integrated and the final full gate
+passed at `a7615f21`. See the [implementation validation report](carl-nov28-investigation/implementation-validation.md)
+for final tests, the independent implementation audit, fixes, benchmarks and
+remaining limits. The investigation and roadmap below retain their original
+revision-specific claims.
+
 Investigation date: 1 December 2026. Target: draft PR [#1428](https://github.com/cortex-lab/phy/pull/1428), `feature/long-recording-curation`, inspected at `e670a9a701fd881255e66f12d1572a3d4251a12b`. This is a proposed implementation and validation plan, not a claim that the requested features are implemented. The scope covers the three supplied PDFs: combined similarity candidates, full-recording ACGs and CCGs, previous-round parent restoration, and stability-view layout/navigation. One integration owner retains responsibility for the PR and final validation.
 
 The recommended order is similarity semantics, a numerical/kernel benchmark gate, prepared and live full ACGs, full CCG display, then cross-round restoration. Stability layout/navigation can proceed independently. Preserve Carl's priority while using separate reviewable commits within the PR. No new hosting, publication, lab downloads, or changes to source data are needed for this investigation.
