@@ -4,7 +4,7 @@ This checker does not call the bounded assignment projector or metadata event
 interpreter. It checks native files, full row identities, and cumulative action
 semantics against the original source and explicit final curator expectations.
 
-Inherited (v5) restores require the authenticated immediate predecessor as
+Inherited restores require the authenticated immediate predecessor as
 ``source``. Older original-source cumulative histories cannot supply the
 predecessor partition capability and are rejected.
 """
@@ -36,6 +36,172 @@ def _hash(path):
 def _json_hash(value, newline=False):
     text = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False)
     return hashlib.sha256((text + ('\n' if newline else '')).encode()).hexdigest()
+
+
+def _catalog_nodes(catalog):
+    """Independent metadata interpreter; never calls production history compilers."""
+    if catalog['version'] == 1:
+        result = {}
+
+        def visit(node):
+            result[node['index']] = node
+            for child in node['parts'] or []:
+                visit(child)
+
+        for tree in catalog['units'].values():
+            visit(tree)
+        return result
+    leaves = {a: {i} for i, a in enumerate(catalog['frontier'])}
+    unresolved = dict(catalog['atoms'])
+    while unresolved:
+        ready = [
+            a
+            for a, record in unresolved.items()
+            if not record['children'] or all(c in leaves for c in record['children'])
+        ]
+        if not ready:
+            raise ValueError('Independent history atom cycle')
+        for a in ready:
+            children = unresolved.pop(a)['children']
+            leaves[a] = (
+                set().union(*(leaves[c] for c in children)) if children else leaves.get(a, set())
+            )
+    unresolved, result = dict(catalog['nodes']), {}
+    while unresolved:
+        ready = [
+            r
+            for r, n in unresolved.items()
+            if not n['parts'] or all(p in result for p in n['parts'])
+        ]
+        if not ready:
+            raise ValueError('Independent history node cycle')
+        for ref in ready:
+            n = unresolved.pop(ref)
+            parts = [result[p] for p in n['parts']] if n['parts'] else None
+            tokens = (
+                set().union(*(p['tokens'] for p in parts))
+                if parts
+                else set().union(*(leaves[a] for a in n['atoms']))
+            )
+            result[ref] = {**n, 'parts': parts, 'tokens': tokens}
+    return result
+
+
+def _catalog_units(catalog):
+    if catalog['version'] == 1:
+        return catalog['units']
+    nodes = _catalog_nodes(catalog)
+    return {u: nodes[r] for u, r in catalog['roots'].items()}
+
+
+def _reference(catalog, journal, unit, index, revision):
+    """Check the v6 wire identity independently of runtime stable_reference."""
+    if index >= 0:
+        event = journal[index]
+        outputs = [event['target']] if event['operation'] == 'merge' else event['children']
+        return {
+            'event_ordinal': index,
+            'output_ordinal': outputs.index(unit),
+            'kind': event['operation'],
+        }
+    if catalog and catalog['version'] == 2 and index < -1:
+        matches = [
+            r for r, n in catalog['nodes'].items() if n['index'] == index and n['unit'] == unit
+        ]
+        if len(matches) != 1:
+            raise ValueError('Independent history identity absent or ambiguous')
+        return matches[0]
+    return _json_hash(
+        {
+            'domain': 'phy-v1-reference' if catalog else 'phy-source-leaf',
+            'namespace': catalog['binding'] if catalog else revision,
+            'unit': unit,
+            'event_index': index,
+        }
+    )
+
+
+def _history_tokens(source, start, stop):
+    """Separate frame decoder for the row oracle (no HistoryReader/projector)."""
+    import struct
+    import zlib
+
+    catalog = source.parent_history
+    if catalog['version'] == 1:
+        return source.arrays['_phy_parent_history/tokens.npy'][start:stop]
+    stop = min(stop, source.n_spikes)
+    result = np.empty(stop - start, dtype=np.uint32)
+    directory = source.path / '_phy_parent_history'
+    with (
+        (directory / 'frames.idx').open('rb') as index,
+        (directory / 'frames.bin').open('rb') as data,
+    ):
+        covered = 0
+        for _ in range(catalog['frames']['count']):
+            record = index.read(96)
+            row, count, offset, size, kind, width, compressed = struct.unpack(
+                '<QIQIBBB', record[:27]
+            )
+            a, b = max(start, row), min(stop, row + count)
+            if a >= b:
+                continue
+            if count > 65536 or size > count * 24 + 16:
+                raise ValueError('Independent frame bounds mismatch')
+            data.seek(offset)
+            raw = data.read(size)
+            if hashlib.sha256(raw).digest() != record[27:59]:
+                raise ValueError('Independent frame checksum mismatch')
+            if compressed:
+                decoder = zlib.decompressobj()
+                raw = decoder.decompress(raw, count * 24 + 17)
+                if len(raw) > count * 24 + 16 or not decoder.eof or decoder.unused_data:
+                    raise ValueError('Independent frame decompression bound')
+            if kind == 0:
+                if len(raw) != (count * width + 7) // 8:
+                    raise ValueError('Independent dense frame size mismatch')
+                # Scalar bit extraction is deliberately distinct from production's
+                # vectorized unpackbits; checker runs offline in bounded frames.
+                mask = (1 << width) - 1
+
+                def slot(i, width=width, raw=raw, mask=mask):
+                    bit = i * width
+                    word = int.from_bytes(raw[bit // 8 : (bit + width + 7) // 8], 'little')
+                    return (word >> (bit % 8)) & mask
+
+                values = np.fromiter((slot(i) for i in range(count)), dtype=np.uint32, count=count)
+            else:
+                n = struct.unpack_from('<I', raw)[0]
+                keys = np.frombuffer(raw, '<i8', n, 4)
+                defaults = np.frombuffer(raw, '<u4', n, 4 + 8 * n)
+                position = 4 + 12 * n
+                m = struct.unpack_from('<I', raw, position)[0]
+                rows = np.frombuffer(raw, '<u4', m, position + 4)
+                exceptions = np.frombuffer(raw, '<u4', m, position + 4 + 4 * m)
+                if len(raw) != position + 4 + 8 * m or kind not in (1, 2):
+                    raise ValueError('Independent anchor frame size/kind mismatch')
+                anchor = source.arrays[
+                    'spike_templates.npy' if kind == 1 else 'spike_clusters.npy'
+                ][row : row + count]
+                lookup = dict(zip(keys.tolist(), defaults.tolist(), strict=True))
+                values = np.fromiter(
+                    (lookup[int(v)] for v in anchor.reshape(-1)), dtype=np.uint32, count=count
+                )
+                values[rows] = exceptions
+            result[a - start : b - start] = values[a - row : b - row]
+            covered += b - a
+        if covered != len(result):
+            raise ValueError('Independent frame coverage mismatch')
+    return result
+
+
+def _history_assets(path):
+    catalog = _json(path / '_phy_parent_history/catalog.json')
+    assets = {'catalog.json', 'tokens.npy'}
+    if catalog['version'] == 2:
+        assets = {'catalog.json', 'frames.idx', 'frames.bin'}
+        for entries in catalog.get('_tables', {}).values():
+            assets.update(entry['file'] for entry in entries)
+    return assets
 
 
 def _cell(value):
@@ -230,21 +396,26 @@ def _event_schema(event, record, arrays, parent_history=None):
         },
         'label': {'version', 'operation', 'field', 'ids', 'value'},
     }
-    if operation == 'restore_parents' and event.get('version') in (4, 5):
+    if operation == 'restore_parents' and event.get('version') in (4, 5, 6):
         keys[operation].add('parent_references')
-    if operation == 'restore_parents' and event.get('version') == 5:
+    if operation == 'restore_parents' and event.get('version') in (5, 6):
         keys[operation].update({'partition_binding', 'recursive'})
+    if operation == 'restore_parents' and event.get('version') == 6:
+        keys[operation].update({'origin_node', 'parent_nodes'})
+        if 'earlier_origin' in event:
+            keys[operation].add('earlier_origin')
     if (
         operation not in keys
         or set(event) != keys[operation]
         or type(event['version']) is not int
-        or event['version'] not in ((3, 4, 5) if operation == 'restore_parents' else (2,))
+        or event['version'] not in ((3, 4, 5, 6) if operation == 'restore_parents' else (2,))
     ):
         raise ValueError('Malformed current journal event schema')
-    if operation == 'restore_parents' and event['version'] == 5:
+    if operation == 'restore_parents' and event['version'] in (5, 6):
         if (
-            parent_history is None
-            or event['partition_binding'] != parent_history['binding']
+            (event['version'] == 5 and parent_history is None)
+            or event['partition_binding']
+            != (parent_history['binding'] if parent_history else None)
             or type(event['recursive']) is not bool
         ):
             raise ValueError(
@@ -315,7 +486,7 @@ def _history(source, curated, journal, manifest, expected_labels):
                 type(origin) is int
                 and (
                     (0 <= origin < event_index and journal[origin]['operation'] == 'merge')
-                    or (event['version'] == 5 and origin < 0)
+                    or (event['version'] in (5, 6) and origin < 0)
                 )
                 and event['merge_prefix_sha256']
                 == _json_hash(journal[: origin + 1] if origin >= 0 else [])
@@ -331,6 +502,33 @@ def _history(source, curated, journal, manifest, expected_labels):
             valid = record == event
         else:
             raise ValueError('Unsupported metadata policy transition in contract')
+        if operation == 'restore_parents' and event['version'] == 6:
+            if origin >= 0:
+                origin_unit = journal[origin]['target']
+            else:
+                candidates = [
+                    n
+                    for n in _catalog_nodes(source.parent_history).values()
+                    if n['index'] == origin
+                ]
+                if len(candidates) != 1:
+                    raise ValueError('Independent v6 origin identity missing')
+                origin_unit = candidates[0]['unit']
+            valid = valid and event['origin_node'] == _reference(
+                source.parent_history, journal, origin_unit, origin, event['source_revision']
+            )
+            valid = valid and event['parent_nodes'] == [
+                _reference(
+                    source.parent_history,
+                    journal,
+                    r['unit'],
+                    r['event_index'],
+                    event['source_revision'],
+                )
+                for r in event['parent_references']
+            ]
+            if 'earlier_origin' in event:
+                valid = valid and event['earlier_origin'] == event['origin_node']
         if not valid:
             raise ValueError('Journal details disagree with cumulative history')
         if operation in ('merge', 'threshold_split', 'restore_parents'):
@@ -382,7 +580,10 @@ def _history(source, curated, journal, manifest, expected_labels):
                 ]
             return node['unit'], node['index'], parts
 
-        for unit, tree in source.parent_history['units'].items():
+        if source.parent_history['version'] == 2:
+            for tree in _catalog_nodes(source.parent_history).values():
+                historical_node(tree)
+        for unit, tree in _catalog_units(source.parent_history).items():
             node = historical_node(tree)
             component_nodes[int(unit)] = node
             origins[int(unit)] = (source.revision, node[1])
@@ -481,7 +682,11 @@ def _history(source, curated, journal, manifest, expected_labels):
                 )
             else:
                 reference = (record['source_revision'], record['merge_event_index'])
-                if origins.pop(parents[0]) != reference or reference not in merge_origins:
+                options = restore_options.get(key, {})
+                live_origin = origins.pop(parents[0])
+                if (
+                    live_origin != reference and 'earlier_origin' not in options
+                ) or reference not in merge_origins:
                     raise ValueError('Restore does not reference its unchanged live merge origin')
                 parts = merge_components[reference]
                 component_nodes.pop(parents[0])
@@ -511,7 +716,7 @@ def _history(source, curated, journal, manifest, expected_labels):
                         or type(ref['event_index']) is not int
                         or ref['unit'] < 0
                         or (
-                            options.get('version') != 5
+                            options.get('version') not in (5, 6)
                             and (
                                 ref['event_index'] < -1
                                 or ref['event_index'] >= record['merge_event_index']
@@ -625,8 +830,15 @@ def _assignment_oracle(source, curated, history, chunk_size):
             for part in node['parts'] or []:
                 visit(root, part)
 
-        for unit, tree in source.parent_history['units'].items():
-            visit(int(unit), tree)
+        if source.parent_history['version'] == 2:
+            for tree in _catalog_nodes(source.parent_history).values():
+                inherited_references[(source.revision, tree['index'], tree['unit'])] = (
+                    None,
+                    tree['tokens'],
+                )
+        else:
+            for unit, tree in _catalog_units(source.parent_history).items():
+                visit(int(unit), tree)
     # Retain only referenced pre-merge parent masks, and bound their aggregate
     # scratch space independently of the number of source spikes or restores.
     slots = sum(
@@ -642,10 +854,12 @@ def _assignment_oracle(source, curated, history, chunk_size):
         snapshots = {}
         leaf_masks = {}
         if inherited_references:
-            tokens = source.arrays['_phy_parent_history/tokens.npy'][start:stop]
+            tokens = _history_tokens(source, start, stop)
             for reference in leaf_references & inherited_references.keys():
                 unit, selected_tokens = inherited_references[reference]
-                leaf_masks[reference] = (expected == unit) & np.isin(tokens, selected_tokens)
+                leaf_masks[reference] = np.isin(tokens, list(selected_tokens))
+                if unit is not None:
+                    leaf_masks[reference] &= expected == unit
         last_revision = object()
         for event_index, record in enumerate(history):
             revision = record.get('source_revision')
@@ -1059,11 +1273,9 @@ def compare_file_contract(
                 optional.update({'curation_review.json', '_phy_merge_parents.npz'})
                 if (path / '_phy_parent_history').exists():
                     if source.parent_history is None or any(
-                        _hash(path / name) != _hash(source.path / name)
-                        for name in (
-                            '_phy_parent_history/catalog.json',
-                            '_phy_parent_history/tokens.npy',
-                        )
+                        _hash(path / '_phy_parent_history' / name)
+                        != _hash(source.path / '_phy_parent_history' / name)
+                        for name in _history_assets(source.path)
                     ):
                         raise ValueError('Native parent history snapshot changed')
                     optional.add('_phy_parent_history')
@@ -1084,7 +1296,7 @@ def compare_file_contract(
             for name in names:
                 item = path / name
                 if name == '_phy_parent_history':
-                    if {p.name for p in item.iterdir()} != {'catalog.json', 'tokens.npy'} or any(
+                    if {p.name for p in item.iterdir()} != _history_assets(path) or any(
                         not p.is_file() or p.is_symlink() for p in item.iterdir()
                     ):
                         raise ValueError('Unexpected parent history assets')
@@ -1115,7 +1327,7 @@ def compare_file_contract(
                     name: _hash(path / name)
                     for asset in sorted(required)
                     for name in (
-                        ('_phy_parent_history/catalog.json', '_phy_parent_history/tokens.npy')
+                        tuple('_phy_parent_history/' + p for p in sorted(_history_assets(path)))
                         if asset == '_phy_parent_history'
                         else (asset,)
                     )

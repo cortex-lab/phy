@@ -70,16 +70,28 @@ def _round_lineage(unit_ids, events):
     return active
 
 
-def validate_catalog(catalog, identity, revision, n_rows):
+def validate_catalog(
+    catalog, identity, revision, n_rows, *, memory_bytes=67108864, metadata_bytes=MAX_CATALOG
+):
     """Validate binding and bounded merge topology without reading spike rows."""
     from .curation import _digest
 
     if catalog.get('version') == 2:
         from .history_v2 import validate
 
-        return validate(catalog, identity, revision, n_rows)
-    value = copy.deepcopy(catalog)
-    binding = value.pop('binding', None)
+        return validate(
+            catalog,
+            identity,
+            revision,
+            n_rows,
+            memory_bytes=memory_bytes,
+            metadata_bytes=metadata_bytes,
+        )
+    from .history_memory import encoded_size, wire_admission
+
+    wire_admission(encoded_size(catalog), memory_bytes)
+    value = {k: v for k, v in catalog.items() if k != 'binding'}
+    binding = catalog.get('binding')
     if set(value) != {
         'version',
         'coordinate_identity',
@@ -120,7 +132,7 @@ def validate_catalog(catalog, identity, revision, n_rows):
     if dtype.name not in ('uint8', 'uint16', 'uint32'):
         raise ValueError('Parent history requires compact unsigned tokens.')
     atoms, references = set(), set()
-    if len(json.dumps(catalog)) > MAX_CATALOG:
+    if len(json.dumps(catalog)) > metadata_bytes:
         raise ValueError('Parent history catalog exceeds budget.')
 
     def visit(node):
@@ -380,7 +392,17 @@ def inherited_mask(expression, assignments, attributes, binding):
     return (assignments == expression['unit']) & np.isin(tokens, expression['tokens'])
 
 
-def load_full(path, identity, revision, n_rows, batch_size=100000, cancel=None):
+def load_full(
+    path,
+    identity,
+    revision,
+    n_rows,
+    batch_size=100000,
+    cancel=None,
+    *,
+    memory_bytes=67108864,
+    metadata_bytes=MAX_CATALOG,
+):
     """Authenticate a relocatable full attachment, including token/label alignment."""
     from .streaming import check_cancel
 
@@ -391,14 +413,44 @@ def load_full(path, identity, revision, n_rows, batch_size=100000, cancel=None):
         if (path / TOKENS).exists():
             raise ValueError('Parent history catalog is missing.')
         return None, None
-    if catalog_path.stat().st_size > MAX_CATALOG:
+    from .history_memory import wire_admission
+
+    wire_admission(catalog_path.stat().st_size, memory_bytes)
+    if catalog_path.stat().st_size > metadata_bytes:
         raise ValueError('Parent history catalog exceeds budget.')
     raw_catalog = json.loads(catalog_path.read_text())
     if '_tables' in raw_catalog:
         from .history_tables import hydrate
 
-        raw_catalog = hydrate(path / DIRECTORY, raw_catalog)
-    catalog = validate_catalog(raw_catalog, identity, revision, n_rows)
+        raw_catalog = hydrate(
+            path / DIRECTORY, raw_catalog, memory_bytes=memory_bytes, metadata_bytes=metadata_bytes
+        )
+    catalog = validate_catalog(
+        raw_catalog,
+        identity,
+        revision,
+        n_rows,
+        memory_bytes=memory_bytes,
+        metadata_bytes=metadata_bytes,
+    )
+    from .history_memory import METADATA_FACTOR, admission, encoded_size
+
+    extra_wire = (path / '_phy_curation_journal.json').stat().st_size + (
+        path / '_phy_curation_lineage.json'
+    ).stat().st_size
+    wire_admission(encoded_size(catalog) + extra_wire, memory_bytes)
+    if catalog['version'] == 2:
+        # These decoded JSON objects coexist with validation memberships, the
+        # decoded LRU and the all-row authentication batch until this returns.
+        admission(
+            catalog,
+            memory_bytes,
+            reserved=extra_wire * METADATA_FACTOR
+            + 8388608
+            + min(n_rows, 65536) * 280
+            + 16
+            + catalog['frames']['count'] * 104,
+        )
     journal = json.loads((path / '_phy_curation_journal.json').read_text())
     lineage = json.loads((path / '_phy_curation_lineage.json').read_text())
     if (
@@ -413,7 +465,9 @@ def load_full(path, identity, revision, n_rows, batch_size=100000, cancel=None):
 
         if hash_file(path / PACK, cancel=cancel) != catalog['tokens_sha256']:
             raise ValueError('Parent history partition digest mismatch.')
-        reader = HistoryReader(path, catalog)
+        reader = HistoryReader(
+            path, catalog, memory_bytes=memory_bytes, reserved_bytes=extra_wire * METADATA_FACTOR
+        )
         counts = np.zeros(len(catalog['frontier']), dtype=np.int64)
         labels = np.load(path / 'spike_clusters.npy', mmap_mode='r').reshape(-1)
         owners = np.empty(len(counts), dtype=np.int64)

@@ -93,6 +93,22 @@ def test_five_rounds_retired_nested_partitions_without_old_folders(tmp_path, ini
         full / 'params.py', package, tmp_path / 'restored', batch_size=1, keep_parent_history=True
     )
     np.testing.assert_array_equal(np.load(final / 'spike_clusters.npy'), expected)
+    # Check the final v6 restores through the independent file-contract oracle,
+    # after five generations and deletion of all predecessor folders.
+    from phy.apps.large_recording.history_memory import admission
+    from tools.curation_output_contract import _assignment_oracle, _history, _history_tokens
+
+    with Source(full / 'params.py') as before, Source(final / 'params.py') as after:
+        assert admission(after.parent_history) < 67108864
+        journal = json.loads((final / '_phy_curation_journal.json').read_text())
+        _, _, _, _, records = _history(before, after, journal, None, {})
+        independent_tokens = _history_tokens(before, 0, before.n_spikes)
+        np.testing.assert_array_equal(independent_tokens, before.arrays[TOKENS][:])
+        assert _assignment_oracle(before, after, records, 2)['verified']
+        broken = copy.deepcopy(journal)
+        broken[0]['parent_nodes'].reverse()
+        with pytest.raises(ValueError, match='Journal details'):
+            _history(before, after, broken, None, {})
 
 
 def test_late_block_split_refinement_and_rescue(tmp_path):
@@ -191,6 +207,17 @@ def test_frames_exact_sparse_high_ids_and_dense_fallback(tmp_path, mode):
         rows = np.array([2047, 0, 17, 0, 1024])
         np.testing.assert_array_equal(with_reader.gather(rows), values[rows])
         assert with_reader.cached_bytes <= 4096
+        from types import SimpleNamespace
+
+        from tools.curation_output_contract import _history_tokens
+
+        oracle_source = SimpleNamespace(
+            path=tmp_path,
+            n_spikes=n,
+            parent_history={**catalog, 'version': 2},
+            arrays={name: np.load(tmp_path / name, mmap_mode='r') for name in anchors},
+        )
+        np.testing.assert_array_equal(_history_tokens(oracle_source, 13, 1900), values[13:1900])
         assert (tmp_path / PACK).stat().st_size <= (
             n * max(1, int(values.max()).bit_length()) + 7
         ) // 8
@@ -352,7 +379,13 @@ def test_metadata_page_failure_is_atomic(tmp_path, monkeypatch):
     package = prepare_with_history(full / 'params.py', tmp_path / 'second')
     with BoundedSession(package) as session:
         session.save()
-    monkeypatch.setattr(history_tables, 'MAX_BYTES', 128)
+    persist = history_tables.persist
+
+    def limited_persist(path, catalog, **kwargs):
+        kwargs['metadata_bytes'] = 128
+        return persist(path, catalog, **kwargs)
+
+    monkeypatch.setattr(history_tables, 'persist', limited_persist)
     with pytest.raises(ValueError, match='metadata'):
         apply_curation(full / 'params.py', package, tmp_path / 'failed', keep_parent_history=True)
     assert not (tmp_path / 'failed').exists()

@@ -723,6 +723,12 @@ class BoundedSession:
         self.path = Path(dataset_path)
         if self.path.is_file():
             self.path = self.path.parent
+        # The selected history catalog is embedded in this JSON. Admit its wire
+        # container before json.load can materialize it (including validation and
+        # immutable/runtime copies); output/selected-array caps stay separate.
+        from .history_memory import wire_admission
+
+        wire_admission((self.path / MANIFEST).stat().st_size)
         self.manifest = _read_json(self.path / MANIFEST)
         manifest = self.manifest
         required = {

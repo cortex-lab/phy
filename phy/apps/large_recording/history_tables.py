@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from .history_memory import WORKING_BYTES, encoded_size, wire_admission
 from .source import hash_json
 
 PAGE_BYTES = 65536
@@ -20,8 +21,11 @@ FIELDS = (
 MAX_BYTES = 16777216
 
 
-def persist(path, catalog):
+def persist(path, catalog, *, memory_bytes=WORKING_BYTES, metadata_bytes=MAX_BYTES):
     """Finalize page hashes before binding the attachment; return its full view."""
+    from .history_memory import admission
+
+    admission(catalog, memory_bytes)
     path = Path(path)
     pages = {}
     charged = (path / 'frames.idx').stat().st_size if (path / 'frames.idx').exists() else 0
@@ -35,7 +39,7 @@ def persist(path, catalog):
             name = f'{field}-{len(entries):06d}.bin'
             (path / name).write_bytes(chunk)
             charged += len(chunk)
-            if charged > MAX_BYTES:
+            if charged > metadata_bytes:
                 raise ValueError('History metadata page budget exceeded.')
             entries.append(
                 {'file': name, 'size': len(chunk), 'sha256': hashlib.sha256(chunk).hexdigest()}
@@ -46,14 +50,20 @@ def persist(path, catalog):
     catalog['binding'] = hash_json(catalog)
     header = {k: v for k, v in catalog.items() if k not in pages}
     raw = json.dumps(header, sort_keys=True, separators=(',', ':')).encode() + b'\n'
-    if charged + len(raw) > MAX_BYTES:
+    if charged + len(raw) > metadata_bytes:
         raise ValueError('History metadata page/header budget exceeded.')
     (path / 'catalog.json').write_bytes(raw)
     return charged + len(raw)
 
 
-def hydrate(path, header):
+def hydrate(path, header, *, memory_bytes=WORKING_BYTES, metadata_bytes=MAX_BYTES):
     path = Path(path)
+    # Preflight ALL pages before opening the first; retaining earlier decoded
+    # tables while joining/decoding later tables is covered by this reservation.
+    total = input_size(header)
+    if total > metadata_bytes:
+        raise ValueError('History metadata input budget exceeded.')
+    wire_admission(total, memory_bytes)
     charged = 0
     if set(header['_tables']) - set(FIELDS):
         raise ValueError('Unknown history metadata table.')
@@ -66,7 +76,7 @@ def hydrate(path, header):
             if entry['file'] != name or not 0 < entry['size'] <= PAGE_BYTES:
                 raise ValueError('Invalid history metadata page descriptor.')
             charged += entry['size']
-            if charged > MAX_BYTES:
+            if charged > metadata_bytes:
                 raise ValueError('History metadata input budget exceeded.')
             with (path / name).open('rb') as stream:
                 raw = stream.read(entry['size'] + 1)
@@ -75,3 +85,20 @@ def hydrate(path, header):
             chunks.append(raw)
         header[field] = json.loads(b''.join(chunks))
     return header
+
+
+def input_size(header):
+    """Validate every descriptor and count wire bytes without opening pages."""
+    total = encoded_size(header)
+    if set(header['_tables']) - set(FIELDS):
+        raise ValueError('Unknown history metadata table.')
+    for field, entries in header['_tables'].items():
+        for i, entry in enumerate(entries):
+            if (
+                entry['file'] != f'{field}-{i:06d}.bin'
+                or type(entry['size']) is not int
+                or not 0 < entry['size'] <= PAGE_BYTES
+            ):
+                raise ValueError('Invalid history metadata page descriptor.')
+            total += entry['size']
+    return total

@@ -794,7 +794,7 @@ def test_gui_provenance_history_is_an_ordinary_auxiliary_file(contract_pair, rol
 
 @pytest.mark.parametrize('recursive', [False, True])
 @pytest.mark.parametrize('keep_history', [False, True])
-def test_authenticated_predecessor_v5_output_contract(tmp_path, recursive, keep_history):
+def test_authenticated_predecessor_v6_output_contract(tmp_path, recursive, keep_history):
     from phy.apps.large_recording.source import Source
     from phy.apps.large_recording.tests.test_parent_history import (
         first_round,
@@ -808,7 +808,7 @@ def test_authenticated_predecessor_v5_output_contract(tmp_path, recursive, keep_
         children = [104, 105, 106] if recursive else [104, 105]
         session.record_restore_parents(103, children, recursive=recursive)
         event = session.events[-1]
-        assert event['version'] == 5
+        assert event['version'] == 6
         session.save()
     if recursive:
         expected[(labels == 0) & (amplitudes < 4)] = 104
@@ -878,7 +878,9 @@ def test_authenticated_predecessor_v5_output_contract(tmp_path, recursive, keep_
         ('recursive', 1, 'predecessor binding'),
         ('source_revision', 'forged', 'source revision'),
         ('merge_prefix_sha256', '0' * 64, 'Journal details'),
-        ('parent_references', [{'unit': 99, 'event_index': -1}], 'merge ancestry'),
+        ('parent_references', [{'unit': 99, 'event_index': -1}], 'Journal details'),
+        ('parent_nodes', ['forged'], 'Journal details'),
+        ('origin_node', 'forged', 'Journal details'),
     ):
         journal = json.loads(original_journal)
         lineage = json.loads(original_lineage)

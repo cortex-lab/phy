@@ -1,13 +1,13 @@
 """Bounded, independently authenticated refinement frames (history format 2)."""
 
 import hashlib
-import json
 import zlib
 from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
 
+from .history_memory import admission, require
 from .source import hash_file
 
 PACK = '_phy_parent_history/frames.bin'
@@ -52,6 +52,7 @@ class FrameIndex:
                 f['start'] != row
                 or f['offset'] != offset
                 or not 0 < f['count'] <= FRAME_ROWS
+                or not 0 <= f['size'] <= f['count'] * 24 + 16
                 or not 0 <= f['width'] <= 16
             ):
                 self.close()
@@ -195,9 +196,32 @@ class HistoryReader:
     ndarray conversion is allowed only within the same explicit memory bound.
     """
 
-    def __init__(self, path, catalog, *, cache_bytes=8388608, memory_bytes=67108864):
+    def __init__(
+        self, path, catalog, *, cache_bytes=8388608, memory_bytes=67108864, reserved_bytes=0
+    ):
         import threading
 
+        frame_count = (
+            catalog['frames']['count']
+            if isinstance(catalog['frames'], dict)
+            else len(catalog['frames'])
+        )
+        if (
+            catalog['dtype'] != 'uint16'
+            or type(catalog['n_rows']) is not int
+            or catalog['n_rows'] < 0
+        ):
+            raise ValueError('History row dtype/shape mismatch.')
+        if memory_bytes <= 0 or cache_bytes < 0 or reserved_bytes < 0:
+            raise ValueError('Invalid history working/cache budget.')
+        # Reserve codec scratch and compressed input before opening resources or
+        # allocating the frame-end index. No frame is decoded during admission.
+        self.fixed_bytes = admission(
+            catalog,
+            memory_bytes,
+            reserved=cache_bytes + frame_count * 104 + reserved_bytes,
+        )
+        require(self.fixed_bytes + min(catalog['n_rows'], FRAME_ROWS) * 280 + 16, memory_bytes)
         self.lock = threading.RLock()
         self.path, self.catalog = Path(path), catalog
         self.shape = (catalog['n_rows'],)
@@ -209,30 +233,37 @@ class HistoryReader:
         self.cached_bytes = 0
         self.anchors = {}
         self.stream = (self.path / PACK).open('rb')
-        for name, digest in catalog['anchors'].items():
-            if hash_file(self.path / name) != digest:
-                self.close()
-                raise ValueError('History anchor binding mismatch.')
-            self.anchors[name] = np.load(self.path / name, mmap_mode='r').reshape(-1)
-        self.frames = (
-            FrameIndex(
-                self.path,
-                catalog['frames'],
-                len(self),
-                catalog.get('payload_bytes', catalog['frames'].get('payload_bytes')),
+        try:
+            for name, digest in catalog['anchors'].items():
+                if hash_file(self.path / name) != digest:
+                    self.close()
+                    raise ValueError('History anchor binding mismatch.')
+                self.anchors[name] = np.load(self.path / name, mmap_mode='r').reshape(-1)
+            self.frames = (
+                FrameIndex(
+                    self.path,
+                    catalog['frames'],
+                    len(self),
+                    catalog.get('payload_bytes', catalog['frames'].get('payload_bytes')),
+                )
+                if isinstance(catalog['frames'], dict)
+                else catalog['frames']
             )
-            if isinstance(catalog['frames'], dict)
-            else catalog['frames']
-        )
-        self.ends = np.array([f['start'] + f['count'] for f in self.frames], dtype=np.int64)
-        self.frame_work = max((f['count'] for f in self.frames), default=0) * 256
-        self.fixed_bytes = len(json.dumps(catalog)) * 4 + len(self.frames) * 104 + cache_bytes
-        paths = {PACK, INDEX, *catalog['anchors']}
-        self.signatures = {
-            name: self._signature((self.path / name).stat())
-            for name in paths
-            if (self.path / name).exists()
-        }
+            self.ends = np.fromiter(
+                (f['start'] + f['count'] for f in self.frames),
+                dtype=np.int64,
+                count=len(self.frames),
+            )
+            self.frame_work = max((f['count'] for f in self.frames), default=0) * 280 + 16
+            paths = {PACK, INDEX, *catalog['anchors']}
+            self.signatures = {
+                name: self._signature((self.path / name).stat())
+                for name in paths
+                if (self.path / name).exists()
+            }
+        except BaseException:
+            self.close()
+            raise
 
     @staticmethod
     def _signature(stat):
@@ -336,6 +367,8 @@ class HistoryReader:
         return result
 
     def gather(self, rows):
+        # Check before list conversion or a dtype conversion can allocate.
+        require(len(rows) * 64 + self.fixed_bytes + self.frame_work, self.memory_bytes)
         rows = np.asarray(rows, dtype=np.int64)
         if rows.ndim != 1 or np.any(rows < 0) or np.any(rows >= len(self)):
             raise ValueError('Invalid history gather rows.')
@@ -353,6 +386,10 @@ class HistoryReader:
             start, stop, step = rows.indices(len(self))
             if step == 1:
                 return self.read(start, stop)
+            require(
+                len(range(start, stop, step)) * 64 + self.fixed_bytes + self.frame_work,
+                self.memory_bytes,
+            )
             return self.gather(np.arange(start, stop, step))
         if np.isscalar(rows):
             return self.gather([rows])[0]

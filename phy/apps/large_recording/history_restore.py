@@ -1,10 +1,12 @@
 """Bounded structural certification and explicit archived partition selection."""
 
+from .history_memory import admission
 from .history_v2 import descendants, node_order
 from .source import hash_json
 
 
 def node_slots(catalog, refs=None):
+    admission(catalog)
     atoms, result = descendants(catalog), {}
     nodes = catalog['nodes']
     if refs is not None:
@@ -46,6 +48,7 @@ def certified_slots(catalog, expression):
     """
     from .parent_history import unit_trees, validate_expression
 
+    admission(catalog)
     kind = expression['kind']
     if kind == 'source':
         return set(unit_trees(catalog)[str(expression['unit'])]['tokens'])

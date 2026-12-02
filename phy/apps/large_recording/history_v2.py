@@ -5,7 +5,6 @@ independent compact frames; there is no dense full-source staging assignment.
 """
 
 import copy
-import json
 import os
 import shutil
 from pathlib import Path
@@ -13,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from .history_frames import FRAME_ROWS, PACK, FrameWriter, HistoryReader
+from .history_memory import admission, encoded_size, wire_admission
 from .source import close_array, hash_file, hash_json
 
 MAX_DEPTH = 1024
@@ -22,7 +22,7 @@ MAX_METADATA = 16777216
 
 
 def _size(value):
-    return len(json.dumps(value, sort_keys=True, separators=(',', ':')).encode())
+    return encoded_size(value)
 
 
 def ordered(records, dependencies):
@@ -61,6 +61,7 @@ def node_order(nodes):
 
 def descendants(catalog):
     """Resolve atom descendants once, bounded by the authenticated metadata cap."""
+    admission(catalog)
     atoms = catalog['atoms']
     result = {}
     slots = {atom: i for i, atom in enumerate(catalog['frontier'])}
@@ -80,6 +81,7 @@ def descendants(catalog):
 
 def trees(catalog):
     """Bounded compatibility view for legacy semantic interpreters (not persisted)."""
+    admission(catalog)
     sets = descendants(catalog)
     built = {}
     charged = 0
@@ -108,13 +110,17 @@ def trees(catalog):
     return {u: built[ref] for u, ref in catalog['roots'].items()}
 
 
-def validate(catalog, identity, revision, n_rows):
-    value = copy.deepcopy(catalog)
-    binding = value.pop('binding', None)
-    if binding != hash_json(value) or _size(catalog) > MAX_METADATA:
+def validate(
+    catalog, identity, revision, n_rows, *, memory_bytes=67108864, metadata_bytes=MAX_METADATA
+):
+    admission(catalog, memory_bytes)
+    value = {k: v for k, v in catalog.items() if k != 'binding'}
+    binding = catalog.get('binding')
+    if binding != hash_json(value) or _size(catalog) > metadata_bytes:
         raise ValueError('Parent history binding/metadata budget mismatch.')
     if (
         catalog['version'] != 2
+        or catalog['dtype'] != 'uint16'
         or catalog['coordinate_identity'] != identity
         or catalog['revision'] != revision
         or catalog['n_rows'] != n_rows
@@ -253,16 +259,19 @@ class CumulativeWriter:
         max_atoms=MAX_RECORDS,
         memory_bytes=67108864,
         reserved_bytes=0,
+        metadata_bytes=MAX_METADATA,
     ):
         from .runtime import SemanticState
 
         self.source, self.session, self.stage = source, session, Path(stage)
+        self.metadata_bytes = metadata_bytes
         self.max_atoms = min(max_atoms, MAX_RECORDS)
         self.max_bytes, self.memory_bytes = max_bytes, memory_bytes
         # All codec memory and current metadata share the explicit working cap.
-        if memory_bytes < MAX_METADATA + 4096:
+        if memory_bytes < self.metadata_bytes + 4096:
             raise ValueError('Parent history batch/membership memory budget exceeded.')
-        self.batch_size = min(source.batch_size, FRAME_ROWS, (memory_bytes - MAX_METADATA) // 256)
+        self.batch_size = min(source.batch_size, FRAME_ROWS, (memory_bytes // 2) // 512)
+        self.row_reserve = self.batch_size * 512 + 8388608
         if shutil.disk_usage(stage).free < max(4096, reserved_bytes):
             raise ValueError('Parent history disk budget exceeded.')
         self.atoms, self.nodes, self.rounds = {}, {}, []
@@ -274,6 +283,11 @@ class CumulativeWriter:
         self.node_ids = {}
         self.new_leaves = []
         prior = session.parent_history
+        wire_admission(_size([prior, session.events]), memory_bytes, reserved=self.row_reserve)
+        if prior and prior['version'] == 2:
+            admission(prior, memory_bytes, reserved=self.metadata_bytes)
+        else:
+            wire_admission(_size(prior), memory_bytes, reserved=self.metadata_bytes)
         state = SemanticState.initial(session)
         if prior and prior['version'] == 2:
             self.atoms = copy.deepcopy(prior['atoms'])
@@ -388,7 +402,7 @@ class CumulativeWriter:
         self.frames = FrameWriter(
             self.stage / PACK,
             max_bytes=max_bytes,
-            metadata_reserve=MAX_METADATA,
+            metadata_reserve=self.metadata_bytes,
             memory_bytes=memory_bytes,
         )
         self._check_budget()
@@ -415,12 +429,24 @@ class CumulativeWriter:
         )
         if edges > MAX_EDGES:
             raise ValueError('History graph edge budget exceeded.')
-        if size + len(self.retained_nodes) * 512 > MAX_METADATA:
+        # Includes prior catalog still held by the session, writer copies,
+        # runtime state and finalization serialization. Reserve one bounded atom
+        # insertion before mutating; membership sets are at most leaves*atoms.
+        wire_admission(
+            size + _size(self.session.parent_history) + 4096,
+            self.memory_bytes,
+            reserved=self.row_reserve
+            + 2048 * max(1, len(self.new_leaves)) * (len(self.atoms) + 1),
+        )
+        if size + len(self.retained_nodes) * 512 > self.metadata_bytes:
             raise ValueError('Parent history metadata budget exceeded.')
 
     def _atom(self, key, parent=None, decision=None):
         if key in self.keys:
             return self.keys[key]
+        self._check_budget()
+        if len(self.atoms) >= self.max_atoms:
+            raise ValueError('Parent history atom/node budget exceeded.')
         depth = self.depths.get(parent, 0) + (parent is not None)
         if depth > MAX_DEPTH:
             raise ValueError('History refinement depth exceeded.')
@@ -458,8 +484,16 @@ class CumulativeWriter:
             self.session.parent_history['binding'] if self.session.parent_history else None
         )
         records = dict(self.pending)
+        source_members = {}
         for ref, expression in self.new_leaves:
-            if records[ref]['birth_event'] < 0:
+            if records[ref]['birth_event'] < 0 and expression['kind'] == 'source':
+                source_members.setdefault(expression['unit'], []).append(ref)
+        if source_members:
+            for i, unit in enumerate(old):
+                for ref in source_members.get(int(unit), ()):
+                    self.members[ref].add(atoms[i])
+        for ref, expression in self.new_leaves:
+            if records[ref]['birth_event'] < 0 and expression['kind'] != 'source':
                 memo.clear()
                 mask = _membership_mask(expression, old, batch, memo)
                 self.members[ref].update(atoms[i] for i in np.flatnonzero(mask))
@@ -504,6 +538,7 @@ class CumulativeWriter:
     def finish(self, revision):
         from .curation import _digest
 
+        self._check_budget()
         self.frames.close()
         if any(self.atoms[a]['children'] for a in self.frontier):
             raise ValueError('History emitted a non-final refinement key.')
@@ -548,14 +583,15 @@ class CumulativeWriter:
                 'graph_nodes': MAX_RECORDS,
                 'graph_edges': MAX_EDGES,
                 'split_depth': MAX_DEPTH,
-                'metadata_bytes': MAX_METADATA,
+                'metadata_bytes': self.metadata_bytes,
                 'working_bytes': self.memory_bytes,
                 'disk_bytes': self.max_bytes,
                 'selected_bytes': 67108864,
             },
             'admission': {
                 'mode': 'bounded_actual_bytes',
-                'dense_upper_bytes': (self.source.n_spikes * 16 + 7) // 8 + MAX_METADATA,
+                'working_model': 'conservative-python-representations-v1',
+                'dense_upper_bytes': (self.source.n_spikes * 16 + 7) // 8 + self.metadata_bytes,
             },
             'coordinate_identity': self.source.identity,
             'revision': revision,
@@ -581,6 +617,7 @@ class CumulativeWriter:
             },
             'tokens_sha256': hash_file(self.stage / PACK),
         }
+        admission(catalog, self.memory_bytes, reserved=self.row_reserve)
         sets = descendants(catalog)
         for ref, record in self.pending:
             record = copy.deepcopy(record)
@@ -605,17 +642,37 @@ class CumulativeWriter:
             if isinstance(record.get('origin_reference'), dict)
         }
         self.rounds[-1]['output_roots'] = catalog['roots']
+        admission(catalog, self.memory_bytes, reserved=self.row_reserve)
         catalog['equivalence'] = equivalence_index(catalog)
         catalog['binding'] = hash_json(catalog)
-        validate(catalog, self.source.identity, revision, self.source.n_spikes)
+        validate(
+            catalog,
+            self.source.identity,
+            revision,
+            self.source.n_spikes,
+            memory_bytes=self.memory_bytes,
+            metadata_bytes=self.metadata_bytes,
+        )
         if _size(catalog) + catalog['payload_bytes'] > self.max_bytes:
             raise ValueError('Parent history disk budget exceeded at finalization.')
         from .history_tables import persist
 
-        metadata_bytes = persist(self.stage / '_phy_parent_history', catalog)
+        metadata_bytes = persist(
+            self.stage / '_phy_parent_history',
+            catalog,
+            memory_bytes=self.memory_bytes,
+            metadata_bytes=self.metadata_bytes,
+        )
         if metadata_bytes + catalog['payload_bytes'] > self.max_bytes:
             raise ValueError('Parent history disk budget exceeded after metadata paging.')
-        validate(catalog, self.source.identity, revision, self.source.n_spikes)
+        validate(
+            catalog,
+            self.source.identity,
+            revision,
+            self.source.n_spikes,
+            memory_bytes=self.memory_bytes,
+            metadata_bytes=self.metadata_bytes,
+        )
         for path in (self.stage / '_phy_parent_history').iterdir():
             with path.open('r+b') as stream:
                 os.fsync(stream.fileno())
