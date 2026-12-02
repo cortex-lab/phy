@@ -1,7 +1,13 @@
-import gc, hashlib, json, subprocess, types
+import gc
+import hashlib
+import json
+import subprocess
+import types
 from pathlib import Path
 from time import perf_counter
+
 import numpy as np
+
 from phy.apps.large_recording import correlograms as current
 from phy.apps.large_recording.correlogram_graph import build_pair_graph
 
