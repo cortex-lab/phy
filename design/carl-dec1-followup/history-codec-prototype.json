@@ -1,0 +1,279 @@
+{
+  "limitation": "Bounded codec prototype, not a production history implementation.\n\nUses real template/unit ordering with synthetic merges/splits. Reports total\npayload+32-byte block headers; excludes a production catalog and authentication.\nNo extrapolation to Carl's full history size is justified.\n",
+  "range": [
+    100000000,
+    100500000
+  ],
+  "source_stats_before": {
+    "/home/cyrille/GIT/IBL/phy-data/carl/aind-b1b0782a-b3ea-4f34-81d7-b3c6e36452b3/phy/experiment1_AmplifierData_recording1_group0/spike_clusters.npy": [
+      66306,
+      209881883,
+      3757804664,
+      1792864023213629972,
+      1792864023215629986
+    ],
+    "/home/cyrille/GIT/IBL/phy-data/carl/aind-b1b0782a-b3ea-4f34-81d7-b3c6e36452b3/phy/experiment1_AmplifierData_recording1_group0/spike_templates.npy": [
+      66306,
+      209881884,
+      3757804664,
+      1792864100194169128,
+      1792864100196169142
+    ],
+    "/home/cyrille/GIT/IBL/phy-data/carl/aind-b1b0782a-b3ea-4f34-81d7-b3c6e36452b3/phy/experiment1_AmplifierData_recording1_group0/amplitudes.npy": [
+      66306,
+      209881881,
+      1878902396,
+      1792863925849947287,
+      1792863925852947309
+    ]
+  },
+  "slice_sha256": {
+    "spike_clusters.npy": "170ba5d2509c956fb7c78d64633771d9aff5bc7de9760343cd93d1a97f41743b",
+    "spike_templates.npy": "170ba5d2509c956fb7c78d64633771d9aff5bc7de9760343cd93d1a97f41743b",
+    "amplitudes.npy": "17bccd6f78f7b7d913911e7e4dea7478ab20fbaa4580c35d589e4dafcfbed9ce"
+  },
+  "code_sha256": "8a3d388bb5a6df16bf1f44672be35e3e455cd852ba587b396bfd6e10382aac86",
+  "runs": [
+    {
+      "synthetic_split_fraction": 0.0,
+      "anchor": "templates",
+      "block_rows": 65536,
+      "rows": 500000,
+      "dense_token_bytes": 1000000,
+      "encoded_bytes": 17424,
+      "modes": [
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1"
+      ],
+      "encode_seconds": 0.1985344410641119,
+      "decode_seconds": 0.05639480799436569,
+      "exact": true
+    },
+    {
+      "synthetic_split_fraction": 0.0,
+      "anchor": "templates",
+      "block_rows": 262144,
+      "rows": 500000,
+      "dense_token_bytes": 1000000,
+      "encoded_bytes": 4479,
+      "modes": [
+        "exceptions-zlib1",
+        "exceptions-zlib1"
+      ],
+      "encode_seconds": 0.1843994160881266,
+      "decode_seconds": 0.04590663802810013,
+      "exact": true
+    },
+    {
+      "synthetic_split_fraction": 0.0,
+      "anchor": "merged-current-units",
+      "block_rows": 65536,
+      "rows": 500000,
+      "dense_token_bytes": 1000000,
+      "encoded_bytes": 703834,
+      "modes": [
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1"
+      ],
+      "encode_seconds": 0.12614842492621392,
+      "decode_seconds": 0.00779941794462502,
+      "exact": true
+    },
+    {
+      "synthetic_split_fraction": 0.0,
+      "anchor": "merged-current-units",
+      "block_rows": 262144,
+      "rows": 500000,
+      "dense_token_bytes": 1000000,
+      "encoded_bytes": 702668,
+      "modes": [
+        "dense-zlib1",
+        "dense-zlib1"
+      ],
+      "encode_seconds": 0.11301571107469499,
+      "decode_seconds": 0.007631840999238193,
+      "exact": true
+    },
+    {
+      "synthetic_split_fraction": 0.01,
+      "anchor": "templates",
+      "block_rows": 65536,
+      "rows": 500000,
+      "dense_token_bytes": 1000000,
+      "encoded_bytes": 23887,
+      "modes": [
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1"
+      ],
+      "encode_seconds": 0.18263514805585146,
+      "decode_seconds": 0.03192948491778225,
+      "exact": true
+    },
+    {
+      "synthetic_split_fraction": 0.01,
+      "anchor": "templates",
+      "block_rows": 262144,
+      "rows": 500000,
+      "dense_token_bytes": 1000000,
+      "encoded_bytes": 11326,
+      "modes": [
+        "exceptions-zlib1",
+        "exceptions-zlib1"
+      ],
+      "encode_seconds": 0.18376311496831477,
+      "decode_seconds": 0.031574177904985845,
+      "exact": true
+    },
+    {
+      "synthetic_split_fraction": 0.01,
+      "anchor": "merged-current-units",
+      "block_rows": 65536,
+      "rows": 500000,
+      "dense_token_bytes": 1000000,
+      "encoded_bytes": 705998,
+      "modes": [
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1"
+      ],
+      "encode_seconds": 0.1093768539140001,
+      "decode_seconds": 0.007749716052785516,
+      "exact": true
+    },
+    {
+      "synthetic_split_fraction": 0.01,
+      "anchor": "merged-current-units",
+      "block_rows": 262144,
+      "rows": 500000,
+      "dense_token_bytes": 1000000,
+      "encoded_bytes": 704751,
+      "modes": [
+        "dense-zlib1",
+        "dense-zlib1"
+      ],
+      "encode_seconds": 0.11103141692001373,
+      "decode_seconds": 0.007740542991086841,
+      "exact": true
+    },
+    {
+      "synthetic_split_fraction": 0.5,
+      "anchor": "templates",
+      "block_rows": 65536,
+      "rows": 500000,
+      "dense_token_bytes": 1000000,
+      "encoded_bytes": 253792,
+      "modes": [
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1",
+        "exceptions-zlib1"
+      ],
+      "encode_seconds": 0.1897990209981799,
+      "decode_seconds": 0.03383988607674837,
+      "exact": true
+    },
+    {
+      "synthetic_split_fraction": 0.5,
+      "anchor": "templates",
+      "block_rows": 262144,
+      "rows": 500000,
+      "dense_token_bytes": 1000000,
+      "encoded_bytes": 197124,
+      "modes": [
+        "exceptions-zlib1",
+        "exceptions-zlib1"
+      ],
+      "encode_seconds": 0.19237566401716322,
+      "decode_seconds": 0.033639063010923564,
+      "exact": true
+    },
+    {
+      "synthetic_split_fraction": 0.5,
+      "anchor": "merged-current-units",
+      "block_rows": 65536,
+      "rows": 500000,
+      "dense_token_bytes": 1000000,
+      "encoded_bytes": 743944,
+      "modes": [
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1",
+        "dense-zlib1"
+      ],
+      "encode_seconds": 0.11258917395025492,
+      "decode_seconds": 0.008492936962284148,
+      "exact": true
+    },
+    {
+      "synthetic_split_fraction": 0.5,
+      "anchor": "merged-current-units",
+      "block_rows": 262144,
+      "rows": 500000,
+      "dense_token_bytes": 1000000,
+      "encoded_bytes": 741787,
+      "modes": [
+        "dense-zlib1",
+        "dense-zlib1"
+      ],
+      "encode_seconds": 0.114427600055933,
+      "decode_seconds": 0.008434421033598483,
+      "exact": true
+    }
+  ],
+  "source_stats_after": {
+    "/home/cyrille/GIT/IBL/phy-data/carl/aind-b1b0782a-b3ea-4f34-81d7-b3c6e36452b3/phy/experiment1_AmplifierData_recording1_group0/spike_clusters.npy": [
+      66306,
+      209881883,
+      3757804664,
+      1792864023213629972,
+      1792864023215629986
+    ],
+    "/home/cyrille/GIT/IBL/phy-data/carl/aind-b1b0782a-b3ea-4f34-81d7-b3c6e36452b3/phy/experiment1_AmplifierData_recording1_group0/spike_templates.npy": [
+      66306,
+      209881884,
+      3757804664,
+      1792864100194169128,
+      1792864100196169142
+    ],
+    "/home/cyrille/GIT/IBL/phy-data/carl/aind-b1b0782a-b3ea-4f34-81d7-b3c6e36452b3/phy/experiment1_AmplifierData_recording1_group0/amplitudes.npy": [
+      66306,
+      209881881,
+      1878902396,
+      1792863925849947287,
+      1792863925852947309
+    ]
+  },
+  "source_unchanged": true,
+  "peak_rss_bytes": 65875968
+}
