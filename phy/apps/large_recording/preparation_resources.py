@@ -48,6 +48,11 @@ class PreparationPlan:
         return asdict(self) | {'required_memory_bytes': self.memory_bytes}
 
 
+def graph_resident_bytes(pairs):
+    """Parent graph, configuration copies and Python row/tuple representations."""
+    return np.asarray(pairs).nbytes * 3 + len(pairs) * 160
+
+
 def plan_preparation(
     manifest,
     pairs=(),
@@ -142,6 +147,7 @@ def plan_preparation(
         + cache
         + metadata
         + resident_bytes
+        + graph_resident_bytes(pairs)
         + bins * 32
         + min(16 * 1048576, bins * 8)
         + 65536

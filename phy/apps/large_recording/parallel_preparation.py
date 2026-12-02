@@ -262,6 +262,7 @@ class PreparationContext:
         self.rp_batch_size = self.plan.batch_size
         self.rp_component_rows = self.plan.component_rows
         if rp_memory_bytes is not None:
+            from .preparation_resources import graph_resident_bytes
             from .refractory_resources import plan_parallel_refractory_summaries
 
             rp = plan_parallel_refractory_summaries(
@@ -273,7 +274,8 @@ class PreparationContext:
                 bitmap=bitmap,
                 resident_bytes=sum(
                     getattr(source, name, np.empty(0)).nbytes for name in ('edges', 'exposure')
-                ),
+                )
+                + graph_resident_bytes(pairs),
             )
             self.rp_batch_size, self.rp_component_rows = rp.batch_size, rp.component_rows
             self.plan = replace(self.plan, rp_peak=rp.rp_peak)

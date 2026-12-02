@@ -291,9 +291,9 @@ while existing events retain their original meaning on reopen and replay.
 An earlier equivalent partition is an explicit choice, separate from normal
 immediate-parent restoration. For example, reassembling the membership of an old
 `A + B` merge through a new `X + Y` merge leaves `X` and `Y` as the normal parents.
-The Supervisor API `earlier_parent_partitions(target)` lists certified alternatives;
-`restore_earlier_parents(target, origin_node)` restores the chosen alternative's
-immediate parents as one undoable action. Equality must be certified by exact
+Choose **Restore earlier parents…** to select a certified alternative
+partition and restore its immediate parents as one undoable action.
+**Restore ancestor components in Merge Mode** explicitly expands nested merge levels. Equality must be certified by exact
 source membership (or a bounded structural proof from complete recorded
 partitions), never by matching sample counts or retained evidence. A new predicate
 cut without such proof has no earlier-partition choice: export with retained

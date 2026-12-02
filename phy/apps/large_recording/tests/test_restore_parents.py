@@ -432,7 +432,7 @@ def test_recursive_restore_flattens_merges_and_stops_at_split_boundaries(tmp_pat
         assert index == 2 and list(groups) == [101, 1, 2]
         assert session.restore_parent_counts(103, recursive=True) == {101: None, 1: 3, 2: 3}
         event = session.preflight_restore_parents(103, [104, 105, 106], recursive=True)
-        assert event['version'] == 4
+        assert event['version'] == 6
         assert event['parent_references'] == [
             {'unit': 101, 'event_index': 0},
             {'unit': 1, 'event_index': -1},
@@ -477,16 +477,29 @@ def test_v3_restores_immediate_parents_while_v4_restores_all_recorded_leaves(tmp
         session.record_merge([0, 1], 100)
         session.record_merge([100, 2], 101)
         legacy = session.preflight_restore_parents(101, [102, 103])
-        assert legacy['version'] == 3 and 'parent_references' not in legacy
+        # Construct the historical v3 wire event explicitly; new actions use v6.
+        for field in (
+            'parent_references',
+            'partition_binding',
+            'recursive',
+            'origin_node',
+            'parent_nodes',
+        ):
+            legacy.pop(field)
+        legacy['version'] = 3
+        assert 'parent_references' not in legacy
         session._append(legacy)
         assert session.restored_parent_ids == {102: 100, 103: 2}
         assert list(session.restore_parent_groups(102, recursive=True)[1]) == [0, 1]
         session.record_merge([102, 103], 104)
         recursive = session.preflight_restore_parents(104, [105, 106, 107], recursive=True)
+        for field in ('partition_binding', 'recursive', 'origin_node', 'parent_nodes'):
+            recursive.pop(field)
+        recursive['version'] = 4
         before = session.snapshot()
         broken = deepcopy(recursive)
         broken['parent_references'][0]['unit'] = 99
-        with pytest.raises(ValueError, match='parent references'):
+        with pytest.raises(ValueError, match='parent references|identities'):
             session._append(broken)
         assert session.events == before['events']
         np.testing.assert_array_equal(session.assignments, before['assignments'])
@@ -504,11 +517,11 @@ def test_recursive_native_restore_is_one_undoable_action(tmp_path):
         supervisor.merge([100, 2], to=101)
         supervisor.label('group', 'mua', [99])
         before = controller.bounded_session.snapshot()
-        out = supervisor.restore_parents(101)
+        out = supervisor.restore_parents_recursive(101)
         assert out.added == [102, 103, 104]
         assert supervisor.parent_origins == {102: 0, 103: 1, 104: 2}
         assert supervisor.selected_merge == out.added
-        assert controller.bounded_session.events[-1]['version'] == 4
+        assert controller.bounded_session.events[-1]['version'] == 6
         assert len(controller.bounded_session.events) == len(before['events']) + 1
         supervisor.undo()
         assert controller.bounded_session.events == before['events']
@@ -567,7 +580,7 @@ def test_recursive_restore_over_sixteen_leaves_and_repeated_aliases():
     np.testing.assert_array_equal(project_assignments(original, events), np.repeat(children, 2))
     broken = deepcopy(events)
     broken[-1]['parent_references'][0]['unit'] = False
-    with pytest.raises(ValueError, match='parent references'):
+    with pytest.raises(ValueError, match='parent references|identities'):
         interpret_events(units, {}, broken)
     events.append(
         {
@@ -665,7 +678,7 @@ def test_recursive_native_restore_rejects_hidden_zero_evidence_leaf(tmp_path):
         )
         before = session.snapshot()
         with pytest.raises(ValueError, match='no retained evidence'):
-            supervisor.restore_parents(101)
+            supervisor.restore_parents_recursive(101)
         assert session.events == before['events']
         np.testing.assert_array_equal(supervisor.clustering.spike_clusters, before['assignments'])
     finally:
