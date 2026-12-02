@@ -134,6 +134,8 @@ def migrate_parent_history(
                 retained_nodes.append(node)
                 node_runtime[key] = imported
                 return imported
+            if len(nodes) >= MAX_RECORDS:
+                raise ValueError('Migration compilation record budget exceeded.')
             parts = None if node.parts is None else [register(p, evidence) for p in node.parts]
             ref = imported or round_id + ':n:' + str(len(nodes))
             retained_nodes.append(node)
@@ -168,6 +170,21 @@ def migrate_parent_history(
             journals.append(journal)
             lineage_path = source.path / '_phy_curation_lineage.json'
             lineage = json.loads(lineage_path.read_text()) if lineage_path.exists() else {}
+            # Admit runtime nodes/edges before SemanticState allocates another
+            # forest. Input sorting metadata may contain many empty units.
+            new_nodes = len(source.unit_ids)
+            new_edges = 0
+            for event in journal:
+                if event['operation'] == 'merge':
+                    new_nodes += 1
+                    new_edges += len(event['parents'])
+                elif event['operation'] in ('threshold_split', 'restore_parents'):
+                    new_nodes += len(event['children'])
+                    new_edges += len(event['children'])
+            require(
+                ancestor_work + (len(nodes) + new_nodes) * 4096 + new_edges * 512,
+                memory_bytes,
+            )
             session = SimpleNamespace(
                 parent_history=source.parent_history,
                 unit_ids=source.unit_ids,

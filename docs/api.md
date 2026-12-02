@@ -10217,6 +10217,15 @@ Remove staged clusters entirely from the active Merge selection.
 
 ---
 
+#### Supervisor.earlier_parent_partitions
+
+
+**`Supervisor.earlier_parent_partitions(self, target, *, max_bytes=67108864)`**
+
+Exact bounded choices from ordinary, complete recorded row partitions.
+
+---
+
 #### Supervisor.filter
 
 
@@ -10415,15 +10424,33 @@ Reset the wizard.
 
 ---
 
+#### Supervisor.restore_earlier_parents
+
+
+**`Supervisor.restore_earlier_parents(self, target, origin_node, **kwargs)`**
+
+Apply an explicit exact earlier partition without changing normal parents.
+
+---
+
 #### Supervisor.restore_parents
 
 
-**`Supervisor.restore_parents(self, target=None, *, groups=None, colors=None, new_cluster_ids=None)`**
+**`Supervisor.restore_parents(self, target=None, *, groups=None, colors=None, new_cluster_ids=None, recursive=False)`**
 
-Restore earliest recorded merge components as real units in the Merge workspace.
+Restore immediate recorded merge components as real units in the Merge workspace.
 
 This is a new curation action; unrelated later edits are preserved.
 Explicit groups and IDs support validated bounded semantic commands.
+
+---
+
+#### Supervisor.restore_parents_recursive
+
+
+**`Supervisor.restore_parents_recursive(self, target=None, **kwargs)`**
+
+Explicitly flatten the recorded ancestry in one undoable action.
 
 ---
 
