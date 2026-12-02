@@ -50,7 +50,14 @@ class PreparationPlan:
 
 def graph_resident_bytes(pairs):
     """Parent graph, configuration copies and Python row/tuple representations."""
-    return np.asarray(pairs).nbytes * 3 + len(pairs) * 160
+    # Builders retain a NumPy graph, while callers may supply Python tuples.
+    # Charge a second graph during publication validation, and Python objects
+    # only when that representation is actually retained.
+    return (
+        np.asarray(pairs).nbytes * 2
+        + 256
+        + (0 if isinstance(pairs, np.ndarray) else len(pairs) * 160)
+    )
 
 
 def plan_preparation(
