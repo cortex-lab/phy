@@ -9,9 +9,9 @@ from fractions import Fraction
 
 import numpy as np
 
-from .live_summaries import _check_cancel
-from .refractory import RefractoryUnavailable, deduplicate
-from .statistics import _exclusion_sample_radius
+from .preparation_resources import check_cancel as _check_cancel
+from .preparation_resources import exclusion_radius as _exclusion_sample_radius
+from .refractory import RefractoryUnavailable
 
 try:
     from . import _correlograms as _native
@@ -146,6 +146,32 @@ class PairAccumulator:
         self.examined = self.kept = 0
         self.adaptive_splits = self.kernel_calls = 0
         self.smallest_call_rows = None
+
+    def seed_context(self, ticks, labels, cancel=None):
+        """Reset temporal state without counting context or clearing totals.
+
+        Context is earlier source rows, inclusive at the configured left lag.
+        The caller owns global-row range selection, including equal-tick order.
+        Admission and cancellation complete before any state changes.
+        """
+        ticks, labels = _ticks(ticks), np.asarray(labels)
+        if labels.shape != ticks.shape or labels.dtype.kind not in 'iu':
+            raise ValueError('Integer cluster labels must match timestamps.')
+        if len(ticks) > self.max_tail:
+            raise ValueError('Exact correlogram context exceeds row budget.')
+        if len(ticks) and np.any(ticks[1:] < ticks[:-1]):
+            raise ValueError('Context timestamps must be monotonic.')
+        dense = np.searchsorted(self.units, labels)
+        selected = dense < len(self.units)
+        selected[selected] &= self.units[dense[selected]] == labels[selected]
+        if int(selected.sum()) > self.max_tail:
+            raise ValueError('Exact correlogram context exceeds row budget.')
+        new_ticks, new_labels = ticks[selected].copy(), dense[selected].copy()
+        _check_cancel(cancel)
+        self.tail_ticks, self.tail_labels = new_ticks, new_labels
+        self.last_tick = int(ticks[-1]) if len(ticks) else -1
+
+    begin_owned_range = seed_context
 
     def _add(self, pair_ids, bins):
         indices = pair_ids * self.grid.n_bins + bins
@@ -303,37 +329,31 @@ class PairAccumulator:
 
 
 class DuplicateFilter:
-    """Resolve complete amplitude-priority components before yielding ticks."""
+    """Compatibility timestamp wrapper over the shared row resolver."""
 
     def __init__(self, sample_rate, max_component=1000000):
-        if not np.isfinite(sample_rate) or sample_rate <= 0 or max_component <= 0:
-            raise ValueError('Positive duplicate clock and component budget required.')
-        self.radius = round(0.3 * sample_rate * 1e-3)
-        self.max_component = max_component
-        self.ticks = np.empty(0, dtype=np.int64)
-        self.amplitudes = np.empty(0)
-        self.last_tick = -1
+        from .refractory import CompleteComponentResolver
+
+        if not np.isfinite(sample_rate) or sample_rate <= 0:
+            raise ValueError('Positive duplicate clock required.')
+        self.resolver = CompleteComponentResolver(round(0.3 * sample_rate * 1e-3), max_component)
+        self.radius, self.max_component = self.resolver.radius, max_component
+
+    @property
+    def ticks(self):
+        return self.resolver.ticks
+
+    @property
+    def last_tick(self):
+        return self.resolver.last_tick
+
+    @property
+    def amplitudes(self):
+        return self.resolver.scores
 
     def feed(self, ticks, amplitudes, cancel=None, *, final=False):
-        ticks, amplitudes = _ticks(ticks), np.asarray(amplitudes)
-        if amplitudes.shape != ticks.shape or amplitudes.dtype.kind not in 'fiu':
-            raise RefractoryUnavailable('Real scalar raw amplitudes required.')
-        if not np.isfinite(amplitudes).all():
-            raise RefractoryUnavailable('Nonfinite source amplitudes.')
-        if len(ticks):
-            if ticks[0] < self.last_tick or np.any(np.diff(ticks) < 0):
-                raise ValueError('Duplicate timestamps must be globally monotonic.')
-            self.last_tick = int(ticks[-1])
-        times = np.concatenate((self.ticks, ticks))
-        scores = np.concatenate((self.amplitudes, amplitudes))
-        boundaries = np.r_[0, np.flatnonzero(np.diff(times) > self.radius) + 1, len(times)]
-        if np.max(np.diff(boundaries), initial=0) > self.max_component:
-            raise RefractoryUnavailable('Exact duplicate component exceeds memory budget.')
-        stop = len(times) if final else int(boundaries[-2])
-        keep = deduplicate(times[:stop], scores[:stop], self.radius, cancel)
-        result = times[:stop][keep]
-        self.ticks, self.amplitudes = times[stop:].copy(), scores[stop:].copy()
-        return result
+        times, rows, keep = self.resolver.feed(ticks, amplitudes, cancel=cancel, final=final)
+        return times[keep]
 
 
 def merge_raw_acg(autos, crosses):
