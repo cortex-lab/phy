@@ -31,7 +31,16 @@ def source_batches(source, expressions, cancel=None, progress=None, amplitudes=F
         _check_cancel(cancel)
         stop = min(start + chunk, total)
         batch = {}
-        for name in names:
+        # Compressed history attributes have no scalar .npy file handle. Keep
+        # ordinary spike inputs on bounded pread-style reads while delegating
+        # only virtual attributes to the history decoder.
+        virtual = names - source.handles.keys()
+        if virtual:
+            reader = getattr(source, '_read_batch', None)
+            if not callable(reader):
+                raise ValueError('Required history row decoder is unavailable.')
+            batch.update(reader(virtual, start, stop))
+        for name in names - virtual:
             array = source.arrays[name]
             size = array.dtype.itemsize * (stop - start)
             handle = source.handles[name]
