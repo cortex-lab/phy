@@ -357,3 +357,50 @@ def test_default_pipeline_preserves_newer_choice_between_stages(tmp_path, monkey
     assert not (store / 'amplitude-index').exists()
     reference = json.loads(summary_store.summary_store_reference(bounded))
     assert reference['amplitude_index']['path'] == str(chosen)
+
+
+@pytest.mark.parametrize(
+    'command,module,name',
+    [
+        ('build-rp-summaries', 'refractory_store', 'build_refractory_summaries'),
+        ('build-correlogram-summaries', 'correlogram_store', 'build_correlogram_store'),
+    ],
+)
+def test_compute_cli_preserves_requested_workers_and_total_budgets(
+    tmp_path, monkeypatch, command, module, name
+):
+    import importlib
+
+    package = tmp_path / 'bounded'
+    package.mkdir()
+    calls = []
+
+    def prepare(path, **options):
+        calls.append((path, options))
+        return package / '.phy' / 'complete'
+
+    monkeypatch.setattr(
+        importlib.import_module('phy.apps.large_recording.' + module), name, prepare
+    )
+    result = CliRunner().invoke(
+        phycli,
+        [
+            command,
+            str(package),
+            '--workers',
+            '4',
+            '--memory-bytes',
+            '4294967296',
+            '--temp-bytes',
+            '4294967296',
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert len(calls) == 1
+    assert calls[0][1]['workers'] == 4
+    assert calls[0][1]['memory_bytes'] == 4294967296
+    assert calls[0][1]['temp_bytes'] == 4294967296
+    assert callable(calls[0][1]['cancel'])
+    rejected = CliRunner().invoke(phycli, [command, str(package), '--workers', '0'])
+    assert rejected.exit_code == 2
+    assert len(calls) == 1

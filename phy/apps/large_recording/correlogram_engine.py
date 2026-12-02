@@ -39,7 +39,15 @@ def source_batches(source, expressions, cancel=None, progress=None, amplitudes=F
             reader = getattr(source, '_read_batch', None)
             if not callable(reader):
                 raise ValueError('Required history row decoder is unavailable.')
-            batch.update(reader(virtual, start, stop))
+            decoded = reader(virtual, start, stop)
+            if set(decoded) != virtual or any(
+                not isinstance(value, np.ndarray)
+                or value.shape != (stop - start,)
+                or value.dtype.kind not in 'iu'
+                for value in decoded.values()
+            ):
+                raise ValueError('History row decoder returned unaligned scalar attributes.')
+            batch.update(decoded)
         for name in names - virtual:
             array = source.arrays[name]
             size = array.dtype.itemsize * (stop - start)

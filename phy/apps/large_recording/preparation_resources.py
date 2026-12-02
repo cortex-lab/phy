@@ -160,8 +160,16 @@ def plan_preparation(
         if component_rows is None
         else component_rows
     )
+    histogram = (len(pairs) + units) * grid.n_bins * 8 if grid is not None else 0
+    lookup = units * units * 16 + (len(pairs) + units) * 256
+    worker_fixed = (
+        common
+        + workers * (histogram + (histogram + 7) // 8 + lookup)
+        + (grid.n_bins * 64 if grid is not None else 0)
+        + transport
+    )
     tail_rows = (
-        max(1, min(1000000, (memory_bytes - common - transport) // (1024 * workers)))
+        max(1, min(1000000, (memory_bytes - worker_fixed) // (512 * workers)))
         if tail_rows is None
         else tail_rows
     )
@@ -172,17 +180,11 @@ def plan_preparation(
     ):
         raise ValueError('Preparation row allowances must be positive.')
     rp_peak = common + transport + counters + component_rows * 512
-    histogram = (len(pairs) + units) * grid.n_bins * 8 if grid is not None else 0
-    # Two lookups (raw graph and grouped dedup autos) per worker plus reducer.
-    lookup = units * units * 16 + (len(pairs) + units) * 256
+    # Children are reaped before parent allocation: these are disjoint phases.
     ccg_peak = (
-        (
-            common
-            + (workers + 1) * (histogram + (histogram + 7) // 8 + lookup)
-            # Public histogram validation masks and bounded row reduction/hash
-            # scratch remain charged even on unusually fine configured grids.
-            + grid.n_bins * 64
-            + workers * ((batch_size + tail_rows) * 512 + 8 * 65536)
+        max(
+            worker_fixed + workers * tail_rows * 512,
+            common + histogram + (histogram + 7) // 8 + lookup + grid.n_bins * 64,
         )
         if grid is not None
         else 0

@@ -234,6 +234,12 @@ def cli_template_describe(ctx, params_path):
     default=True,
     help='Carry verified previous-round parent partitions when available.',
 )
+@click.option(
+    '--preparation-temp-bytes',
+    type=click.IntRange(min=1),
+    default=2147483648,
+    help='Temporary disk budget for optional RP/correlogram preparation.',
+)
 @click.option('--selected-parent-history-max-bytes', type=click.IntRange(min=1), default=67108864)
 def cli_prepare_large(params_path, output_dir, valid_intervals=None, **kwargs):
     """Prepare bounded shared-window evidence and complete-sorting summaries.
@@ -278,6 +284,13 @@ def cli_prepare_large(params_path, output_dir, valid_intervals=None, **kwargs):
 @click.option('--max-bytes', type=click.IntRange(min=1), default=DEFAULT_RP_MAX_BYTES)
 @click.option('--memory-bytes', type=click.IntRange(min=1), default=DEFAULT_RP_MEMORY_BYTES)
 @click.option('--batch-size', type=click.IntRange(min=1), default=100000)
+@click.option('--workers', type=click.IntRange(min=1, max=32), default=1, show_default=True)
+@click.option(
+    '--temp-bytes',
+    type=click.IntRange(min=1),
+    default=2147483648,
+    help='Total temporary preparation disk budget, separate from the artifact budget.',
+)
 def cli_build_rp_summaries(bounded_dir, **kwargs):
     """Prepare optional exact RP counts for the original units of a bounded package."""
     from .large_recording.progress import ProgressReporter
@@ -290,7 +303,7 @@ def cli_build_rp_summaries(bounded_dir, **kwargs):
             )
     except CancelledError as error:
         raise click.ClickException('Operation cancelled.') from error
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, OverflowError) as error:
         raise click.ClickException(str(error)) from error
     click.echo(f'Prepared RP summaries: {output}')
 
@@ -303,6 +316,13 @@ def cli_build_rp_summaries(bounded_dir, **kwargs):
 @click.option('--max-pairs', type=click.IntRange(min=1), default=100000)
 @click.option('--neighbors', type=click.IntRange(min=0, max=100), default=50)
 @click.option('--batch-size', type=click.IntRange(min=1), default=100000)
+@click.option('--workers', type=click.IntRange(min=1, max=32), default=1, show_default=True)
+@click.option(
+    '--temp-bytes',
+    type=click.IntRange(min=1),
+    default=2147483648,
+    help='Total temporary preparation disk budget, separate from the artifact budget.',
+)
 def cli_build_correlogram_summaries(bounded_dir, **kwargs):
     """Prepare optional full-recording ACGs and candidate-pair CCGs."""
     from .large_recording.correlogram_store import build_correlogram_store
@@ -461,6 +481,47 @@ def cli_attach_amplitude_index(bounded_dir, index_dir):
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise click.ClickException(str(error)) from error
     click.echo(f'Attached amplitude index: {index_dir}')
+
+
+@phycli.command('migrate-parent-history')
+@click.argument('output-dir', type=click.Path(path_type=Path))
+@click.option(
+    '--ancestor',
+    'ancestor_params',
+    multiple=True,
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help='Full-sorting params.py in oldest-to-newest order; include the current sorting.',
+)
+@click.option('--batch-size', type=click.IntRange(min=1), default=65536)
+@click.option('--parent-history-max-bytes', type=click.IntRange(min=1), default=17179869184)
+@click.option('--memory-bytes', type=click.IntRange(min=1), default=67108864)
+def cli_migrate_parent_history(
+    output_dir, ancestor_params, batch_size, parent_history_max_bytes, memory_bytes
+):
+    """Backfill exact available ancestry into a NEW self-contained full sorting.
+
+    Original ancestors are read only. The history budget is separate from the
+    additional disk needed for the complete output sorting.
+    """
+    from .large_recording.history_migration import migrate_parent_history
+    from .large_recording.progress import ProgressReporter
+
+    try:
+        with ProgressReporter() as progress:
+            output = migrate_parent_history(
+                ancestor_params,
+                output_dir,
+                batch_size=batch_size,
+                max_bytes=parent_history_max_bytes,
+                memory_bytes=memory_bytes,
+                cancel=progress.check_cancelled,
+            )
+    except CancelledError as error:
+        raise click.ClickException('Operation cancelled.') from error
+    except (ValueError, OSError, OverflowError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f'Published cumulative parent history: {output}')
 
 
 @phycli.command('apply-curation')

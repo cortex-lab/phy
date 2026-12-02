@@ -690,6 +690,8 @@ class ParentInspection:
                 menu = QMenu(table.table_view)
                 menu.setToolTipsVisible(True)
                 restore = menu.addAction('Restore parents in Merge Mode')
+                recursive = menu.addAction('Restore ancestor components in Merge Mode')
+                earlier = menu.addAction('Restore earlier parents…')
                 action = menu.addAction('Inspect parents (read-only)')
                 try:
                     groups = inspection.lineage.parents(target)
@@ -708,6 +710,26 @@ class ParentInspection:
                     if 'groups' not in locals():
                         restore.setEnabled(False)
                         restore.setToolTip(str(error))
+                # Keep context-menu opening cheap. Deep expansion/equivalence
+                # proofs run only after an explicit action, with fresh validation.
+                recursive.setEnabled(restore.isEnabled())
+                recursive.setToolTip(
+                    'Expand all recorded merge levels; validate before restoration.'
+                )
+                earlier.setEnabled(
+                    callable(
+                        getattr(
+                            inspection.controller.supervisor, 'earlier_parent_partitions', None
+                        )
+                    )
+                )
+                earlier.setToolTip('Choose a certified recorded partition for this membership.')
+                recursive.triggered.connect(
+                    lambda checked=False: inspection.restore_parents_recursive(target)
+                )
+                earlier.triggered.connect(
+                    lambda checked=False: inspection.restore_earlier_parents(target)
+                )
                 restore.triggered.connect(lambda checked=False: inspection.restore_parents(target))
                 action.triggered.connect(lambda checked=False: inspection._try_show(target))
                 try:
@@ -729,6 +751,16 @@ class ParentInspection:
             name='restore_parents',
             docstring='Restore parents in Merge Mode.',
         )
+        gui.view_actions.add(
+            self.restore_parents_recursive,
+            name='restore_parents_recursive',
+            docstring='Restore all recorded ancestor components in Merge Mode.',
+        )
+        gui.view_actions.add(
+            self.restore_earlier_parents,
+            name='restore_earlier_parents',
+            docstring='Choose certified earlier merge parents.',
+        )
 
     def restore_parents(self, target=None):
         """Restore recorded parents through the native Supervisor command."""
@@ -739,6 +771,72 @@ class ParentInspection:
             logger.warning('Cannot restore merge parents: %s', error)
             if self._gui is not None:
                 self._gui.statusBar().showMessage(str(error), 10000)
+
+    def _restore_error(self, error):
+        logger.warning('Cannot restore merge parents: %s', error)
+        if self._gui is not None:
+            self._gui.statusBar().showMessage(str(error), 10000)
+
+    def _restore_target(self, target):
+        if target is not None:
+            return int(target)
+        selected = self.controller.supervisor.selected
+        if len(selected) != 1:
+            raise ValueError('Select one merged unit to restore its parents.')
+        return int(selected[0])
+
+    def restore_parents_recursive(self, target=None):
+        """Explicitly expand all available recorded merge levels."""
+        self.close_review()
+        try:
+            target = self._restore_target(target)
+            command = getattr(self.controller.supervisor, 'restore_parents_recursive', None)
+            if command is None:
+                raise ValueError('Recursive restoration is unavailable in this session.')
+            return command(target)
+        except ValueError as error:
+            self._restore_error(error)
+
+    def _earlier_partitions(self, target):
+        command = getattr(self.controller.supervisor, 'earlier_parent_partitions', None)
+        return command(target) if callable(command) else []
+
+    def restore_earlier_parents(self, target=None):
+        """Choose an exact archived partition; the Supervisor revalidates it."""
+        from phy.gui.qt import QInputDialog
+
+        self.close_review()
+        try:
+            target = self._restore_target(target)
+            choices = self._earlier_partitions(target)
+            if not choices:
+                raise ValueError('No certified earlier partition for this membership.')
+            session = getattr(self.controller, 'bounded_session', None)
+            catalog = getattr(session, 'parent_history', None) or {}
+            rounds = {r['id']: i + 1 for i, r in enumerate(catalog.get('rounds', []))}
+            labels = []
+            for i, choice in enumerate(choices):
+                parents = ' + '.join(str(p['unit']) for p in choice['parents'])
+                round_number = rounds.get(choice.get('round'))
+                origin = f'Round {round_number}' if round_number else 'Recorded merge'
+                labels.append(f'{i + 1}. {origin}: {parents}')
+            label, accepted = QInputDialog.getItem(
+                self._gui,
+                'Restore earlier parents',
+                f'Choose the recorded parent partition for unit {target}:',
+                labels,
+                0,
+                False,
+            )
+            if not accepted:
+                return
+            if label not in labels:
+                raise ValueError('The selected earlier partition is unavailable.')
+            origin_node = choices[labels.index(label)]['node']
+            # Never trust a menu snapshot after another action changed membership.
+            return self.controller.supervisor.restore_earlier_parents(target, origin_node)
+        except ValueError as error:
+            self._restore_error(error)
 
     def _try_show(self, target):
         try:

@@ -53,3 +53,27 @@ def test_virtual_reader_is_required_instead_of_fabricating_rows(tmp_path, monkey
         monkeypatch.setattr(reader, '_read_batch', None, raising=False)
         with pytest.raises(ValueError, match='history row decoder'):
             list(source_batches(reader, {0: {'kind': 'source', 'unit': 0}}))
+
+
+@pytest.mark.parametrize('bad', ['column', 'short', 'coverage', 'floating'])
+def test_virtual_decoder_cannot_broadcast_or_truncate_row_membership(tmp_path, monkeypatch, bad):
+    _, package = make_package(tmp_path)
+    with LiveSummaryEngine(package, batch_size=2) as reader:
+        open_source = reader._open
+        virtual = '_virtual_history_slot'
+        monkeypatch.setattr(reader, '_required', lambda expression: {virtual})
+        monkeypatch.setattr(
+            reader,
+            '_open',
+            lambda names, cancel, progress: open_source(names - {virtual}, cancel, progress),
+        )
+
+        def malformed(names, start, stop):
+            values = np.zeros((stop - start, 1) if bad == 'column' else (1,), dtype=np.uint16)
+            if bad == 'floating':
+                values = np.zeros(stop - start, dtype=np.float64)
+            return {} if bad == 'coverage' else {virtual: values}
+
+        monkeypatch.setattr(reader, '_read_batch', malformed, raising=False)
+        with pytest.raises(ValueError, match='unaligned scalar attributes'):
+            list(source_batches(reader, {0: {'kind': 'source', 'unit': 0}}))

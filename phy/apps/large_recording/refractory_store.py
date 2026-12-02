@@ -6,6 +6,7 @@ import os
 import shutil
 import tempfile
 from collections import OrderedDict
+from contextlib import ExitStack, nullcontext
 from io import BytesIO
 from pathlib import Path
 
@@ -122,6 +123,10 @@ def build_refractory_summaries(
     batch_size=100000,
     cancel=None,
     progress=None,
+    *,
+    workers=1,
+    temp_bytes=2147483648,
+    context=None,
 ):
     """Publish original-unit counters atomically, independently of row stores.
 
@@ -130,17 +135,29 @@ def build_refractory_summaries(
     components, source batches and serialization. No display curves are built.
     Existing artifacts are never overwritten. The package survives failure.
     """
+    from .streaming import worker_count
+
+    worker_count(workers)
+    if temp_bytes <= 0:
+        raise ValueError('RP temporary disk budget must be positive.')
     output = Path(package_path) / '.phy' / 'refractory-summaries'
     if output.exists():
         raise ValueError(f'RP summaries already exist: {output}.')
     if min(max_bytes, memory_bytes, batch_size) <= 0:
         raise ValueError('RP budgets must be positive.')
-    with LiveSummaryEngine(
-        package_path,
-        source_dir=source_dir,
-        batch_size=batch_size,
-        max_bytes=memory_bytes,
-    ) as source:
+    with ExitStack() as stack:
+        source = stack.enter_context(
+            nullcontext(context.source)
+            if context is not None
+            else LiveSummaryEngine(
+                package_path,
+                source_dir=source_dir,
+                batch_size=batch_size,
+                max_bytes=memory_bytes,
+            )
+        )
+        if source.path.resolve() != Path(package_path).resolve():
+            raise ValueError('Preparation context belongs to a different package.')
         m = source.manifest
         plan = plan_refractory_summaries(
             m,
@@ -163,7 +180,26 @@ def build_refractory_summaries(
             raise OSError(f'RP summaries need {plan.disk_bytes} bytes of free disk space.')
         temporary = Path(tempfile.mkdtemp(prefix='.rp-building-', dir=output.parent))
         try:
-            results = _prepare_counters(source, plan, geometry, cancel, progress)
+            if context is not None:
+                if context.plan.workers != workers or context.plan.rp_peak > memory_bytes:
+                    raise ValueError('RP preparation context exceeds worker/memory admission.')
+                results = context.counters()
+            elif workers != 1:
+                from .parallel_preparation import prepare_refractory_counters
+
+                results = prepare_refractory_counters(
+                    source,
+                    plan,
+                    geometry,
+                    cancel,
+                    progress,
+                    workers=workers,
+                    memory_bytes=memory_bytes,
+                    temp_bytes=temp_bytes,
+                    batch_size=batch_size,
+                )
+            else:
+                results = _prepare_counters(source, plan, geometry, cancel, progress)
             catalog = {'binding': refractory_binding(source), 'units': {}}
             for index, (unit, result) in enumerate(results):
                 _check_cancel(cancel)
@@ -177,6 +213,8 @@ def build_refractory_summaries(
                         os.fsync(stream.fileno())
                     item.update(file=filename, sha256=hash_file(temporary / filename))
                 catalog['units'][str(unit)] = item
+            if context is not None:
+                catalog['preparation'] = context.stats.copy()
             _atomic_json(temporary / 'index.json', catalog)
             if sum(p.stat().st_size for p in temporary.iterdir()) > max_bytes:
                 raise ValueError('RP summaries exceed disk budget.')

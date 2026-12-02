@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Event, Thread
@@ -236,6 +237,7 @@ class PreparationContext:
         cancel=None,
         progress=None,
         geometry=None,
+        rp_memory_bytes=None,
     ):
         self.geometry = geometry
         self.source, self.pairs, self.grid = source, pairs, grid
@@ -257,6 +259,24 @@ class PreparationContext:
                 getattr(source, name, np.empty(0)).nbytes for name in ('edges', 'exposure')
             ),
         )
+        self.rp_batch_size = self.plan.batch_size
+        self.rp_component_rows = self.plan.component_rows
+        if rp_memory_bytes is not None:
+            from .refractory_resources import plan_parallel_refractory_summaries
+
+            rp = plan_parallel_refractory_summaries(
+                source.manifest,
+                workers=workers,
+                memory_bytes=rp_memory_bytes,
+                temp_bytes=temp_bytes,
+                batch_size=batch_size,
+                bitmap=bitmap,
+                resident_bytes=sum(
+                    getattr(source, name, np.empty(0)).nbytes for name in ('edges', 'exposure')
+                ),
+            )
+            self.rp_batch_size, self.rp_component_rows = rp.batch_size, rp.component_rows
+            self.plan = replace(self.plan, rp_peak=rp.rp_peak)
         self.memory_bytes = memory_bytes
         self.temporary_parent = temporary_parent
         self.directory, self.arrays, self.bitmap = None, None, None
@@ -393,7 +413,7 @@ class PreparationContext:
             groups[owner].append(unit)
             loads[owner] += counts[unit]
         ownership = {u: w for w, group in enumerate(groups) for u in group}
-        component_per_unit = max(1, p.component_rows // max(1, len(units)))
+        component_per_unit = max(1, self.rp_component_rows // max(1, len(units)))
         minimal_manifest = {k: m[k] for k in ('sample_rate', 'num_samples', 'valid_intervals')}
         from .refractory import RefractoryGeometry
 
@@ -432,6 +452,8 @@ class PreparationContext:
                         units=sorted(group),
                         component_per_unit=component_per_unit,
                         emit_decisions=bool(bitmap),
+                        batch_size=self.rp_batch_size,
+                        frame_bytes=max(65536, self.rp_batch_size * PACKED.itemsize + 65536),
                     ),
                     self.cancel,
                 )
@@ -453,11 +475,11 @@ class PreparationContext:
                 else:
                     raise ValueError('Missing or repeated preparation acknowledgement.')
 
-        for batch_id, start in enumerate(range(0, m['num_spikes'], p.batch_size)):
+        for batch_id, start in enumerate(range(0, m['num_spikes'], self.rp_batch_size)):
             check_cancel(self.cancel)
             if start != covered:
                 raise ValueError('Noncontiguous preparation producer coverage.')
-            stop = min(start + p.batch_size, m['num_spikes'])
+            stop = min(start + self.rp_batch_size, m['num_spikes'])
             ticks = self.arrays.read('spike_times.npy', start, stop)
             labels = self.arrays.read('spike_clusters.npy', start, stop)
             if (
@@ -703,7 +725,20 @@ class PreparationContext:
             raise ValueError('Incomplete CCG ownership ledger.')
         for worker in self.workers:
             worker.send(('finish',))
-        # Allocate reducer only after ranges finish, still covered by global plan.
+        # Final files and small receipts survive worker exit; histogram memory
+        # does not. Reap every child before allocating the parent reducer.
+        finals = []
+        for w, worker in enumerate(self.workers):
+            final = worker.receive()
+            path = self.directory / f'ccg-{w}.bin'
+            if (
+                final[0:2] != ('final', w)
+                or final[3] != p.histogram_bytes
+                or path.stat().st_size != p.histogram_bytes
+            ):
+                raise ValueError('CCG final result size/hash mismatch.')
+            finals.append(final)
+        self._stop_workers()
         raw = PairAccumulator(
             self.grid, self.pairs, batch_size=1, max_tail=1, max_bytes=self.memory_bytes
         )
@@ -714,15 +749,8 @@ class PreparationContext:
             max_tail=1,
             max_bytes=self.memory_bytes,
         )
-        for w, worker in enumerate(self.workers):
-            final = worker.receive()
+        for w, final in enumerate(finals):
             path = self.directory / f'ccg-{w}.bin'
-            if (
-                final[0:2] != ('final', w)
-                or final[3] != p.histogram_bytes
-                or path.stat().st_size != p.histogram_bytes
-            ):
-                raise ValueError('CCG final result size/hash mismatch.')
             digest = hashlib.sha256()
             with path.open('rb') as stream:
                 for counts in (raw.counts, autos.counts):

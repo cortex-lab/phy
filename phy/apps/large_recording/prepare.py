@@ -4,7 +4,7 @@ import json
 import os
 import shutil
 import tempfile
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 import numpy as np
@@ -174,6 +174,7 @@ def prepare_large(
     correlogram_neighbors=50,
     inherit_parent_history=True,
     selected_parent_history_max_bytes=67108864,
+    preparation_temp_bytes=2147483648,
 ):
     """Choose complete shared windows, write bounded arrays, and publish atomically.
 
@@ -184,6 +185,12 @@ def prepare_large(
     """
     if store_timestamps and summary_store is None:
         raise ValueError('store_timestamps requires a summary_store destination.')
+    if (
+        isinstance(preparation_temp_bytes, bool)
+        or int(preparation_temp_bytes) != preparation_temp_bytes
+        or preparation_temp_bytes <= 0
+    ):
+        raise ValueError('preparation_temp_bytes must be a positive integer budget.')
     output_dir = Path(output_dir)
     with Source(
         params_path,
@@ -245,24 +252,87 @@ def prepare_large(
             inherit_parent_history=inherit_parent_history,
             selected_parent_history_max_bytes=selected_parent_history_max_bytes,
         )
-    if rp_summaries:
-        from .refractory_store import build_refractory_summaries
+    with ExitStack() as stack:
+        preparation = None
+        if rp_summaries and correlogram_summaries:
+            from .correlogram_graph import build_pair_graph
+            from .correlograms import CorrelogramGrid
+            from .live_summaries import LiveSummaryEngine
+            from .parallel_preparation import PreparationContext
 
-        try:
-            build_refractory_summaries(
+            reader = stack.enter_context(
+                LiveSummaryEngine(
+                    output,
+                    source_dir=source.path,
+                    batch_size=batch_size,
+                    max_bytes=correlogram_memory_bytes,
+                )
+            )
+            pairs, _ = build_pair_graph(
                 output,
-                source_dir=source.path,
-                max_bytes=rp_summary_max_bytes,
-                memory_bytes=rp_summary_memory_bytes,
-                batch_size=batch_size,
+                neighbors=correlogram_neighbors,
+                max_pairs=correlogram_max_pairs,
                 cancel=cancel,
                 progress=progress,
             )
-        except (ValueError, OSError, OverflowError) as error:
-            raise ValueError(
-                f'Bounded package is ready at {output}; optional RP summaries failed: {error}. '
-                'Use build-rp-summaries to retry without preparing again.'
-            ) from error
+            preparation = stack.enter_context(
+                PreparationContext(
+                    reader,
+                    pairs,
+                    CorrelogramGrid(reader.manifest['sample_rate']),
+                    workers=workers,
+                    memory_bytes=correlogram_memory_bytes,
+                    rp_memory_bytes=rp_summary_memory_bytes,
+                    temp_bytes=preparation_temp_bytes,
+                    batch_size=batch_size,
+                    cancel=cancel,
+                    progress=progress,
+                )
+            )
+        if rp_summaries:
+            from .refractory_store import build_refractory_summaries
+
+            try:
+                build_refractory_summaries(
+                    output,
+                    source_dir=source.path,
+                    max_bytes=rp_summary_max_bytes,
+                    memory_bytes=rp_summary_memory_bytes,
+                    batch_size=batch_size,
+                    cancel=cancel,
+                    progress=progress,
+                    workers=workers,
+                    temp_bytes=preparation_temp_bytes,
+                    context=preparation,
+                )
+            except (ValueError, OSError, OverflowError) as error:
+                raise ValueError(
+                    f'Bounded package is ready at {output}; optional RP summaries failed: {error}. '
+                    'Use build-rp-summaries to retry without preparing again.'
+                ) from error
+        if correlogram_summaries:
+            from .correlogram_store import build_correlogram_store
+
+            try:
+                build_correlogram_store(
+                    output,
+                    source_dir=source.path,
+                    max_bytes=correlogram_max_bytes,
+                    memory_bytes=correlogram_memory_bytes,
+                    max_pairs=correlogram_max_pairs,
+                    neighbors=correlogram_neighbors,
+                    batch_size=batch_size,
+                    cancel=cancel,
+                    progress=progress,
+                    workers=workers,
+                    temp_bytes=preparation_temp_bytes,
+                    context=preparation,
+                )
+            except (ValueError, OSError, OverflowError) as error:
+                raise ValueError(
+                    f'Bounded package is ready at {output}; optional correlograms failed: '
+                    f'{error}. Use build-correlogram-summaries to retry without preparing again.'
+                ) from error
     if summary_store is not None:
         from .summary_store import build_summary_store
 
@@ -299,26 +369,6 @@ def prepare_large(
             raise ValueError(
                 f'Bounded package is ready at {output}; optional summary store failed: '
                 f'{error}. Use build-summary-store to retry without preparing again.'
-            ) from error
-    if correlogram_summaries:
-        from .correlogram_store import build_correlogram_store
-
-        try:
-            build_correlogram_store(
-                output,
-                source_dir=source.path,
-                max_bytes=correlogram_max_bytes,
-                memory_bytes=correlogram_memory_bytes,
-                max_pairs=correlogram_max_pairs,
-                neighbors=correlogram_neighbors,
-                batch_size=batch_size,
-                cancel=cancel,
-                progress=progress,
-            )
-        except (ValueError, OSError, OverflowError) as error:
-            raise ValueError(
-                f'Bounded package is ready at {output}; optional correlograms failed: '
-                f'{error}. Use build-correlogram-summaries to retry without preparing again.'
             ) from error
     return output
 
