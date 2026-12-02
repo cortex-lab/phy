@@ -144,6 +144,8 @@ class PairAccumulator:
         self.tail_ticks = self.tail_labels = np.empty(0, dtype=np.int64)
         self.last_tick = -1
         self.examined = self.kept = 0
+        self.adaptive_splits = self.kernel_calls = 0
+        self.smallest_call_rows = None
 
     def _add(self, pair_ids, bins):
         indices = pair_ids * self.grid.n_bins + bins
@@ -164,8 +166,10 @@ class PairAccumulator:
         if not len(ticks):
             _check_cancel(cancel)
             return
-        self.last_tick = int(ticks[-1])
+        end_tick = int(ticks[-1])
+        _check_cancel(cancel)
         if not len(self.units):
+            self.last_tick = end_tick
             return
         dense = np.searchsorted(self.units, labels)
         selected = dense < len(self.units)
@@ -174,37 +178,90 @@ class PairAccumulator:
         tail_count = len(self.tail_ticks)
         times = np.concatenate((self.tail_ticks, ticks))
         clusters = np.concatenate((self.tail_labels, dense))
-        _check_cancel(cancel)
-        start = np.searchsorted(times, self.last_tick - self.grid.max_lag)
-        if len(times) - start > self.max_tail:
+        final_start = int(np.searchsorted(times, end_tick - self.grid.max_lag))
+        if len(times) - final_start > self.max_tail:
             raise ValueError('Exact correlogram lag window exceeds row budget.')
-        # A dense tied burst can fit in memory yet require quadratic work in a
-        # single native call. Refuse before counting; smaller input batches
-        # preserve every pair while keeping cancellation checkpoints bounded.
+        # Admit the entire call before mutating counters or temporal state. Work
+        # includes every preceding selected row in the lag window, even where
+        # its unit pair is absent from the sparse output graph.
         first = np.searchsorted(times, times[tail_count:] - self.grid.max_lag)
         checks = np.arange(tail_count, len(times), dtype=np.int64) - first
-        if np.any(checks > self.max_pair_checks) or checks.sum() > self.max_pair_checks:
-            raise ValueError('Correlogram batch exceeds comparison budget; reduce batch_size.')
-        if _native is not None and self.grid.denominator <= MAX_INT:
-            examined, kept = _native.sweep(
-                times,
-                clusters,
-                self.lookup,
-                self.counts,
-                tail_count,
-                self.grid.max_lag,
-                self.grid.numerator,
-                self.grid.denominator,
-                self.exclusion,
-                self.exclude_auto,
-                self.exclude_cross,
-            )
+        if np.any(checks > self.max_pair_checks):
+            raise ValueError('One correlogram row exceeds comparison budget.')
+        pieces = ()
+        if len(ticks):
+            if int(checks.sum()) <= self.max_pair_checks:
+                pieces = (len(ticks),)
+            else:
+                cumulative = np.cumsum(checks, dtype=np.int64)
+                ends = np.empty(len(ticks), dtype=np.int64)
+                begin = n_pieces = 0
+                while begin < len(ticks):
+                    _check_cancel(cancel)
+                    before = int(cumulative[begin - 1]) if begin else 0
+                    remaining = int(cumulative[-1]) - before
+                    end = (
+                        len(ticks)
+                        if remaining <= self.max_pair_checks
+                        else int(
+                            np.searchsorted(
+                                cumulative, before + self.max_pair_checks, side='right'
+                            )
+                        )
+                    )
+                    if end <= begin:
+                        raise ValueError('One correlogram row exceeds comparison budget.')
+                    # Intermediate checkpoints need an exact retained window too.
+                    # A distant unselected last row may purge the final tail.
+                    retained = (
+                        len(times) - final_start
+                        if end == len(ticks)
+                        else tail_count + end - int(first[end - 1])
+                    )
+                    if retained > self.max_tail:
+                        raise ValueError('Exact correlogram lag window exceeds row budget.')
+                    ends[n_pieces] = end
+                    n_pieces += 1
+                    begin = end
+                pieces = ends[:n_pieces]
+        begin = 0
+        for end in pieces:
+            end = int(end)
             _check_cancel(cancel)
-            self.examined += examined
-            self.kept += kept
-        else:
-            self._feed_numpy(times, clusters, tail_count, cancel)
-        self.tail_ticks, self.tail_labels = times[start:].copy(), clusters[start:].copy()
+            # Earlier rows outside the first owned row's lag cannot contribute.
+            # Context remains a view of admitted input, never a counted prefix.
+            left, right = int(first[begin]), tail_count + end
+            owned = tail_count + begin - left
+            piece_times, piece_clusters = times[left:right], clusters[left:right]
+            if _native is not None and self.grid.denominator <= MAX_INT:
+                examined, kept = _native.sweep(
+                    piece_times,
+                    piece_clusters,
+                    self.lookup,
+                    self.counts,
+                    owned,
+                    self.grid.max_lag,
+                    self.grid.numerator,
+                    self.grid.denominator,
+                    self.exclusion,
+                    self.exclude_auto,
+                    self.exclude_cross,
+                )
+                _check_cancel(cancel)
+                self.examined += examined
+                self.kept += kept
+            else:
+                self._feed_numpy(piece_times, piece_clusters, owned, cancel)
+            self.kernel_calls += 1
+            rows = end - begin
+            self.smallest_call_rows = (
+                rows if self.smallest_call_rows is None else min(self.smallest_call_rows, rows)
+            )
+            begin = end
+        self.adaptive_splits += max(0, len(pieces) - 1)
+        self.tail_ticks = times[final_start:].copy()
+        self.tail_labels = clusters[final_start:].copy()
+        self.last_tick = end_tick
 
     def _feed_numpy(self, times, clusters, tail_count, cancel):
         center = self.grid.half_bins

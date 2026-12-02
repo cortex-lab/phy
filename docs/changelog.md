@@ -13,6 +13,8 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Automatically subdivide correlogram batches that exceed the comparison budget,
+  preserving exact counts and large batches in quieter stretches.
 - Optional prepared full-recording correlograms provide exact original-unit ACGs
   and candidate-pair CCGs. The view switches between labeled full and sampled
   evidence, computes missing cells on demand, and offers diagnostic full-ACG
