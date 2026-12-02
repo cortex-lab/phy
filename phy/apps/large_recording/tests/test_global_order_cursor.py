@@ -307,3 +307,32 @@ def test_one_row_scratch_does_not_decode_checkpoint(tmp_path):
         finally:
             tracemalloc.stop()
         print(f'one-row cursor: peak={peak} bytes, decoded=8 bytes')
+
+
+def test_carl_geometry_checkpoint_metadata_fits_existing_cap():
+    import json
+
+    rows, units = 8_963_543_371, 1055
+    per_unit, remainder = divmod(rows, units)
+    index = {}
+    start = offset = 0
+    for unit in range(units):
+        stop = start + per_unit + (unit < remainder)
+        blocks = []
+        for first in range(start, stop, global_order.ROWS):
+            count = min(global_order.ROWS, stop - first)
+            blocks.append(
+                {
+                    'start': first,
+                    'count': count,
+                    'offset': offset,
+                    'size': count * 8,
+                    'codec': 'delta-zlib',
+                    'sha256': '0' * 64,
+                }
+            )
+            offset += count * 8
+        index[str(unit)] = blocks
+        start = stop
+    assert start == rows
+    assert len(json.dumps(index).encode()) < 16 * 1024**2

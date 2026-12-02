@@ -360,7 +360,12 @@ def _chronological(store, source, roots, cancel):
     from .global_order import CURSOR_BYTES
 
     decoder_bytes = CURSOR_BYTES if getattr(store, 'global_row_order', False) else 0
-    available = source.max_bytes - len(roots) * decoder_bytes
+    from ._immutable import retained_bytes
+
+    index_bytes = getattr(store, 'index_memory_bytes', None)
+    if index_bytes is None:
+        index_bytes = retained_bytes(getattr(store, 'index', {}))
+    available = source.max_bytes - len(roots) * decoder_bytes - index_bytes
     if len(roots) * 512 > available:
         raise RefractoryUnavailable('RP ancestor streams exceed memory budget.')
     batch_size = min(source.batch_size, max(1, available // (512 * max(1, len(roots)))))

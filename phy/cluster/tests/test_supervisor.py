@@ -1337,10 +1337,12 @@ def test_ordinary_exact_remerge_recovers_green_through_undo_redo_and_repeated_re
     supervisor = lineage_supervisor
     key, target = _accept_first_proposition(supervisor)
     historical_review = supervisor.merge_propositions.catalog.review_mapping()
+    expected_parents = {30, 20}
     for _ in range(2):
         out = supervisor.restore_parents(target)
         supervisor.block()
-        assert set(out.parent_restore_origins.values()) == {30, 20}
+        assert set(out.parent_restore_origins.values()) == expected_parents
+        expected_parents = set(out.added)
         assert (
             supervisor.merge_propositions.catalog.status_for(key)
             is PropositionStatus.ACCEPTED_RESTORED

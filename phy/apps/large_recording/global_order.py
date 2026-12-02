@@ -8,7 +8,9 @@ from pathlib import Path
 
 import numpy as np
 
-ROWS = 65536
+# Streaming decoders do not retain a whole checkpoint. Coarser checkpoints
+# keep the metadata index below 16MiB for Carl's nine-billion-row geometry.
+ROWS = 262144
 
 
 def compact(raw_path, path, units, offsets, *, max_metadata=16777216):

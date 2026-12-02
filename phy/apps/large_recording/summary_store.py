@@ -434,7 +434,13 @@ class SummaryStore:
         index_path = self.path / 'index.json'
         if index_path.stat().st_size > 16777216:
             raise StoreIntegrityError('Summary store catalog exceeds limit.')
-        self.index = json.loads(index_path.read_text())
+        from ._immutable import retained_bytes
+        from .history_memory import read_json
+
+        self.index = read_json(
+            index_path, memory_bytes=max(64 * 1024**2, getattr(engine, 'max_bytes', 64 * 1024**2))
+        )
+        self.index_memory_bytes = retained_bytes(self.index)
         version = self.index['binding']['version']
         if version not in (1, 2, 3, 4):
             raise StoreIntegrityError('Unsupported summary store version.')
