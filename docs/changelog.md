@@ -13,17 +13,22 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
-- Automatically subdivide correlogram batches that exceed the comparison budget,
-  preserving exact counts and large batches in quieter stretches.
+- Add `--workers` (default 1) to RP and correlogram summary builders and forward it
+  from `prepare-large`, with total memory, temporary-disk and artifact admission.
+  Automatically subdivide overcomparison batches while preserving exact counts;
+  larger explicit worker counts may require larger memory budgets.
 - Optional prepared full-recording correlograms provide exact original-unit ACGs
   and candidate-pair CCGs. The view switches between labeled full and sampled
   evidence, computes missing cells on demand, and offers diagnostic full-ACG
   deduplication with explicit unavailable states.
 - `apply-curation --keep-parent-history` retains exact merge-parent partitions
-  for the next bounded curation round. Preparation inherits verified history by
-  default within explicit budgets; restoration allocates fresh IDs and clears
-  membership-specific metadata. Only the immediately preceding round is retained;
-  legacy outputs are not backfilled automatically.
+  cumulatively across rounds in self-contained outputs with bounded compressed
+  membership storage. Preparation inherits verified history within explicit budgets;
+  normal restoration exposes immediate parents one level at a time with fresh IDs
+  and cleared membership metadata. Recursive restoration remains explicit, and
+  earlier equivalent partitions require exact membership certification. Explicit
+  `migrate-parent-history OUTPUT --ancestor PARAMS ...` verifies available legacy
+  chains into a new output without changing ancestors or inventing missing history.
 
 - Combine Similarity candidates across primary or staged units, rank by each
   candidate's best matching member, and show that member in **Closest to**.
@@ -198,10 +203,10 @@ behavior they verify rather than listed separately.
 ### Added
 
 - **Restore parents in Merge Mode** restores an older merged unit's
-  earliest recorded merge components as real clusters without reversing
-  intervening unrelated edits. Nested merge chains restore all components in
-  one action, stopping at real split boundaries; old immediate-restore journals
-  keep their original replay semantics. It preserves nested ancestry across
+  immediate recorded parents as real clusters, one level per action, without reversing
+  intervening unrelated edits. Explicit recursive restoration expands nested
+  merge chains in one action, stopping at real split boundaries; existing restore
+  journals keep their original replay semantics. It preserves nested ancestry across
   save/reopen, uses fresh IDs with historical parent labels, and supports undo/redo and full-source bounded
   replay. **Exclude current row** keeps a parent out of the pending merge;
   read-only parent inspection remains available separately.
