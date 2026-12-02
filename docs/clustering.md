@@ -237,10 +237,11 @@ You can undo and redo clustering actions (merge, split, move, label) with the **
 ## Restore a merged unit's parents
 
 Select a merged unit and choose **Restore parents in Merge Mode** from its
-Cluster View context menu or the View menu. Phy restores its earliest recorded merge
-components as real clusters and stages them in the existing Merge workspace.
+Cluster View context menu or the View menu. Phy restores its immediate recorded
+parents as real clusters and stages them in the existing Merge workspace.
 For example, merge `1 + 2 → 100`, then `100 + 3 → 101`: restoring `101`
-stages the equivalents of `1`, `2` and `3` in one action. This
+stages the equivalents of `100` and `3`. Restore the child corresponding to `100`
+again to expose `1` and `2`, one merge level per action. This
 works after intervening curation actions and after saving and reopening the same
 dataset. Later unrelated merges, labels and review decisions are preserved.
 
@@ -269,8 +270,9 @@ not automatically reopened.
 
 Exact recorded ancestry is required. Earlier ordinary merges without lineage,
 changed or corrupt partitions, and bounded parents without retained evidence
-are unavailable with an explanation. Nested merge ancestry is expanded all at
-once, stopping at genuine split boundaries or unknown earlier ancestry. A known
+are unavailable with an explanation. The explicit Supervisor API
+`restore_parents_recursive(target)` retains the option to expand all recorded
+merge levels at once, stopping at genuine split boundaries or unknown ancestry. A known
 merge with missing or inconsistent descendants rejects the entire restore before
 changing assignments. Editable restoration is not limited to the read-only
 comparison's 16-parent limit; every restored component appears in Merge View.
@@ -279,12 +281,23 @@ Historical IDs are labels, while fresh live IDs preserve unambiguous history.
 Bounded restoration records an exact operation for full-source replay, including
 parents formed by earlier source-amplitude splits. It never substitutes sampled
 spike membership for full-recording membership. Save/reopen within the same
-bounded package retains this history. After full replay and a fresh preparation,
-restored live children remain available, but historical merges from before that
-preparation cannot be restored: the new package has no recoverable parent anchor. Older
-bounded clients cannot read journals containing the new recursive restoration
-operation. Existing immediate-parent restoration events keep their original
-meaning on reopen and replay.
+bounded package retains this history. Use
+[`apply-curation --keep-parent-history`](long-recordings.md#retaining-parents-for-the-next-round)
+and inherit it during preparation to retain all available levels across rounds.
+Earlier folders are not needed by the resulting self-contained output. Legacy
+unknown ancestry stays unknown; older clients cannot read new restoration events,
+while existing events retain their original meaning on reopen and replay.
+
+An earlier equivalent partition is an explicit choice, separate from normal
+immediate-parent restoration. For example, reassembling the membership of an old
+`A + B` merge through a new `X + Y` merge leaves `X` and `Y` as the normal parents.
+The Supervisor API `earlier_parent_partitions(target)` lists certified alternatives;
+`restore_earlier_parents(target, origin_node)` restores the chosen alternative's
+immediate parents as one undoable action. Equality must be certified by exact
+source membership (or a bounded structural proof from complete recorded
+partitions), never by matching sample counts or retained evidence. A new predicate
+cut without such proof has no earlier-partition choice: export with retained
+history and prepare again to certify its refined membership offline.
 
 ## Inspect a merged unit's parents
 

@@ -129,7 +129,7 @@ grid, independently of the configurable native summary bins. Complete duplicate
 components and later partners span source batches and bin boundaries. Counters
 from different original units cannot be added to calculate a merge.
 
-The single-pass counter builder retains only two int64 counters per unit/bin.
+The RP counter builder retains two int64 counters per unit/bin.
 It shares acquisition exposure across units, updates only touched bins, and
 serializes each unit as it completes. A shared resource planner caps effective
 batch sizes against explicit memory and disk budgets. After source discovery and
@@ -221,8 +221,30 @@ prepare every possible pair. The default is 50 neighbors per unit, at most
 `prepare-large` exposes `--correlogram-neighbors`, `--correlogram-max-pairs`,
 `--correlogram-max-bytes` and `--correlogram-memory-bytes`; the standalone builder
 uses `--neighbors`, `--max-pairs`, `--max-bytes` and `--memory-bytes`.
-Requests exceeding a budget fail explicitly. Retry optional preparation with the
-standalone builder; a completed bounded package remains usable.
+Both summary builders accept `--workers 1` through `--workers 32` (default `1`).
+`prepare-large --workers` forwards that count to enabled RP and correlogram phases.
+The phases run sequentially; when both are requested they share preparation and
+complete-chain duplicate decisions. Counts remain exact across worker counts.
+Batches exceeding the comparison-work limit are automatically subdivided without
+losing pairs; genuine memory, storage, overflow or indivisible-work limits still
+fail explicitly. Retry optional preparation with the standalone builder; a
+completed bounded package remains usable.
+
+Preflight admits the total planned memory across the coordinator, workers,
+queues and scratch, and checks temporary disk and output bytes separately. It
+keeps the explicit worker count: larger counts may require a larger
+`--memory-bytes` (or the corresponding `prepare-large` memory option). Read the
+preflight requirement before increasing workers; 512 MiB does not fit every
+multiworker graph. These allocation budgets are not process-RSS limits.
+
+For CCG preparation with `N` source spikes, the temporary keep bitmap occupies
+`ceil(N / 8)` bytes, plus bounded cache/metadata. Each worker retains one persistent
+histogram of `H = (candidate pairs + units) × lag bins × 8` bytes, rather than one
+histogram per task. Admission includes these histograms, result files, reduction
+and scratch. `--temp-bytes` on either standalone builder, or
+`--preparation-temp-bytes` on `prepare-large`, controls total temporary disk
+(default 2 GiB), separately from the artifact cap. Use representative local runs
+to compare worker counts; no speedup or worker count is guaranteed.
 
 The **Toggle full recording** action in Sampled Correlogram View enables exact
 full-recording requests for the selected memberships. It starts enabled when a
@@ -921,27 +943,58 @@ phy apply-curation /data/recording/params.py /data/recording-bounded \
 phy prepare-large /data/recording-curated/params.py /data/next-round
 ```
 
-`prepare-large` automatically inherits verified previous-round history when it
+`prepare-large` automatically inherits verified cumulative history when it
 is present. Use `--no-inherit-parent-history` to opt out. The selected-row copy
 has a separate 64 MiB limit, controlled by
-`--selected-parent-history-max-bytes`. Apply defaults to a 16 GiB history disk
-budget, 65,535 partition atoms and 64 MiB working memory; adjust
+`--selected-parent-history-max-bytes`. Apply defaults to a configurable 16 GiB
+output-history storage cap, 65,535 partition atoms and 64 MiB working memory; adjust
 `--parent-history-max-bytes`, `--parent-history-max-atoms` and
 `--parent-history-memory-bytes` when needed. Admission failures stop the operation
-rather than silently omitting requested history.
+rather than silently omitting requested history. The 16 GiB cap is not RAM and
+does not include the full sorting's other output files. History uses bounded,
+independently compressed membership blocks; it does not require a uint64 ancestry
+value per spike. Arbitrary histories are not guaranteed to fit the default cap.
+Existing history and acceleration-store versions remain readable without
+rewriting their original files.
 
-Parent restoration resolves recorded partitions, including parents with no
-retained evidence, and assigns fresh cluster IDs. Restored memberships start
+Parent restoration resolves exact recorded partitions and assigns fresh cluster
+IDs. Preparation retains or rescues evidence for nonempty historical parents;
+restoration rejects missing required evidence before changing assignments. Restored memberships start
 unreviewed with producer metrics, source-unit IDs and custom metadata cleared;
 old labels are not automatically reinstated. Undo/Redo and saved checkpoints
 retain the restoration's membership identity.
 
-History covers one previous curation round. Applying each later round with
-`--keep-parent-history` replaces that inherited catalog with the current round's
-restorable partitions; it does not accumulate an unlimited chain of rounds.
-Outputs made without retained history remain indivisible source units in a
-later round. There is no automatic backfill for legacy outputs; retain the
-original source and saved bounded journal if another apply is needed.
+Each later `--keep-parent-history` output accumulates all available historical
+merge partitions, including earlier rounds, in a self-contained catalog. Earlier
+folders can be removed once the new output has been verified; later preparation
+and restoration do not look them up. Normal restoration exposes immediate parents
+one level at a time; the explicit recursive option and certified earlier-partition
+choice are described in [Restoring parents](clustering.md#restore-a-merged-units-parents).
+Neither equal sample counts nor selected evidence certify an earlier partition.
+Uncertified predicate cuts require explicit export with retained history and fresh
+preparation before additional equivalences can be offered.
+
+Legacy ancestry that was never retained cannot be invented. Before deleting
+available older folders, explicitly migrate a verified chain into a **new** full
+sorting:
+
+```bash
+phy migrate-parent-history /data/cumulative \
+  --ancestor /data/original/params.py \
+  --ancestor /data/round-one/params.py \
+  --ancestor /data/latest/params.py
+phy prepare-large /data/cumulative/params.py /data/next-round
+```
+
+Repeat `--ancestor PARAMS` in oldest-to-newest order, including the current
+sorting. At least two full sortings are required. Migration authenticates their
+shared row-coordinate identity, revision links and saved journals, and verifies
+that replay reproduces each successor's exact assignments. Missing baseline or
+journal evidence prevents recovery. Ancestors are read only; the new output
+contains the available cumulative history without references to their folders.
+Migration defaults to `--batch-size 65536`, `--memory-bytes 67108864` and
+`--parent-history-max-bytes 17179869184`; reserve additional disk for the complete
+new sorting as well as history.
 
 
 Replay tries native copy-on-write file clones on supported Linux and macOS
