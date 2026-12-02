@@ -11,7 +11,14 @@ from pathlib import Path
 
 import numpy as np
 
-from .history_frames import FRAME_ROWS, PACK, FrameWriter, HistoryReader
+from .history_frames import (
+    FRAME_ROWS,
+    PACK,
+    BufferedFrames,
+    FrameWriter,
+    HistoryReader,
+    index_heap_bytes,
+)
 from .history_memory import admission, encoded_size, object_admission, wire_admission
 from .source import close_array, hash_file, hash_json
 
@@ -281,7 +288,18 @@ class CumulativeWriter:
         self.batch_size = min(
             source.batch_size, max(1, source.n_spikes), FRAME_ROWS, (memory_bytes // 2) // 512
         )
-        self.row_reserve = self.batch_size * 512 + 8388608
+        self.frame_rows = max(1, min(source.n_spikes, FRAME_ROWS))
+        previous_frames = (
+            source.parent_history.get('frames', {}).get('count', 0)
+            if source.parent_history and source.parent_history['version'] == 2
+            else 0
+        )
+        self.row_reserve = (
+            self.batch_size * 128
+            + self.frame_rows * 276
+            + 8388608
+            + index_heap_bytes(previous_frames)
+        )
         if shutil.disk_usage(stage).free < max(4096, reserved_bytes):
             raise ValueError('Parent history disk budget exceeded.')
         self.atoms, self.nodes, self.rounds = {}, {}, []
@@ -409,11 +427,14 @@ class CumulativeWriter:
             self.depths[atom] = self.depths.get(parent, -1) + 1
         self.prefix = 'pending:'
         (self.stage / '_phy_parent_history').mkdir()
-        self.frames = FrameWriter(
-            self.stage / PACK,
-            max_bytes=max_bytes,
-            metadata_reserve=self.metadata_bytes,
-            memory_bytes=memory_bytes,
+        self.frames = BufferedFrames(
+            FrameWriter(
+                self.stage / PACK,
+                max_bytes=max_bytes,
+                metadata_reserve=self.metadata_bytes,
+                memory_bytes=memory_bytes,
+            ),
+            self.frame_rows,
         )
         self._check_budget()
 
@@ -581,7 +602,7 @@ class CumulativeWriter:
         from .curation import _digest
 
         self._check_budget()
-        self.frames.close()
+        self.frames.finish()
         if any(self.atoms[a]['children'] for a in self.frontier):
             raise ValueError('History emitted a non-final refinement key.')
         round_input = {

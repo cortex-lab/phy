@@ -194,3 +194,50 @@ def test_decoded_catalog_and_compilation_peak_below_conservative_model():
         assert peak < required < WORKING_BYTES
     finally:
         tracemalloc.stop()
+
+
+@pytest.mark.parametrize('feed_rows', [20000, 100000])
+def test_frames_coalesce_across_input_batches(tmp_path, feed_rows):
+    import numpy as np
+
+    from phy.apps.large_recording.history_frames import (
+        FRAME_ROWS,
+        PACK,
+        BufferedFrames,
+        FrameWriter,
+        HistoryReader,
+    )
+    from phy.apps.large_recording.source import hash_file
+
+    rows = FRAME_ROWS * 2 + 17
+    values = (np.arange(rows) % 11).astype(np.uint32)
+    anchors = {
+        'spike_clusters.npy': np.zeros(rows, dtype=np.int64),
+        'spike_templates.npy': np.arange(rows, dtype=np.int64) % 7,
+    }
+    for name, array in anchors.items():
+        np.save(tmp_path / name, array)
+    (tmp_path / PACK).parent.mkdir()
+    writer = BufferedFrames(
+        FrameWriter(
+            tmp_path / PACK,
+            max_bytes=1024**2,
+            metadata_reserve=0,
+            memory_bytes=WORKING_BYTES,
+        )
+    )
+    for start in range(0, rows, feed_rows):
+        stop = min(start + feed_rows, rows)
+        writer.write(values[start:stop], {k: v[start:stop] for k, v in anchors.items()})
+    writer.finish()
+    assert writer.frames['count'] == 3
+    catalog = {
+        'n_rows': rows,
+        'dtype': 'uint16',
+        'frontier': list(range(11)),
+        'frames': writer.frames,
+        'payload_bytes': (tmp_path / PACK).stat().st_size,
+        'anchors': {name: hash_file(tmp_path / name) for name in anchors},
+    }
+    with HistoryReader(tmp_path, catalog) as reader:
+        np.testing.assert_array_equal(reader.read(0, rows), values)

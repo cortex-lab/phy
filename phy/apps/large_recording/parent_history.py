@@ -428,6 +428,7 @@ def load_full(
         memory_bytes=memory_bytes,
         metadata_bytes=metadata_bytes,
     )
+    from .history_frames import index_heap_bytes
     from .history_memory import METADATA_FACTOR, admission, encoded_size, object_admission
 
     extra_wire = (path / '_phy_curation_journal.json').stat().st_size + (
@@ -444,7 +445,7 @@ def load_full(
             + 8388608
             + min(n_rows, 65536) * 280
             + 16
-            + catalog['frames']['count'] * 104,
+            + index_heap_bytes(catalog['frames']['count']),
         )
     journal = json.loads((path / '_phy_curation_journal.json').read_text())
     lineage = json.loads((path / '_phy_curation_lineage.json').read_text())

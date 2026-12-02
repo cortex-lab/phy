@@ -30,6 +30,12 @@ INDEX_DTYPE = np.dtype(
 KINDS = ('dense', 'spike_templates.npy', 'spike_clusters.npy')
 
 
+def index_heap_bytes(count):
+    # The 96-byte records are read-only mmap pages, outside the working-heap
+    # budget. Only the int64 search endpoints and one transient record are owned.
+    return int(count) * 8 + 8192
+
+
 class FrameIndex:
     def __init__(self, path, descriptor, rows, payload_bytes):
         if descriptor['record_bytes'] != 96 or descriptor['file'] != INDEX:
@@ -221,7 +227,7 @@ class HistoryReader:
         self.fixed_bytes = admission(
             catalog,
             memory_bytes,
-            reserved=cache_bytes + frame_count * 104 + reserved_bytes,
+            reserved=cache_bytes + index_heap_bytes(frame_count) + reserved_bytes,
         )
         require(self.fixed_bytes + min(catalog['n_rows'], FRAME_ROWS) * 280 + 16, memory_bytes)
         self.lock = threading.RLock()
@@ -402,25 +408,26 @@ class HistoryReader:
 
 
 class BufferedFrames:
-    """Coalesce small migration feeds into full frames without retaining source rows."""
+    """Coalesce source feeds into full frames without retaining original input rows."""
 
     buffer_bytes = FRAME_ROWS * 20
 
-    def __init__(self, writer):
+    def __init__(self, writer, frame_rows=FRAME_ROWS):
         self.writer = writer
-        self.values = np.empty(FRAME_ROWS, dtype=np.uint32)
+        self.capacity = min(FRAME_ROWS, max(1, int(frame_rows)))
+        self.values = np.empty(self.capacity, dtype=np.uint32)
         self.anchors = {
-            name: np.empty(FRAME_ROWS, dtype=np.int64)
+            name: np.empty(self.capacity, dtype=np.int64)
             for name in ('spike_clusters.npy', 'spike_templates.npy')
         }
         self.used = 0
 
     def write(self, values, anchors):
         if set(anchors) != set(self.anchors):
-            raise ValueError('Migration frame anchors changed.')
+            raise ValueError('History frame anchors changed.')
         offset = 0
         while offset < len(values):
-            count = min(FRAME_ROWS - self.used, len(values) - offset)
+            count = min(self.capacity - self.used, len(values) - offset)
             target = slice(self.used, self.used + count)
             source = slice(offset, offset + count)
             self.values[target] = values[source]
@@ -428,7 +435,7 @@ class BufferedFrames:
                 array[target] = anchors[name][source]
             self.used += count
             offset += count
-            if self.used == FRAME_ROWS:
+            if self.used == self.capacity:
                 self._flush()
 
     def _flush(self):

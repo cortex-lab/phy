@@ -197,7 +197,22 @@ def test_unchanged_1055_unit_migration_has_linear_refinement(tmp_path):
     )
     for folder in retired:
         shutil.rmtree(folder)
+    from phy.apps.large_recording.history_frames import FRAME_ROWS, index_heap_bytes
+    from phy.apps.large_recording.history_memory import admission, encoded_size
+
     with BoundedSession(final) as session:
+        frame_count = (8_963_543_371 + FRAME_ROWS - 1) // FRAME_ROWS
+        assert frame_count * 96 + encoded_size(session.parent_history) < 16 * 1024**2
+        assert (
+            admission(
+                session.parent_history,
+                reserved=index_heap_bytes(frame_count)
+                + 8 * 1024**2
+                + FRAME_ROWS * 280
+                + 2 * 1024**2,
+            )
+            <= 64 * 1024**2
+        )
         assert any(
             [p['unit'] for p in c['parents']] == [0, 1]
             for c in session.earlier_parent_partitions(target)
