@@ -298,6 +298,7 @@ def _counters(source, expressions, cancel, result_bytes=8388608):
 
 def _unit_batches(store, source, root, batch_size, cancel):
     previous = -1
+    previous_order = -1
     for rows in store.batches(root, batch_size, cancel):
         bins = rows['bin'].astype(np.int64)
         if np.any(bins < 0) or np.any(bins >= source.bins):
@@ -319,38 +320,62 @@ def _unit_batches(store, source, root, batch_size, cancel):
             from .parent_history import TOKENS
 
             batch[TOKENS] = rows['parent_token']
+        if 'global_order' in rows.dtype.names:
+            order = rows['global_order']
+            if len(order) and (int(order[0]) <= previous_order or np.any(order[1:] <= order[:-1])):
+                raise StoreIntegrityError(
+                    'Global source row order changed across timestamp chunks.'
+                )
+            if len(order):
+                previous_order = int(order[-1])
+            batch['global_order'] = order
         yield batch
 
 
 def _chronological(store, source, roots, cancel):
     """Merge ordered unit chunks using watermarks; scratch never scales with spikes."""
+    import heapq
+
     roots = sorted(roots)
-    # Account for buffers, packed arrays, masks, sort indices and feed scratch.
     if len(roots) * 512 > source.max_bytes:
         raise RefractoryUnavailable('RP ancestor streams exceed memory budget.')
-    batch_size = min(source.batch_size, max(1, source.max_bytes // (512 * len(roots))))
+    batch_size = min(source.batch_size, max(1, source.max_bytes // (512 * max(1, len(roots)))))
     streams = [_unit_batches(store, source, r, batch_size, cancel) for r in roots]
-    active = {i: next(stream, None) for i, stream in enumerate(streams)}
-    active = {i: b for i, b in active.items() if b is not None}
-    while active:
+    active, positions, heap = {}, {}, []
+
+    def push(i):
+        batch, pos = active[i], positions[i]
+        order = int(batch['global_order'][pos]) if 'global_order' in batch else i
+        heapq.heappush(heap, (int(batch['spike_times.npy'][pos]), order, i))
+
+    for i, stream in enumerate(streams):
+        batch = next(stream, None)
+        if batch is not None and len(batch['spike_times.npy']):
+            active[i], positions[i] = batch, 0
+            push(i)
+    output = {}
+    count = 0
+    while heap:
         _check_cancel(cancel)
-        watermark = min(b['spike_times.npy'][-1] for b in active.values())
-        parts = []
-        for i, batch in list(active.items()):
-            stop = np.searchsorted(batch['spike_times.npy'], watermark, side='right')
-            if stop:
-                parts.append({k: v[:stop] for k, v in batch.items()})
-            if stop == len(batch['spike_times.npy']):
-                following = next(streams[i], None)
-                if following is None:
-                    del active[i]
-                else:
-                    active[i] = following
+        _, _, i = heapq.heappop(heap)
+        batch, pos = active[i], positions[i]
+        for name, values in batch.items():
+            output.setdefault(name, []).append(values[pos])
+        count += 1
+        positions[i] += 1
+        if positions[i] == len(batch['spike_times.npy']):
+            following = next(streams[i], None)
+            if following is None:
+                del active[i]
             else:
-                active[i] = {k: v[stop:] for k, v in batch.items()}
-        batch = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
-        order = np.argsort(batch['spike_times.npy'], kind='stable')
-        yield {k: v[order] for k, v in batch.items()}
+                active[i], positions[i] = following, 0
+        if i in active:
+            push(i)
+        if count == batch_size:
+            yield {k: np.asarray(v) for k, v in output.items()}
+            output, count = {}, 0
+    if count:
+        yield {k: np.asarray(v) for k, v in output.items()}
 
 
 def _result_bytes(source, units):

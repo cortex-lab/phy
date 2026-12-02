@@ -130,6 +130,9 @@ def assignment_revision(path, metadata):
 
 def close_array(array):
     """Release a file-backed array handle, including on Windows."""
+    if hasattr(array, 'block') and hasattr(array, 'close'):
+        array.close()
+        return
     mapping = getattr(array, '_mmap', None)
     if mapping is not None and not mapping.closed:
         mapping.close()

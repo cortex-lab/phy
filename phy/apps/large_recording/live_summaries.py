@@ -18,7 +18,7 @@ import numpy as np
 
 from .curation import evaluate_predicate, validate_predicate
 from .metadata import read_metadata
-from .source import close_array, hash_json
+from .source import close_array, hash_file, hash_json
 
 VERSION = 2
 _reader_lock = Lock()
@@ -65,7 +65,7 @@ def _union(parts, parent_history=None):
                 )
             siblings[binding] = index
     if parent_history is not None:
-        from .parent_history import validate_expression
+        from .parent_history import unit_trees, validate_expression
 
         inherited, ordinary = {}, []
         for part in flattened:
@@ -76,7 +76,7 @@ def _union(parts, parent_history=None):
             inherited.setdefault(part['unit'], set()).update(part['tokens'])
         flattened = ordinary
         for unit, tokens in inherited.items():
-            if tokens == set(parent_history['units'][str(unit)]['tokens']):
+            if tokens == set(unit_trees(parent_history)[str(unit)]['tokens']):
                 flattened.append({'kind': 'source', 'unit': unit})
             else:
                 flattened.append(
@@ -133,7 +133,7 @@ def membership_expressions(
                     historical[(ref['event_index'], ref['unit'])]
                     for ref in event['parent_references']
                 ]
-                if event['version'] in (4, 5)
+                if event['version'] in (4, 5, 6)
                 else merges[event['merge_event_index']]
             )
             active.update(dict(zip(event['children'], parts, strict=True)))
@@ -468,6 +468,9 @@ class LiveSummaryEngine:
         return {p.name: _signature(p.stat()) for p in names}
 
     def _unchanged(self):
+        for array in self.arrays.values():
+            if hasattr(array, 'check_unchanged'):
+                array.check_unchanged()
         for name, handle in self.handles.items():
             expected = self.signatures[name]
             if (
@@ -481,6 +484,10 @@ class LiveSummaryEngine:
         ):
             raise ValueError('Source metadata changed during live summary.')
 
+    def _read_batch(self, names, start, stop):
+        """Read ordinary arrays and decoded, anchored virtual history attributes."""
+        return {name: self.arrays[name][start:stop] for name in names}
+
     def _open(self, names, cancel, progress=None):
         validated = set(self.arrays)
         try:
@@ -490,6 +497,24 @@ class LiveSummaryEngine:
             # Bind metadata before cancellation can retain an authenticated
             # assignment file from an otherwise incomplete multi-file open.
             self.metadata_signature = metadata_before
+            from .parent_history import TOKENS
+
+            catalog = self.manifest.get('parent_history', {}).get('catalog')
+            if TOKENS in names and TOKENS not in self.arrays and catalog['version'] == 2:
+                from .history_frames import PACK, HistoryReader
+
+                path = self.source_dir / PACK
+                if hash_file(path, cancel=cancel) != catalog['tokens_sha256']:
+                    raise ValueError('History frame file digest mismatch.')
+                self.handles[PACK] = path.open('rb')
+                self.path_signatures[PACK] = _signature(path.stat())
+                self.signatures[PACK] = _signature(os.fstat(self.handles[PACK].fileno()))
+                self.arrays[TOKENS] = HistoryReader(
+                    self.source_dir,
+                    catalog,
+                    cache_bytes=min(8388608, self.max_bytes // 4),
+                    memory_bytes=self.max_bytes,
+                )
             new_names = names - self.arrays.keys()
             total_bytes = sum((self.source_dir / n).stat().st_size for n in new_names)
             hashed_bytes = 0

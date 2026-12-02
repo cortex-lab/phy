@@ -59,7 +59,7 @@ class AssignmentProgram:
             elif operation in ('threshold_split', 'restore_parents'):
                 flush()
                 if operation == 'threshold_split':
-                    self.steps.append(('split', event))
+                    self.steps.append(('split', event, index))
                     active.remove(event['parent'])
                 else:
                     expressions = restores[index]
@@ -76,7 +76,7 @@ class AssignmentProgram:
     def merge_runs(self):
         return sum(step[0] == 'map' for step in self.steps)
 
-    def project(self, assignments, attributes=None):
+    def project(self, assignments, attributes=None, *, refinement_callback=None):
         original = np.asarray(assignments).reshape(-1)
         output = original.astype(np.int64, copy=True)
         attributes = attributes or {}
@@ -95,6 +95,8 @@ class AssignmentProgram:
                     raise ValueError('Threshold attribute is not a scalar per-spike array.')
                 rows = np.flatnonzero(output == event['parent'])
                 selected = evaluate_predicate(values[rows], predicate)
+                if refinement_callback is not None:
+                    refinement_callback(step[2], rows, selected)
                 output[rows] = np.where(selected, event['children'][1], event['children'][0])
             else:
                 _, event, expressions, size = step

@@ -26,11 +26,11 @@ REFERENCE = 'live-summary-store.json'
 def binding(engine, version=VERSION):
     """Bind a store to the same exact source snapshot and native grid as summaries."""
     result = {'version': version, 'summary_binding': engine.binding}
-    if version in (2, 3):
+    if version in (2, 3, 4):
         from .refractory_store import refractory_binding
 
         result['refractory_binding'] = refractory_binding(engine)
-    if version == 3:
+    if version in (3, 4):
         result['partition_binding'] = engine.manifest['parent_history']['catalog']['binding']
     return result
 
@@ -108,9 +108,22 @@ def estimate_summary_store(package_path, source_dir=None, timestamps=False):
         dtype, _, _ = _layout(engine, timestamps)
         count = int(engine.manifest['num_spikes'])
         payload = count * dtype.itemsize
+        if (
+            timestamps
+            and engine.manifest.get('parent_history', {}).get('catalog', {}).get('version') == 2
+        ):
+            payload += count * 16
         return StoreEstimate(
             payload,
-            payload + 65536 + 512 * len(engine.manifest['unit_ids']),
+            payload
+            + (
+                16777216
+                if timestamps
+                and engine.manifest.get('parent_history', {}).get('catalog', {}).get('version')
+                == 2
+                else 65536
+            )
+            + 512 * len(engine.manifest['unit_ids']),
             count,
             dtype.itemsize,
             str(engine.source_dir),
@@ -158,9 +171,18 @@ def build_summary_store(
             raise ValueError('Summary store must be outside the original source.')
         dtype, names, scalar_names = _layout(engine, timestamps)
         count = int(engine.manifest['num_spikes'])
+        cumulative = (
+            timestamps
+            and engine.manifest.get('parent_history', {}).get('catalog', {}).get('version') == 2
+        )
         payload_bytes = count * dtype.itemsize
         # Includes the small catalog and headers, independently of bounded budgets.
-        estimate = payload_bytes + 65536 + 512 * len(engine.manifest['unit_ids'])
+        estimate = (
+            payload_bytes
+            + (count * 16 if cumulative else 0)
+            + (16777216 if cumulative else 65536)
+            + 512 * len(engine.manifest['unit_ids'])
+        )
         if estimate > max_bytes:
             raise ValueError(
                 f'Summary store needs approximately {estimate:,} bytes; increase max_bytes.'
@@ -207,6 +229,11 @@ def build_summary_store(
                         pending[unit] -= len(chunk) // dtype.itemsize
 
                 def read_rows(name, start, stop, axis=None):
+                    from .parent_history import TOKENS
+
+                    if name == TOKENS and cumulative:
+                        with read_lock:
+                            return engine._read_batch({name}, start, stop)[name]
                     array = engine.arrays[name]
                     width = int(np.prod(array.shape[1:]))
                     handle = engine.handles[name]
@@ -261,9 +288,21 @@ def build_summary_store(
                             else None
                         )
                         data[field] = read_rows(name, start, stop, axis=axis).reshape(-1)
-                    return stop, sorted_rows, data[order]
+                    return (
+                        stop,
+                        sorted_rows,
+                        data[order],
+                        (np.arange(start, stop, dtype=np.uint64)[order] if cumulative else None),
+                    )
 
-                for stop, sorted_rows, data in bounded_map(
+                order_rows = (
+                    np.memmap(
+                        temporary / 'global-order.raw', mode='w+', dtype='<u8', shape=(count,)
+                    )
+                    if cumulative
+                    else None
+                )
+                for stop, sorted_rows, data, global_rows in bounded_map(
                     pack, range(0, count, batch_size), workers
                 ):
                     _check_cancel(cancel)
@@ -272,6 +311,11 @@ def build_summary_store(
                         unit = int(sorted_rows[first])
                         if cursors[unit] + pending[unit] + last - first > offsets[unit + 1]:
                             raise ValueError('Source unit count mismatch.')
+                        if cumulative:
+                            position = int(cursors[unit] + pending[unit])
+                            order_rows[position : position + last - first] = global_rows[
+                                first:last
+                            ]
                         chunk = data[first:last].tobytes()
                         if len(chunk) >= buffer_bytes:
                             if unit in buffers:
@@ -299,11 +343,21 @@ def build_summary_store(
                     raise ValueError('Source unit counts changed.')
                 stream.flush()
                 os.fsync(stream.fileno())
+            order_index = None
+            if cumulative:
+                from .global_order import compact
+
+                order_rows.flush()
+                order_rows._mmap.close()
+                order_index = compact(
+                    temporary / 'global-order.raw', temporary / 'global-order.bin', units, offsets
+                )
+                (temporary / 'global-order.raw').unlink()
             engine._unchanged()
             catalog = {
                 'binding': binding(
                     engine,
-                    3
+                    (4 if cumulative else 3)
                     if timestamps and 'parent_history' in engine.manifest
                     else (2 if timestamps else VERSION),
                 ),
@@ -323,6 +377,12 @@ def build_summary_store(
                     for i, unit in enumerate(units)
                 },
             }
+            if cumulative:
+                catalog['capabilities'] += ['global_row_order', 'history_v2']
+                catalog['global_order'] = order_index
+                catalog['history'] = engine.manifest['parent_history']['catalog']
+            if len(json.dumps(catalog)) > 16777216:
+                raise ValueError('Summary store catalog exceeds metadata budget.')
             _atomic_json(temporary / 'index.json', catalog)
             actual_bytes = sum(p.stat().st_size for p in temporary.iterdir())
             if actual_bytes > max_bytes:
@@ -376,17 +436,22 @@ class SummaryStore:
             raise StoreIntegrityError('Summary store catalog exceeds limit.')
         self.index = json.loads(index_path.read_text())
         version = self.index['binding']['version']
-        if version not in (1, 2, 3):
+        if version not in (1, 2, 3, 4):
             raise StoreIntegrityError('Unsupported summary store version.')
         if (
             'index_sha256' in reference and hash_json(self.index) != reference['index_sha256']
         ) or self.index['binding'] != binding(engine, version):
             raise StoreIntegrityError('Summary store binding mismatch.')
         self.dtype = np.dtype([tuple(s) for s in self.index['dtype']])
-        self.parent_tokens = version == 3
-        expected_caps = ['timestamps', 'parent_tokens'] if version == 3 else ['timestamps']
-        self.timestamps = version in (2, 3) and self.index.get('capabilities') == expected_caps
-        if version in (2, 3) and not self.timestamps:
+        self.parent_tokens = version in (3, 4)
+        self.global_row_order = version == 4
+        expected_caps = ['timestamps', 'parent_tokens'] if version in (3, 4) else ['timestamps']
+        if version == 4:
+            expected_caps += ['global_row_order', 'history_v2']
+            if self.index.get('history') != engine.manifest['parent_history']['catalog']:
+                raise StoreIntegrityError('Snapshot history dictionary mismatch.')
+        self.timestamps = version in (2, 3, 4) and self.index.get('capabilities') == expected_caps
+        if version in (2, 3, 4) and not self.timestamps:
             raise StoreIntegrityError('Invalid timestamp capability.')
         expected, _, _ = _layout(engine, self.timestamps, parent_tokens=self.parent_tokens)
         if self.dtype.hasobject or self.dtype != expected:
@@ -402,6 +467,32 @@ class SummaryStore:
             or end * self.dtype.itemsize != self.index['payload_bytes']
         ):
             raise StoreIntegrityError('Summary store payload mismatch.')
+        self.order_stream = (
+            (self.path / 'global-order.bin').open('rb') if self.global_row_order else None
+        )
+        if self.global_row_order:
+            offset = 0
+            for unit in engine.manifest['unit_ids']:
+                item = self.index['units'][str(unit)]
+                row = item['start']
+                for block in self.index['global_order'][str(unit)]:
+                    if (
+                        block['start'] != row
+                        or block['offset'] != offset
+                        or not 0 < block['count'] <= 65536
+                        or not 0 < block['size'] <= block['count'] * 8
+                    ):
+                        self.order_stream.close()
+                        raise StoreIntegrityError('Global row index coverage mismatch.')
+                    row += block['count']
+                    offset += block['size']
+                if row != item['start'] + item['count']:
+                    self.order_stream.close()
+                    raise StoreIntegrityError('Global row unit range mismatch.')
+            if offset != (self.path / 'global-order.bin').stat().st_size:
+                self.order_stream.close()
+                raise StoreIntegrityError('Global row payload size mismatch.')
+            self.global_count = sum(engine.manifest['counts'])
         self.stream = (self.path / 'data.bin').open('rb')
         try:
             self.signature = os.fstat(self.stream.fileno())
@@ -414,6 +505,8 @@ class SummaryStore:
 
     def close(self):
         self.stream.close()
+        if self.order_stream is not None:
+            self.order_stream.close()
 
     def batches(self, unit, batch_size, cancel=None):
         from .live_summaries import _check_cancel, _signature
@@ -428,7 +521,25 @@ class SummaryStore:
             if len(raw) != size:
                 raise StoreIntegrityError('Truncated summary store.')
             digest.update(raw)
-            yield np.frombuffer(raw, dtype=self.dtype)
+            data = np.frombuffer(raw, dtype=self.dtype)
+            if self.global_row_order:
+                from .global_order import read
+
+                position = item['start'] + start
+                global_rows = read(
+                    self.order_stream,
+                    self.index['global_order'][str(unit)],
+                    position,
+                    position + len(data),
+                )
+                if np.any(global_rows >= self.global_count):
+                    raise StoreIntegrityError('Global source row outside recording.')
+                combined = np.empty(len(data), dtype=self.dtype.descr + [('global_order', '<u8')])
+                for name in self.dtype.names:
+                    combined[name] = data[name]
+                combined['global_order'] = global_rows
+                data = combined
+            yield data
         if digest.hexdigest() != item['sha256']:
             raise StoreIntegrityError('Summary store unit checksum mismatch.')
         if _signature(os.fstat(self.stream.fileno())) != _signature(self.signature) or _signature(

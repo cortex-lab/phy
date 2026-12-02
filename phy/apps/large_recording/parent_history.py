@@ -74,6 +74,10 @@ def validate_catalog(catalog, identity, revision, n_rows):
     """Validate binding and bounded merge topology without reading spike rows."""
     from .curation import _digest
 
+    if catalog.get('version') == 2:
+        from .history_v2 import validate
+
+        return validate(catalog, identity, revision, n_rows)
     value = copy.deepcopy(catalog)
     binding = value.pop('binding', None)
     if set(value) != {
@@ -197,6 +201,14 @@ def validate_catalog(catalog, identity, revision, n_rows):
     return catalog
 
 
+def unit_trees(catalog):
+    if catalog['version'] == 2:
+        from .history_v2 import trees
+
+        return trees(catalog)
+    return catalog['units']
+
+
 def initial_nodes(catalog, unit_ids, counts):
     """Create runtime ancestry whose predicates use current source IDs, not old IDs."""
     from .runtime import Node
@@ -211,10 +223,23 @@ def initial_nodes(catalog, unit_ids, counts):
         parts = None if node['parts'] is None else tuple(build(root, p) for p in node['parts'])
         return Node(node['unit'], node['index'], parts, expression, node['count'])
 
+    if catalog and catalog['version'] == 2:
+        from .history_restore import archived_nodes
+
+        archived = archived_nodes(catalog)
+        nodes = {}
+        from dataclasses import replace
+
+        for unit, count in zip(unit_ids, counts, strict=True):
+            node = archived[catalog['roots'][str(unit)]]
+            if node.count != int(count):
+                raise ValueError('Historical full count disagrees with source catalog.')
+            nodes[int(unit)] = replace(node, expression={'kind': 'source', 'unit': int(unit)})
+        return nodes
     nodes = {}
     for unit, count in zip(unit_ids, counts, strict=True):
         unit = int(unit)
-        tree = catalog['units'].get(str(unit)) if catalog else None
+        tree = unit_trees(catalog).get(str(unit)) if catalog else None
         nodes[unit] = (
             build(unit, tree)
             if tree
@@ -226,7 +251,7 @@ def initial_nodes(catalog, unit_ids, counts):
             nodes[unit] = replace(nodes[unit], expression={'kind': 'source', 'unit': unit})
         if nodes[unit].count != int(count):
             raise ValueError('Historical full count disagrees with source catalog.')
-    if catalog and not set(catalog['units']) <= set(map(str, unit_ids)):
+    if catalog and not set(unit_trees(catalog)) <= set(map(str, unit_ids)):
         raise ValueError('History references an absent source unit.')
     return nodes
 
@@ -237,22 +262,82 @@ def history_maps(catalog, unit_ids):
         catalog,
         unit_ids,
         [
-            catalog['units'][str(u)]['count'] if catalog and str(u) in catalog['units'] else 0
+            unit_trees(catalog)[str(u)]['count']
+            if catalog and str(u) in unit_trees(catalog)
+            else 0
             for u in unit_ids
         ],
     )
     historical, merges = {}, {}
 
-    def visit(node):
-        historical[(node.index, node.unit)] = node.expression
-        if node.parts is not None:
-            merges[node.index] = tuple(p.lineage() for p in node.parts)
-            for p in node.parts:
-                visit(p)
+    visited = set()
 
+    def visit(node):
+        pending = [node]
+        while pending:
+            item = pending.pop()
+            key = (item.index, item.unit)
+            if key in visited:
+                continue
+            visited.add(key)
+            historical[key] = item.expression
+            if item.parts is not None:
+                merges[item.index] = tuple(p.lineage() for p in item.parts)
+                pending.extend(item.parts)
+
+    if catalog and catalog['version'] == 2:
+        from .history_restore import archived_nodes
+
+        for n in archived_nodes(catalog).values():
+            visit(n)
     for n in nodes.values():
         visit(n)
     return nodes, historical, merges
+
+
+def stable_reference(catalog, events, unit, index, source_revision):
+    """Cycle-free local references during editing; imported identities are immutable."""
+    if index >= 0:
+        event = events[index]
+        outputs = [event['target']] if event['operation'] == 'merge' else event['children']
+        return {
+            'event_ordinal': index,
+            'output_ordinal': outputs.index(unit),
+            'kind': event['operation'],
+        }
+    if catalog and catalog['version'] == 2 and index < -1:
+        for ref, node in catalog['nodes'].items():
+            if node['index'] == index and node['unit'] == unit:
+                return ref
+        raise ValueError('Stable history node reference is absent.')
+    return hash_json(
+        {
+            'domain': 'phy-v1-reference' if catalog else 'phy-source-leaf',
+            'namespace': catalog['binding'] if catalog else source_revision,
+            'unit': unit,
+            'event_index': index,
+        }
+    )
+
+
+def restore_identities(catalog, events, origin, references, source_revision):
+    if origin < 0 and catalog is None:
+        raise ValueError('Negative restore origin requires authenticated history.')
+    if origin >= 0:
+        if origin >= len(events) or events[origin]['operation'] != 'merge':
+            raise ValueError('Restore origin must refer to an earlier merge.')
+        unit = events[origin]['target']
+    elif catalog and catalog['version'] == 2:
+        unit = next(n['unit'] for n in catalog['nodes'].values() if n['index'] == origin)
+    else:
+        unit = next(t['unit'] for t in unit_trees(catalog).values() if t['index'] == origin)
+    return {
+        'origin_node': stable_reference(catalog, events, unit, origin, source_revision),
+        'parent_nodes': [
+            stable_reference(catalog, events, r['unit'], r['event_index'], source_revision)
+            for r in references
+        ],
+    }
 
 
 class MembershipMemo(dict):
@@ -273,7 +358,7 @@ def validate_expression(expression, catalog):
         or type(expression['unit']) is not int
     ):
         raise ValueError('Inherited membership partition binding mismatch.')
-    tree = catalog['units'].get(str(expression['unit']))
+    tree = unit_trees(catalog).get(str(expression['unit']))
     tokens = expression['tokens']
     if (
         tree is None
@@ -308,7 +393,12 @@ def load_full(path, identity, revision, n_rows, batch_size=100000, cancel=None):
         return None, None
     if catalog_path.stat().st_size > MAX_CATALOG:
         raise ValueError('Parent history catalog exceeds budget.')
-    catalog = validate_catalog(json.loads(catalog_path.read_text()), identity, revision, n_rows)
+    raw_catalog = json.loads(catalog_path.read_text())
+    if '_tables' in raw_catalog:
+        from .history_tables import hydrate
+
+        raw_catalog = hydrate(path / DIRECTORY, raw_catalog)
+    catalog = validate_catalog(raw_catalog, identity, revision, n_rows)
     journal = json.loads((path / '_phy_curation_journal.json').read_text())
     lineage = json.loads((path / '_phy_curation_lineage.json').read_text())
     if (
@@ -318,6 +408,36 @@ def load_full(path, identity, revision, n_rows, batch_size=100000, cancel=None):
         or lineage.get('parent_history_binding') != catalog['binding']
     ):
         raise ValueError('Parent history predecessor/journal binding mismatch.')
+    if catalog['version'] == 2:
+        from .history_frames import PACK, HistoryReader
+
+        if hash_file(path / PACK, cancel=cancel) != catalog['tokens_sha256']:
+            raise ValueError('Parent history partition digest mismatch.')
+        reader = HistoryReader(path, catalog)
+        counts = np.zeros(len(catalog['frontier']), dtype=np.int64)
+        labels = np.load(path / 'spike_clusters.npy', mmap_mode='r').reshape(-1)
+        owners = np.empty(len(counts), dtype=np.int64)
+        for unit, tree in unit_trees(catalog).items():
+            owners[tree['tokens']] = int(unit)
+        try:
+            for start in range(0, n_rows, batch_size):
+                check_cancel(cancel)
+                ts = reader.read(start, min(start + batch_size, n_rows))
+                if not np.array_equal(owners[ts], labels[start : start + len(ts)]):
+                    raise ValueError('Parent history token/source row order mismatch.')
+                counts += np.bincount(ts.astype(np.intp), minlength=len(counts))
+            if 'representatives' in catalog:
+                representatives = np.asarray(catalog['representatives'], dtype=np.int64)
+                if not np.array_equal(reader.gather(representatives), np.arange(len(counts))):
+                    raise ValueError('Historical representative row alignment mismatch.')
+            if counts.tolist() != catalog['counts']:
+                raise ValueError('Historical all-row count mismatch.')
+        except BaseException:
+            reader.close()
+            raise
+        finally:
+            close_array(labels)
+        return catalog, reader
     token_path = path / TOKENS
     if hash_file(token_path, cancel=cancel) != catalog['tokens_sha256']:
         raise ValueError('Parent history partition digest mismatch.')
@@ -330,13 +450,13 @@ def load_full(path, identity, revision, n_rows, batch_size=100000, cancel=None):
             -1
         )
         max_token = max(
-            (t for tree in catalog['units'].values() for t in tree['tokens']), default=0
+            (t for tree in unit_trees(catalog).values() for t in tree['tokens']), default=0
         )
         owners = np.full(max_token + 1, -1, dtype=np.int64)
-        for unit, tree in catalog['units'].items():
+        for unit, tree in unit_trees(catalog).items():
             owners[tree['tokens']] = int(unit)
         counts = np.zeros(max_token + 1, dtype=np.int64)
-        roots = np.array(list(map(int, catalog['units'])), dtype=np.int64)
+        roots = np.array(list(map(int, unit_trees(catalog))), dtype=np.int64)
         for start in range(0, n_rows, batch_size):
             check_cancel(cancel)
             end = min(n_rows, start + batch_size)
@@ -356,7 +476,7 @@ def load_full(path, identity, revision, n_rows, batch_size=100000, cancel=None):
             for child in node['parts'] or []:
                 check(child)
 
-        for tree in catalog['units'].values():
+        for tree in unit_trees(catalog).values():
             check(tree)
     except BaseException:
         close_array(tokens)
@@ -364,6 +484,31 @@ def load_full(path, identity, revision, n_rows, batch_size=100000, cancel=None):
     finally:
         close_array(labels)
     return catalog, tokens
+
+
+def representative_history_rows(source, *, max_bytes=67108864):
+    """Preparation rescue hook, BEFORE extracting selected arrays/windows.
+
+    Union these exact global row IDs into the owner's selected rows. Every
+    positive frontier atom is then represented, including rare archived parents.
+    Legacy inputs compute the same evidence in one explicit offline bounded pass.
+    """
+    catalog = source.parent_history
+    if catalog is None:
+        return np.empty(0, dtype=np.int64)
+    if catalog['version'] == 2 and 'representatives' in catalog:
+        rows = np.asarray(catalog['representatives'], dtype=np.int64)
+    else:
+        found = {}
+        for batch in source.iter_batches():
+            tokens = batch[TOKENS]
+            for token in np.unique(tokens):
+                if int(token) not in found:
+                    found[int(token)] = batch['start'] + int(np.flatnonzero(tokens == token)[0])
+        rows = np.array(sorted(found.values()), dtype=np.int64)
+    if rows.nbytes > max_bytes:
+        raise ValueError('Historical representative rescue exceeds selected budget.')
+    return rows
 
 
 def prepare_parent_history(
@@ -439,8 +584,8 @@ def load_selected(package, manifest, global_ids, assignments):
     try:
         if tokens.shape != (len(global_ids),) or str(tokens.dtype) != catalog['dtype']:
             raise ValueError('Selected history row alignment mismatch.')
-        covered = tokens == 0
-        for unit, tree in catalog['units'].items():
+        covered = np.zeros(len(tokens), dtype=bool) if catalog['version'] == 2 else tokens == 0
+        for unit, tree in unit_trees(catalog).items():
             target = assignments == int(unit)
             if not np.array_equal(target, np.isin(tokens, tree['tokens'])):
                 raise ValueError('Selected history token/source alignment mismatch.')
@@ -453,7 +598,7 @@ def load_selected(package, manifest, global_ids, assignments):
     return catalog, tokens
 
 
-class HistoryWriter:
+class LegacyHistoryWriter:
     """Bounded full-output attachment writer; publication belongs to replay."""
 
     def __init__(
@@ -608,3 +753,8 @@ class HistoryWriter:
     def close(self):
         close_array(self.tokens)
         self.tokens = None
+
+
+from .history_frames import HistoryReader  # noqa: E402
+from .history_migration import migrate_parent_history  # noqa: E402
+from .history_v2 import CumulativeWriter as HistoryWriter  # noqa: E402

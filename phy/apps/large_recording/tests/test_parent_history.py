@@ -13,6 +13,7 @@ from phy.apps.large_recording.parent_history import (
     CATALOG,
     TOKENS,
     prepare_parent_history,
+    unit_trees,
     validate_catalog,
 )
 from phy.apps.large_recording.prepare import prepare_large
@@ -105,7 +106,7 @@ def test_two_round_nested_restore_oracle_reopen_undo_later_edits(tmp_path, split
     with Source(params) as old, Source(full / 'params.py') as new:
         assert old.identity == new.identity
         catalog = new.parent_history
-        root = catalog['units']['103']
+        root = unit_trees(catalog)['103']
         assert root['count'] == (8 if split else 10)
         assert len(root['tokens']) == 3
         assert len(root['parts'][0]['tokens']) == 2
@@ -159,7 +160,8 @@ def test_two_round_nested_restore_oracle_reopen_undo_later_edits(tmp_path, split
     )
     with Source(preserved / 'params.py') as next_round:
         assert next_round.parent_history is not None
-        assert not next_round.parent_history['units']  # All current merges were restored.
+        assert len(next_round.parent_history['nodes']) >= len(catalog['nodes'])
+        assert all(t['parts'] is None for t in unit_trees(next_round.parent_history).values())
 
 
 def test_timestamp_v3_offline_tokens_and_v2_fallback(tmp_path):
@@ -171,7 +173,7 @@ def test_timestamp_v3_offline_tokens_and_v2_fallback(tmp_path):
     store = build_summary_store(package, tmp_path / 'store', timestamps=True, batch_size=2)
     with LiveSummaryEngine(package) as reader, SummaryStore(reader) as snapshot:
         assert snapshot.timestamps and snapshot.parent_tokens
-        assert snapshot.index['binding']['version'] == 3
+        assert snapshot.index['binding']['version'] == 4
         assert snapshot.index['binding']['partition_binding'] == s.parent_history['binding']
     shutil.move(full, tmp_path / 'hidden')
     with LiveSummaryEngine(package) as reader:
@@ -235,16 +237,19 @@ def test_selected_history_budget_refused_before_publication(tmp_path):
 def test_corrupt_attachment_refused(tmp_path, damage):
     _, full, _, _ = first_round(tmp_path, split=False)
     catalog_path = full / CATALOG
-    catalog = json.loads(catalog_path.read_text())
+    from phy.apps.large_recording.history_tables import hydrate
+
+    catalog = hydrate(catalog_path.parent, json.loads(catalog_path.read_text()))
     if damage == 'missing':
-        (full / TOKENS).unlink()
+        (full / '_phy_parent_history/frames.bin').unlink()
     elif damage in ('digest', 'roworder', 'badtoken'):
-        tokens = np.load(full / TOKENS)
+        path = full / '_phy_parent_history/frames.bin'
+        payload = bytearray(path.read_bytes())
         if damage == 'roworder':
-            tokens = tokens[::-1]
+            payload.reverse()
         else:
-            tokens[0] = 255
-        np.save(full / TOKENS, tokens)
+            payload[0] ^= 255
+        path.write_bytes(payload)
     else:
         field = {
             'binding': 'binding',
@@ -255,7 +260,7 @@ def test_corrupt_attachment_refused(tmp_path, damage):
         if field:
             catalog[field] = 'wrong'
         else:
-            catalog['units']['103']['parts'][1]['tokens'] = [1]
+            catalog['frontier'][0] = 'missing-atom'
         catalog_path.write_text(json.dumps(catalog))
     with pytest.raises((ValueError, FileNotFoundError)):
         Source(full / 'params.py')
@@ -267,11 +272,11 @@ def test_catalog_structural_validation_after_rehash(tmp_path):
         for damage in ('topology', 'tokens', 'count'):
             catalog = copy.deepcopy(source.parent_history)
             if damage == 'topology':
-                catalog['units']['103']['parts'][0]['unit'] = 999
+                catalog['nodes'][catalog['roots']['103']]['parts'][0] = catalog['roots']['103']
             elif damage == 'tokens':
-                catalog['units']['103']['parts'][1]['tokens'] = [1]
+                catalog['frontier'][0] = 'missing-atom'
             else:
-                catalog['units']['103']['count'] += 1
+                catalog['nodes'][catalog['roots']['103']]['count'] += 1
             catalog.pop('binding')
             catalog['binding'] = hash_json(catalog)
             with pytest.raises(ValueError):
@@ -328,21 +333,17 @@ def test_normal_merge_mode_restore_one_undo_redo_and_metadata(tmp_path):
         )
         before = s.snapshot()
         restored = supervisor.restore_parents(103)
-        assert restored.added == [104, 105, 106]
+        assert restored.added == [104, 105]
         assert supervisor.selected_merge == restored.added
-        assert supervisor.parent_origins == {104: 0, 105: 1, 106: 2}
+        assert supervisor.parent_origins == {104: 102, 105: 2}
         assert len(s.events) == len(before['events']) + 1
-        assert s.events[-1]['version'] == 5
+        assert s.events[-1]['version'] == 6
         supervisor.undo()
         assert s.events == before['events']
         np.testing.assert_array_equal(supervisor.clustering.spike_clusters, before['assignments'])
         supervisor.redo()
         assert supervisor.selected_merge == restored.added
-        expected = np.where(
-            original == 0,
-            104,
-            np.where(original == 1, 105, np.where(original == 2, 106, original)),
-        )
+        expected = np.where(np.isin(original, [0, 1]), 104, np.where(original == 2, 105, original))
         np.testing.assert_array_equal(s.assignments, expected)
 
 
@@ -488,14 +489,14 @@ def test_inherited_reassembly_canonical_membership_and_provenance(tmp_path):
 
 
 @pytest.mark.parametrize('restore_older', [False, True])
-def test_each_successive_round_preserves_only_its_immediate_history(tmp_path, restore_older):
+def test_each_successive_round_preserves_cumulative_history(tmp_path, restore_older):
     _, first, original, _ = first_round(tmp_path, split=False)
     second = prepare_with_history(first / 'params.py', tmp_path / 'second')
     with BoundedSession(second) as session:
         if restore_older:
             session.record_restore_parents(103, [104, 105, 106], recursive=True)
             session.record_merge([104, 106], 107)
-            target, parents = 107, {104: original == 0, 106: original == 2}
+            target, parents = 107, {0: original == 0, 2: original == 2}
         else:
             session.record_merge([103, 99], 104)
             target, parents = 104, {103: original != 99, 99: original == 99}
@@ -509,19 +510,22 @@ def test_each_successive_round_preserves_only_its_immediate_history(tmp_path, re
     )
     third = prepare_with_history(full / 'params.py', tmp_path / 'third')
     with BoundedSession(third) as session:
-        assert session.restore_parent_counts(target, recursive=True) == {
+        assert session.restore_parent_counts(target) == {
             parent: int(mask.sum()) for parent, mask in parents.items()
         }
         fresh = list(range(session.next_cluster_id, session.next_cluster_id + 2))
-        session.record_restore_parents(target, fresh, recursive=True)
+        session.record_restore_parents(target, fresh)
         expected = np.load(full / 'spike_clusters.npy').reshape(-1).copy()
         for parent, child in zip(parents, fresh):
             expected[parents[parent]] = child
         session.save()
         assert_membership(session, third, full, expected)
-        for child in fresh:
-            with pytest.raises(ValueError, match='No recoverable'):
-                session.restore_parent_groups(child, recursive=True)
+        if not restore_older:
+            assert session.restore_parent_counts(fresh[0]) == {102: 7, 2: 3}
+        else:
+            for child in fresh:
+                with pytest.raises(ValueError, match='No recoverable'):
+                    session.restore_parent_groups(child)
     output = apply_curation(
         full / 'params.py', third, tmp_path / 'round-three-output', batch_size=2
     )

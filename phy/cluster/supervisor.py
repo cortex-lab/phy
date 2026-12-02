@@ -2342,8 +2342,51 @@ class Supervisor:
                 self._update_save_feedback()
             raise
 
-    def restore_parents(self, target=None, *, groups=None, colors=None, new_cluster_ids=None):
-        """Restore earliest recorded merge components as real units in the Merge workspace.
+    def restore_parents_recursive(self, target=None, **kwargs):
+        """Explicitly flatten the recorded ancestry in one undoable action."""
+        return self.restore_parents(target, recursive=True, **kwargs)
+
+    def earlier_parent_partitions(self, target, *, max_bytes=67108864):
+        """Exact bounded choices from ordinary, complete recorded row partitions."""
+        if self.parent_lineage is None:
+            return []
+        if len(self.parent_lineage.records) > 8192:
+            return []
+        rows = self.clustering.spikes_per_cluster.get(int(target))
+        if rows is None or rows.nbytes * 4 > max_bytes:
+            return []
+        result = []
+        for origin, groups in self.parent_lineage.records.items():
+            if origin == target or sum(len(r) for r in groups.values()) != len(rows):
+                continue
+            if sum(r.nbytes for r in groups.values()) * 4 > max_bytes:
+                continue
+            candidate = np.sort(np.concatenate(list(groups.values())))
+            if len(candidate) and np.any(candidate[1:] == candidate[:-1]):
+                continue
+            if np.array_equal(candidate, rows):
+                result.append(
+                    {
+                        'node': int(origin),
+                        'parents': [
+                            {'unit': int(parent), 'count': len(group)}
+                            for parent, group in groups.items()
+                        ],
+                    }
+                )
+        return sorted(result, key=lambda c: c['node'])
+
+    def restore_earlier_parents(self, target, origin_node, **kwargs):
+        """Apply an explicit exact earlier partition without changing normal parents."""
+        if origin_node not in {c['node'] for c in self.earlier_parent_partitions(target)}:
+            raise ValueError('Earlier partition has no exact certificate for this membership.')
+        groups = self.parent_lineage.records[origin_node]
+        return self.restore_parents(target, groups=groups, **kwargs)
+
+    def restore_parents(
+        self, target=None, *, groups=None, colors=None, new_cluster_ids=None, recursive=False
+    ):
+        """Restore immediate recorded merge components as real units in the Merge workspace.
 
         This is a new curation action; unrelated later edits are preserved.
         Explicit groups and IDs support validated bounded semantic commands.
@@ -2359,7 +2402,7 @@ class Supervisor:
         if groups is None:
             if self.parent_lineage is None:
                 raise ValueError('Merge-parent lineage is unavailable.')
-            groups = self.parent_lineage.parents(target, recursive=True)
+            groups = self.parent_lineage.parents(target, recursive=recursive)
         if colors is None and self.parent_lineage is not None:
             colors = self.parent_lineage.colors(target, groups)
         with self._parent_restore_transaction(target):
