@@ -185,19 +185,33 @@ def build_refractory_summaries(
                     raise ValueError('RP preparation context exceeds worker/memory admission.')
                 results = context.counters()
             elif workers != 1:
-                from .parallel_preparation import prepare_refractory_counters
+                from .parallel_preparation import PreparationContext
+                from .refractory_resources import plan_parallel_refractory_summaries
 
-                results = prepare_refractory_counters(
-                    source,
-                    plan,
-                    geometry,
-                    cancel,
-                    progress,
+                parallel_plan = plan_parallel_refractory_summaries(
+                    m,
                     workers=workers,
                     memory_bytes=memory_bytes,
                     temp_bytes=temp_bytes,
-                    batch_size=batch_size,
+                    batch_size=min(plan.batch_size, batch_size),
+                    resident_bytes=source.edges.nbytes + source.exposure.nbytes,
                 )
+                # The publisher owns this lifetime explicitly: an exception in
+                # serialization must reap workers even while its traceback lives.
+                context = stack.enter_context(
+                    PreparationContext(
+                        source,
+                        workers=workers,
+                        memory_bytes=memory_bytes,
+                        temp_bytes=temp_bytes,
+                        batch_size=parallel_plan.batch_size,
+                        bitmap=False,
+                        geometry=geometry,
+                        cancel=cancel,
+                        progress=progress,
+                    )
+                )
+                results = context.counters()
             else:
                 results = _prepare_counters(source, plan, geometry, cancel, progress)
             catalog = {'binding': refractory_binding(source), 'units': {}}
