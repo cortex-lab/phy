@@ -34,9 +34,8 @@ dependencies = [
     "joblib",
     "matplotlib>=3.6",
     "mtscomp",
-    "numpy",
+    "numpy>=1.23",
     "pillow",
-    "pip",
     "PyQt5>=5.15.11,<5.16",
     "PyQt5-sip>=12.20.1,<13",
     "pyopengl>=3.1.9",
@@ -44,10 +43,8 @@ dependencies = [
     "requests",
     "responses",
     "scipy",
-    "setuptools",
     "tqdm",
     "traitlets",
-    "ipykernel",
 ]
 
 [project.urls]
@@ -56,6 +53,17 @@ Repository = "https://github.com/cortex-lab/phy"
 Documentation = "https://phy.readthedocs.io/en/latest/"
 
 [project.optional-dependencies]
+recluster = [
+    "isosplit==0.1.4",
+    "scikit-learn>=1.7",
+]
+kwik = [
+    "klusta",
+    "klustakwik2",
+    "numpy>=1.23,<1.24",
+    "setuptools<81",
+    "six",
+]
 dev = [
     "Cython>=3.0",
     "pytest",
@@ -109,6 +117,12 @@ phy = [
 
 [tool.uv]
 required-version = ">=0.11.8,<0.13"
+conflicts = [
+    [
+        { extra = "kwik" },
+        { group = "dev" },
+    ],
+]
 required-environments = [
     "sys_platform == 'win32' and platform_machine == 'AMD64'",
 ]

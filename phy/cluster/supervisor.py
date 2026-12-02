@@ -21,7 +21,9 @@ from phy.gui.actions import Actions
 from phy.gui.qt import (
     QAbstractItemView,
     QApplication,
+    QHBoxLayout,
     QHeaderView,
+    QLabel,
     QLineEdit,
     QPlainTextEdit,
     Qt,
@@ -335,6 +337,25 @@ class ClusterView(Table):
         )
         self._set_styles()
         self._reset_table(data=data, columns=columns, sort=sort)
+        if self._view_name == 'cluster_view':
+            self._count_label = QLabel(self)
+            filter_row = QHBoxLayout()
+            self.layout().removeWidget(self.filter_edit)
+            filter_row.addWidget(self.filter_edit, 1)
+            filter_row.addWidget(self._count_label)
+            self.layout().insertLayout(0, filter_row)
+            for signal in (
+                self._proxy.modelReset,
+                self._proxy.rowsInserted,
+                self._proxy.rowsRemoved,
+            ):
+                signal.connect(self._update_cluster_count)
+            self._update_cluster_count()
+
+    def _update_cluster_count(self):
+        total = self._model.rowCount()
+        noun = 'cluster' if total == 1 else 'clusters'
+        self._count_label.setText(f'{self._proxy.rowCount()} of {total} {noun}')
 
     def _reset_table(self, data=None, columns=(), sort=None):
         """Recreate the table with specified columns, data, and sort."""

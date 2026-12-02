@@ -10,6 +10,7 @@ from textwrap import dedent
 
 from pytest import mark, raises
 
+from .. import qt
 from ..qt import (
     AsyncCaller,
     Debouncer,
@@ -39,6 +40,33 @@ from . import show_and_wait
 # ------------------------------------------------------------------------------
 # Tests
 # ------------------------------------------------------------------------------
+
+
+@mark.parametrize('contents', [None, b'not a font'])
+def test_load_font_missing_or_invalid(qtbot, tmp_path, monkeypatch, caplog, contents):
+    font_path = tmp_path / 'unavailable.ttf'
+    if contents is not None:
+        font_path.write_bytes(contents)
+    monkeypatch.setattr(qt, '_FONTS', {})
+    monkeypatch.setattr(qt, '_static_abs_path', lambda name: font_path)
+
+    font = qt._load_font('unavailable.ttf', size=11)
+
+    assert font.family() == QApplication.font().family()
+    assert font.pointSize() == 11
+    assert "Failed to load font 'unavailable.ttf'" in caplog.text
+    assert qt._load_font('unavailable.ttf', size=11) is font
+
+
+def test_load_bundled_font(qtbot, monkeypatch, caplog):
+    monkeypatch.setattr(qt, '_FONTS', {})
+
+    font = qt._load_font('fa-solid-900.ttf')
+
+    assert font.family() in qt.QFontDatabase.applicationFontFamilies(
+        qt.QFontDatabase.addApplicationFont(str(qt._static_abs_path('fa-solid-900.ttf')))
+    )
+    assert 'Failed to load font' not in caplog.text
 
 
 @mark.parametrize('count', [256, 1024, 4096])

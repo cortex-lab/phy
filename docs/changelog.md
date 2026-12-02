@@ -194,6 +194,7 @@ behavior they verify rather than listed separately.
 
 ### Documentation
 
+- Added software citation metadata for GitHub's “Cite this repository” option.
 - Documented uv-first installation of exact previous phy releases in separate
   environments, including how to intentionally replace a tool installation.
 - Added a long-recording workflow guide covering bounded evidence preparation,
@@ -222,6 +223,19 @@ behavior they verify rather than listed separately.
 - Ctrl-click multiple SLAY merge suggestions to compare their deduplicated units
   in one Merge workspace. Selection is read-only; an explicit merge records all
   selected reviews atomically, with undo/redo restoring the combined workspace.
+- Reclustering example actions for the Template GUI, using ISO-SPLIT or a
+  Gaussian mixture on existing PC features.
+- Install the legacy Kwik GUI dependencies with the optional `phy[kwik]`
+  extra. The supported legacy environment uses Python 3.10 or 3.11 and NumPy
+  1.23 without constraining regular Template GUI installations.
+- Expose `--allow-python-execution` for trusted legacy `params.py` files in
+  template, trace, waveform-extraction, and ALF-conversion commands when using
+  phylib's new configuration API. Unsupported configurations are never retried
+  automatically. Document version requirements and pickle cache migration;
+  rejected pickle caches report their path and remain on disk. Trace-prefetch
+  cleanup also tolerates docks already destroyed during GUI teardown.
+
+- Cluster View shows how many clusters match the filter alongside the total.
 - Select the preceding Similarity View batch with `Control+Shift+Space`, using
   the same saved batch size as `Control+Space`.
 - Drag the blue reference row anywhere in Merge View while preserving its
@@ -342,6 +356,9 @@ behavior they verify rather than listed separately.
   comma-separated negative values without confusing their signs with ID ranges.
 - On macOS, horizontal table scrollbars reserve space so the last cluster row
   remains fully visible when scrolling to the bottom.
+- Use the system font when a bundled font cannot load, and readable text for
+  dock buttons whose icon glyph is unavailable.
+
 - Settle pending table selections before curation actions and discard obsolete
   candidate updates after reference changes. Moving the final selected cluster
   to a quality group clears Similarity View before subsequent batch selection.
@@ -413,6 +430,9 @@ behavior they verify rather than listed separately.
   appears after channel 10.
 
 ### Changed
+
+- Remove `pip` and `setuptools` from runtime dependencies; the embedded console
+  continues to receive `ipykernel` through `qtconsole`.
 
 - Load cluster-label columns in one silent bulk operation, avoiding duplicate
   metadata assignment and thousands of unnecessary undo-event scans at startup.

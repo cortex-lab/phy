@@ -227,6 +227,19 @@ recorded in the CI workflow. Use `uv run --no-sync` and
 `make test-full UV_RUN="uv run --no-sync"` when intentionally preserving an
 editable phylib source override. After another `uv sync`, reinstall that override.
 
+The hardened configuration/cache compatibility job also tests the merged phylib
+changes before their next package release. To reproduce that job after syncing:
+
+```bash
+uv pip install --python .venv "phylib @ git+https://github.com/cortex-lab/phylib.git@86216fbd50fbb35a9b17662a452ef6625fcb1439"
+uv run --no-sync pytest --no-cov phy/apps/tests/test_config_execution.py phy/apps/tests/test_trace_prefetch.py phy/utils/tests/test_context.py
+```
+
+Use `uv run --no-sync` for subsequent commands to retain this exact override.
+This pin is a development/CI dependency, not a published minimum-version bump.
+Before releasing these changes, require a published phylib version containing
+both configuration and pickle changes and update the lockfile accordingly.
+
 ## Start phy
 
 The Template GUI opens a spike-sorting output described by a `params.py` file:
@@ -243,14 +256,17 @@ phy template-gui /path/to/output/params.py
 ## Legacy Kwik support
 
 The Template GUI is the recommended workflow for current template-based sorters.
-The legacy Kwik GUI needs additional packages. Install them in a separate
-uv-managed environment because `klustakwik2` needs NumPy, setuptools, and Cython
-available while it builds:
+The legacy Kwik GUI requires Python 3.10 or 3.11 because its unmaintained
+dependencies are not compatible with current NumPy releases. Install it in a
+separate uv-managed environment. The `kwik` extra supplies the tested legacy
+dependency versions, while `klustakwik2` still needs NumPy, setuptools, and
+Cython available while it builds:
 
 ```bash
-uv venv --python 3.12 phy-kwik-env
-uv pip install --python phy-kwik-env phy klusta cython
+uv venv --python 3.11 phy-kwik-env
+uv pip install --python phy-kwik-env "numpy>=1.23,<1.24" "setuptools<81" six cython
 uv pip install --python phy-kwik-env --no-build-isolation klustakwik2
+uv pip install --python phy-kwik-env "phy[kwik]"
 ```
 
 Activate the environment using the command printed by `uv venv`. It can then be

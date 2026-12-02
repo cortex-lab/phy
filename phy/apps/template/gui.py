@@ -19,6 +19,7 @@ from phy.cluster.similarity import ranked_template_similarity, template_similari
 from phy.cluster.views import ScatterView
 from phy.gui import create_app, run_app
 
+from .._config import _config_execution_kwargs
 from ..base import BaseController, FeatureMixin, TemplateMixin, TraceMixin, WaveformMixin
 
 logger = logging.getLogger(__name__)
@@ -286,7 +287,7 @@ class TemplateController(WaveformMixin, FeatureMixin, TemplateMixin, TraceMixin,
 # ------------------------------------------------------------------------------
 
 
-def template_gui(params_path, **kwargs):  # pragma: no cover
+def template_gui(params_path, *, allow_python_execution=False, **kwargs):  # pragma: no cover
     """Launch the Template GUI."""
     # Create a `phy.log` log file with DEBUG level.
     p = Path(params_path)
@@ -295,7 +296,13 @@ def template_gui(params_path, **kwargs):  # pragma: no cover
     try:
         logger.info('Starting Template GUI: %s', _software_info())
         bounded = (dir_path / '_phy_curation_manifest.json').exists()
-        model = None if bounded else load_model(params_path)
+        model = (
+            None
+            if bounded
+            else load_model(
+                params_path, **_config_execution_kwargs(load_model, allow_python_execution)
+            )
+        )
         # Automatically export spike waveforms when using compressed raw ephys.
         if (
             model is not None
@@ -317,7 +324,7 @@ def template_gui(params_path, **kwargs):  # pragma: no cover
     controller.model.close()
 
 
-def template_describe(params_path):
+def template_describe(params_path, *, allow_python_execution=False):
     """Describe a template dataset."""
     if (Path(params_path).parent / '_phy_curation_manifest.json').exists():
         from ..large_recording.curation import BoundedSession
@@ -335,6 +342,6 @@ def template_describe(params_path):
         finally:
             session.close()
         return
-    model = load_model(params_path)
+    model = load_model(params_path, **_config_execution_kwargs(load_model, allow_python_execution))
     model.describe()
     model.close()
