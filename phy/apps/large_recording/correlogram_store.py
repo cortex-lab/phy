@@ -5,15 +5,18 @@ import json
 import os
 import shutil
 import tempfile
+from contextlib import ExitStack, nullcontext
 from itertools import combinations
 from pathlib import Path
 
 import numpy as np
 
-from .correlogram_engine import CountState, leaf_units, source_batches
+from .correlogram_engine import leaf_units
 from .correlogram_graph import build_pair_graph
 from .correlograms import CorrelogramGrid, merge_raw_acg
 from .live_summaries import LiveSummaryEngine, _check_cancel, _signature
+from .parallel_preparation import PreparationContext
+from .preparation_resources import plan_preparation
 from .source import hash_json, publish_directory
 from .summary_store import StoreIntegrityError, _atomic_json, _attachment_lock
 
@@ -46,6 +49,8 @@ def plan_correlograms(
     memory_bytes=DEFAULT_MEMORY_BYTES,
     max_pairs=100000,
     batch_size=100000,
+    workers=1,
+    temp_bytes=DEFAULT_MAX_BYTES,
 ):
     """Admission before histogram allocation; graph includes all original autos."""
     grid = grid or CorrelogramGrid(source.manifest['sample_rate'])
@@ -56,19 +61,27 @@ def plan_correlograms(
     units = source.manifest['unit_ids']
     size = (len(pairs) + len(units)) * grid.n_bins * 8
     size += (len(pairs) + len(units)) * 512 + 65536
+    size += workers * 2048 + 4 * len(json.dumps(binding(source, grid)).encode())
     if size > max_bytes or (disk_bytes is not None and size > disk_bytes):
         raise ValueError('Correlogram attachment exceeds disk/artifact budget.')
-    fixed = len(pairs) * (grid.n_bins * 8 + 128) + len(units) ** 2 * 8
-    fixed += len(units) * (grid.n_bins * 8 + 2048)
-    if fixed + batch_size * 1024 + 4096 > memory_bytes:
-        raise ValueError('Correlogram graph and global scratch exceed memory budget.')
+    preparation = plan_preparation(
+        source.manifest,
+        pairs,
+        grid,
+        workers=workers,
+        memory_bytes=memory_bytes,
+        temp_bytes=temp_bytes,
+        batch_size=batch_size,
+        resident_bytes=sum(
+            getattr(source, name, np.empty(0)).nbytes for name in ('edges', 'exposure')
+        ),
+    )
     return {
         'artifact_bytes': size,
-        'fixed_bytes': fixed,
+        'fixed_bytes': preparation.histogram_bytes,
         'memory_bytes': memory_bytes,
         'pairs': len(pairs),
-        'workers': 1,
-        'batch_size': batch_size,
+        **preparation.dictionary(),
     }
 
 
@@ -82,6 +95,9 @@ def estimate_correlogram_store(
     memory_bytes=DEFAULT_MEMORY_BYTES,
     batch_size=100000,
     neighbors=50,
+    workers=1,
+    temp_bytes=DEFAULT_MAX_BYTES,
+    context=None,
     cancel=None,
     progress=None,
 ):
@@ -90,8 +106,12 @@ def estimate_correlogram_store(
     Intended for explicit prepare/CLI cost reporting before counting. The
     builder repeats admission against its own current graph and source binding.
     """
-    with LiveSummaryEngine(
-        package_path, source_dir=source_dir, batch_size=batch_size, max_bytes=memory_bytes
+    with (
+        nullcontext(context.source)
+        if context
+        else LiveSummaryEngine(
+            package_path, source_dir=source_dir, batch_size=batch_size, max_bytes=memory_bytes
+        )
     ) as source:
         pairs, _ = build_pair_graph(
             package_path,
@@ -108,6 +128,8 @@ def estimate_correlogram_store(
             max_pairs=max_pairs,
             memory_bytes=memory_bytes,
             batch_size=batch_size,
+            workers=workers,
+            temp_bytes=temp_bytes,
         )
 
 
@@ -121,13 +143,16 @@ def build_correlogram_store(
     memory_bytes=DEFAULT_MEMORY_BYTES,
     batch_size=100000,
     neighbors=50,
+    workers=1,
+    temp_bytes=DEFAULT_MAX_BYTES,
+    context=None,
     cancel=None,
     progress=None,
 ):
     """Explicit optional preparation; refuses rather than dropping graph edges.
 
-    One counting worker and one counting pass after source authentication build
-    the raw graph plus original dedup ACGs.
+    Unit owners finalize complete decisions, then persistent CCG workers count
+    disjoint later-row ranges with inclusive seeded left context.
     No filtered rows become persistent membership. Cancellation never publishes
     a reference or partial trusted directory. Existing attachments are immutable.
     """
@@ -141,55 +166,61 @@ def build_correlogram_store(
     with _attachment_lock(lock, lambda: _check_cancel(cancel)):
         if output.exists() or reference.exists():
             raise ValueError('Correlogram attachment already exists.')
-        with LiveSummaryEngine(
-            path, source_dir=source_dir, batch_size=batch_size, max_bytes=memory_bytes
-        ) as source:
+        with ExitStack() as stack:
+            source = stack.enter_context(
+                nullcontext(context.source)
+                if context
+                else LiveSummaryEngine(
+                    path, source_dir=source_dir, batch_size=batch_size, max_bytes=memory_bytes
+                )
+            )
+            if source.path.resolve() != path.resolve():
+                raise ValueError('Preparation context belongs to a different package.')
             pairs, provenance = build_pair_graph(
                 path, neighbors=neighbors, max_pairs=max_pairs, cancel=cancel, progress=progress
             )
             grid = CorrelogramGrid(source.manifest['sample_rate'])
             plan = plan_correlograms(
-                source, pairs, grid, max_bytes, disk_bytes, memory_bytes, max_pairs, batch_size
+                source,
+                pairs,
+                grid,
+                max_bytes,
+                disk_bytes,
+                memory_bytes,
+                max_pairs,
+                batch_size,
+                workers=workers,
+                temp_bytes=temp_bytes,
             )
             parent.mkdir(parents=True, exist_ok=True)
-            if shutil.disk_usage(parent).free < plan['artifact_bytes']:
+            if shutil.disk_usage(parent).free < plan['artifact_bytes'] + plan['temp_bytes']:
                 raise ValueError('Insufficient disk space for correlogram attachment.')
-            units = source.manifest['unit_ids']
-            state = CountState(
-                grid, pairs, memory_bytes=memory_bytes, batch_size=batch_size, dedup_units=units
-            )
-            expressions = {u: {'kind': 'source', 'unit': u} for u in units}
-            for batch in source_batches(source, expressions, cancel, progress, amplitudes=True):
-                ticks, labels = batch['spike_times.npy'], batch['spike_clusters.npy']
-                state.check(2 * len(ticks))
-                state.raw.feed(ticks, labels, cancel)
-                # Group once per bounded input batch; retain complete per-unit chains.
-                order = np.argsort(labels, kind='stable')
-                sorted_labels = labels[order]
-                edges = np.r_[0, np.flatnonzero(np.diff(sorted_labels)) + 1, len(order)]
-                for first, last in zip(edges[:-1], edges[1:]):
-                    _check_cancel(cancel)
-                    unit = int(sorted_labels[first])
-                    if unit not in expressions:
-                        raise ValueError('Source assignments outside original unit catalog.')
-                    rows = order[first:last]
-                    amplitudes = batch.get('amplitudes.npy')
-                    state.filtered(
-                        unit,
-                        ticks[rows],
-                        amplitudes[rows] if amplitudes is not None else None,
-                        cancel,
+            if context is None:
+                context = stack.enter_context(
+                    PreparationContext(
+                        source,
+                        pairs,
+                        grid,
+                        workers=workers,
+                        memory_bytes=memory_bytes,
+                        temp_bytes=temp_bytes,
+                        batch_size=batch_size,
+                        temporary_parent=parent,
+                        cancel=cancel,
+                        progress=progress,
                     )
-                state.check()
-            for unit in list(state.filters):
-                state.filtered(unit, np.empty(0, dtype=np.int64), np.empty(0), cancel, final=True)
+                )
+            elif (
+                context.grid is None
+                or context.grid.binding != grid.binding
+                or context.plan.workers != workers
+                or context.plan.memory_bytes > memory_bytes
+                or context.plan.temp_bytes > temp_bytes
+                or not np.array_equal(np.asarray(context.pairs), np.asarray(pairs))
+            ):
+                raise ValueError('Preparation context does not match CCG execution plan.')
+            state = context.count()
             source._unchanged()
-            # Release held rows before the catalog/JSON serialization phase.
-            # Counts alone survive; filtered timestamps never become membership.
-            state.filters.clear()
-            state.raw.tail_ticks = state.raw.tail_labels = np.empty(0, dtype=np.int64)
-            for accumulator in state.autos.values():
-                accumulator.tail_ticks = accumulator.tail_labels = np.empty(0, dtype=np.int64)
             staged = Path(tempfile.mkdtemp(prefix='.correlograms-', dir=parent))
             published = False
             try:
@@ -219,7 +250,11 @@ def build_correlogram_store(
                     'unavailable': state.unavailable,
                     'payload_bytes': (staged / 'data.bin').stat().st_size,
                     'plan': plan,
+                    'execution': state.stats,
                 }
+                catalog_bytes = len(json.dumps(index, sort_keys=True).encode())
+                if index['payload_bytes'] + catalog_bytes > plan['artifact_bytes']:
+                    raise ValueError('Correlogram payload/catalog exceeds admitted disk budget.')
                 _atomic_json(staged / 'index.json', index)
                 source._unchanged()
                 _check_cancel(cancel)

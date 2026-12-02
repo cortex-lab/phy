@@ -6,7 +6,7 @@ close components across input boundaries; resource exhaustion never approximates
 
 import numpy as np
 
-from .live_summaries import _check_cancel
+from .preparation_resources import check_cancel as _check_cancel
 
 VERSION = 1
 BIN_SECONDS = 1800.0
@@ -50,6 +50,73 @@ def deduplicate(ticks, amplitudes, radius, cancel=None):
             blocked[lo:hi] = True
         keep[start:end] = chosen
     return keep
+
+
+class CompleteComponentResolver:
+    """Row-preserving complete-chain decisions with stable source-row ties.
+
+    feed emits only complete components; pending rows retain uint64 identity.
+    The output is bounded by the admitted component and incoming batch sizes.
+    Consumers can slice it into smaller transport frames without losing identity.
+    """
+
+    def __init__(self, radius, max_component=1000000):
+        if radius < 0 or max_component <= 0:
+            raise ValueError('Positive component budget and nonnegative radius required.')
+        self.radius, self.max_component = int(radius), int(max_component)
+        self.ticks = np.empty(0, dtype=np.int64)
+        self.scores = np.empty(0, dtype=np.float64)
+        self.rows = np.empty(0, dtype=np.uint64)
+        self.last_tick, self.last_row = -1, -1
+        self.removed = self.largest_component = self.processed = 0
+        self.finalized = False
+
+    def feed(self, ticks, amplitudes, rows=None, cancel=None, *, final=False):
+        if self.finalized:
+            raise ValueError('Duplicate resolver finalized twice.')
+        ticks, amplitudes = np.asarray(ticks), np.asarray(amplitudes)
+        if ticks.ndim != 1 or ticks.dtype.kind not in 'iu' or ticks.shape != amplitudes.shape:
+            raise RefractoryUnavailable('Integer ticks and scalar raw amplitudes required.')
+        if amplitudes.dtype.kind not in 'fiu' or not np.isfinite(amplitudes).all():
+            raise RefractoryUnavailable('Finite real scalar raw amplitudes required.')
+        if len(ticks) and (ticks.min() < 0 or ticks.max() > np.iinfo(np.int64).max):
+            raise RefractoryUnavailable('Source ticks outside signed int64 range.')
+        ticks = ticks.astype(np.int64, copy=False)
+        if rows is None:
+            rows = np.arange(self.last_row + 1, self.last_row + 1 + len(ticks), dtype=np.uint64)
+        rows = np.asarray(rows)
+        if (
+            rows.shape != ticks.shape
+            or rows.dtype.kind not in 'iu'
+            or (len(rows) and rows.min() < 0)
+        ):
+            raise ValueError('Nonnegative global source rows required.')
+        rows = rows.astype(np.uint64, copy=False)
+        if len(ticks) and (
+            ticks[0] < self.last_tick
+            or np.any(ticks[1:] < ticks[:-1])
+            or int(rows[0]) <= self.last_row
+            or np.any(rows[1:] <= rows[:-1])
+        ):
+            raise RefractoryUnavailable('Source ticks/rows must preserve global row order.')
+        t = np.concatenate((self.ticks, ticks))
+        a = np.concatenate((self.scores, amplitudes.astype(np.float64, copy=False)))
+        r = np.concatenate((self.rows, rows))
+        boundaries = np.r_[0, np.flatnonzero(np.diff(t) > self.radius) + 1, len(t)]
+        largest = int(np.max(np.diff(boundaries), initial=0))
+        if largest > self.max_component:
+            raise RefractoryUnavailable('Exact duplicate component exceeds memory budget.')
+        stop = len(t) if final else int(boundaries[-2])
+        keep = deduplicate(t[:stop], a[:stop], self.radius, cancel)
+        _check_cancel(cancel)
+        self.ticks, self.scores, self.rows = t[stop:].copy(), a[stop:].copy(), r[stop:].copy()
+        self.removed += int(np.count_nonzero(~keep))
+        self.largest_component = max(self.largest_component, largest)
+        self.processed += len(ticks)
+        self.finalized = final
+        if len(ticks):
+            self.last_tick, self.last_row = int(ticks[-1]), int(rows[-1])
+        return t[:stop], r[:stop], keep
 
 
 def window_curve(violations, spikes, recorded_seconds, fs):
@@ -121,58 +188,47 @@ class RefractoryAccumulator:
         self.spikes = np.zeros(self.n_bins, dtype=np.int64)
         self.violations = np.zeros(self.n_bins, dtype=np.int64)
         self.max_component = int(max_component)
-        self.ticks = np.empty(0, dtype=np.int64)
-        self.scores = np.empty(0)
+        self.resolver = CompleteComponentResolver(self.radius, self.max_component)
         self.partners = np.empty(0, dtype=np.int64)
         self.removed = self.largest_component = 0
         self.last_tick = -1
 
-    def feed(self, ticks, amplitudes, cancel=None, final=False):
+    @property
+    def ticks(self):
+        return self.resolver.ticks
+
+    @property
+    def scores(self):
+        return self.resolver.scores
+
+    def feed(self, ticks, amplitudes, cancel=None, final=False, *, rows=None):
         ticks, amplitudes = np.asarray(ticks), np.asarray(amplitudes)
         if amplitudes.dtype.kind not in 'fiu':
             raise RefractoryUnavailable('Real numeric source amplitudes required.')
-        if ticks.dtype.kind not in 'iu' or ticks.ndim != 1 or ticks.shape != amplitudes.shape:
+        if ticks.ndim != 1 or ticks.dtype.kind not in 'iu' or ticks.shape != amplitudes.shape:
             raise RefractoryUnavailable('Integer ticks and scalar raw amplitudes required.')
         if len(ticks) and (ticks.min() < 0 or ticks.max() > np.iinfo(np.int64).max):
             raise RefractoryUnavailable('Source ticks outside signed int64 range.')
-        ticks = ticks.astype(np.int64, copy=False)
-        if len(ticks):
-            if ticks[0] < self.last_tick or np.any(np.diff(ticks) < 0):
-                raise RefractoryUnavailable('Source timestamps must be globally monotonic.')
-            if ticks[0] < 0 or ticks[-1] >= self.num_samples:
-                raise RefractoryUnavailable('Source timestamps outside recording.')
-            self.last_tick = int(ticks[-1])
-        if not np.isfinite(amplitudes).all():
-            raise RefractoryUnavailable('Nonfinite source amplitudes.')
-        t = np.concatenate((self.ticks, ticks))
-        a = np.concatenate((self.scores, amplitudes))
-        gaps = np.diff(t)
-        if not np.any(gaps <= self.radius):
-            # Isolated spikes cannot suppress one another. Keep the trailing
-            # spike pending until the next batch proves its component complete.
-            largest = int(bool(len(t)))
-            if largest > self.max_component:
-                raise RefractoryUnavailable('Exact duplicate component exceeds memory budget.')
-            stop = len(t) if final else max(0, len(t) - 1)
-            resolved = t[:stop]
-        else:
-            boundaries = np.r_[0, np.flatnonzero(gaps > self.radius) + 1, len(t)]
-            largest = int(np.max(np.diff(boundaries), initial=0))
-            if largest > self.max_component:
-                raise RefractoryUnavailable('Exact duplicate component exceeds memory budget.')
-            stop = len(t) if final else int(boundaries[-2])
-            keep = deduplicate(t[:stop], a[:stop], self.radius, cancel)
-            self.removed += int(np.count_nonzero(~keep))
-            resolved = t[:stop][keep]
-        self.largest_component = max(self.largest_component, largest)
+        if len(ticks) and (ticks[0] < 0 or ticks[-1] >= self.num_samples):
+            raise RefractoryUnavailable('Source timestamps outside recording.')
+        t, row_ids, keep = self.resolver.feed(ticks, amplitudes, rows, cancel, final=final)
+        self.last_tick = self.resolver.last_tick
+        resolved = t[keep]
+        self.removed = self.resolver.removed
+        self.largest_component = self.resolver.largest_component
         if len(resolved):
             bins = resolved // self.bin_samples
             starts = np.r_[0, np.flatnonzero(np.diff(bins)) + 1]
-            self.spikes[bins[starts]] += np.diff(np.r_[starts, len(bins)])
-        self.ticks, self.scores = t[stop:].copy(), a[stop:].copy()
+            indices = bins[starts]
+            increments = np.diff(np.r_[starts, len(bins)])
+            if np.any(self.spikes[indices] > np.iinfo(np.int64).max - increments):
+                raise OverflowError('RP spike counter overflow; discard job.')
+            self.spikes[indices] += increments
         partners = np.concatenate((self.partners, resolved))
         # The first unresolved original tick bounds every future kept tick.
-        watermark = t[stop] if stop < len(t) else (self.num_samples + self.tr if final else -1)
+        watermark = (
+            self.ticks[0] if len(self.ticks) else (self.num_samples + self.tr if final else -1)
+        )
         done = len(partners) if final else np.searchsorted(partners, watermark - self.tr)
         # Deduplication guarantees strictly more than radius between retained
         # ticks. Only spikes with a successor inside tr can contribute a pair.
@@ -183,8 +239,13 @@ class RefractoryAccumulator:
             nv = np.searchsorted(partners, earlier + self.tr, side='right') - candidates - 1
             bins = earlier // self.bin_samples
             starts = np.r_[0, np.flatnonzero(np.diff(bins)) + 1]
-            self.violations[bins[starts]] += np.add.reduceat(nv, starts)
+            indices = bins[starts]
+            increments = np.add.reduceat(nv, starts)
+            if np.any(self.violations[indices] > np.iinfo(np.int64).max - increments):
+                raise OverflowError('RP violation counter overflow; discard job.')
+            self.violations[indices] += increments
         self.partners = partners[done:].copy()
+        return t, row_ids, keep
 
     def finish_counters(self, cancel=None):
         """Resolve pending evidence without allocating display curves."""

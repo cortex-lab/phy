@@ -131,3 +131,36 @@ def plan_refractory_summaries(
         effective_batch,
         row_bytes,
     )
+
+
+def plan_parallel_refractory_summaries(
+    manifest,
+    *,
+    workers=1,
+    memory_bytes=DEFAULT_RP_MEMORY_BYTES,
+    temp_bytes=DEFAULT_RP_MAX_BYTES,
+    batch_size=100000,
+    resident_bytes=0,
+    bitmap=False,
+):
+    """Total owner-process RP admission, including transport and final files.
+
+    This is the context plan, separate from the immutable artifact's existing
+    disk estimator. Requested batches are upper bounds. Explicit worker counts
+    are preserved; the minimum one-row plan must fit before any source read.
+    """
+    from .preparation_resources import plan_preparation
+
+    options = {
+        'workers': workers,
+        'memory_bytes': memory_bytes,
+        'temp_bytes': temp_bytes,
+        'bitmap': bitmap,
+        'resident_bytes': resident_bytes,
+    }
+    minimum = plan_preparation(
+        manifest, batch_size=1, component_rows=max(1, len(manifest['unit_ids'])), **options
+    )
+    # The bounded transport reserves 512 bytes per incoming row per worker.
+    effective = min(batch_size, 1 + (memory_bytes - minimum.memory_bytes) // (1024 * workers))
+    return plan_preparation(manifest, batch_size=max(1, effective), **options)
