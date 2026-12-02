@@ -504,6 +504,8 @@ class SummaryStore:
             raise
 
     def close(self):
+        for cursor in getattr(self, '_order_cursors', ()):
+            cursor.close()
         self.stream.close()
         if self.order_stream is not None:
             self.order_stream.close()
@@ -513,39 +515,55 @@ class SummaryStore:
 
         item = self.index['units'][str(unit)]
         digest = hashlib.sha256()
-        for start in range(0, item['count'], batch_size):
-            _check_cancel(cancel)
-            size = min(batch_size, item['count'] - start) * self.dtype.itemsize
-            self.stream.seek((item['start'] + start) * self.dtype.itemsize)
-            raw = self.stream.read(size)
-            if len(raw) != size:
-                raise StoreIntegrityError('Truncated summary store.')
-            digest.update(raw)
-            data = np.frombuffer(raw, dtype=self.dtype)
-            if self.global_row_order:
-                from .global_order import read
+        cursor = None
+        if self.global_row_order:
+            from .global_order import Cursor
 
-                position = item['start'] + start
-                global_rows = read(
-                    self.order_stream,
-                    self.index['global_order'][str(unit)],
-                    position,
-                    position + len(data),
-                )
-                if np.any(global_rows >= self.global_count):
-                    raise StoreIntegrityError('Global source row outside recording.')
-                combined = np.empty(len(data), dtype=self.dtype.descr + [('global_order', '<u8')])
-                for name in self.dtype.names:
-                    combined[name] = data[name]
-                combined['global_order'] = global_rows
-                data = combined
-            yield data
-        if digest.hexdigest() != item['sha256']:
-            raise StoreIntegrityError('Summary store unit checksum mismatch.')
-        if _signature(os.fstat(self.stream.fileno())) != _signature(self.signature) or _signature(
-            (self.path / 'data.bin').stat()
-        ) != _signature(self.path_signature):
-            raise StoreIntegrityError('Summary store changed while reading.')
+            cursor = Cursor(self.order_stream, self.index['global_order'][str(unit)])
+            stamp = (cursor.signature, cursor.path_signature)
+            if getattr(self, '_order_signature', stamp) != stamp:
+                cursor.close()
+                raise StoreIntegrityError('Global row stream changed while reading.')
+            self._order_signature = stamp
+            if not hasattr(self, '_order_cursors'):
+                self._order_cursors = set()
+            self._order_cursors.add(cursor)
+        try:
+            for start in range(0, item['count'], batch_size):
+                _check_cancel(cancel)
+                size = min(batch_size, item['count'] - start) * self.dtype.itemsize
+                self.stream.seek((item['start'] + start) * self.dtype.itemsize)
+                raw = self.stream.read(size)
+                if len(raw) != size:
+                    raise StoreIntegrityError('Truncated summary store.')
+                digest.update(raw)
+                data = np.frombuffer(raw, dtype=self.dtype)
+                if self.global_row_order:
+                    position = item['start'] + start
+                    global_rows = cursor.read(
+                        position,
+                        position + len(data),
+                    )
+                    if np.any(global_rows >= self.global_count):
+                        raise StoreIntegrityError('Global source row outside recording.')
+                    combined = np.empty(
+                        len(data), dtype=self.dtype.descr + [('global_order', '<u8')]
+                    )
+                    for name in self.dtype.names:
+                        combined[name] = data[name]
+                    combined['global_order'] = global_rows
+                    data = combined
+                yield data
+            if digest.hexdigest() != item['sha256']:
+                raise StoreIntegrityError('Summary store unit checksum mismatch.')
+            if _signature(os.fstat(self.stream.fileno())) != _signature(
+                self.signature
+            ) or _signature((self.path / 'data.bin').stat()) != _signature(self.path_signature):
+                raise StoreIntegrityError('Summary store changed while reading.')
+        finally:
+            if cursor is not None:
+                cursor.close()
+                self._order_cursors.discard(cursor)
 
     def __enter__(self):
         return self
