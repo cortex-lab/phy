@@ -30,11 +30,21 @@ class Node:
         object.__setattr__(self, 'expression', freeze(self.expression))
 
     def lineage(self):
-        return (
-            self.unit,
-            self.index,
-            tuple(p.lineage() for p in self.parts) if self.parts is not None else None,
-        )
+        built, pending = {}, [(self, False)]
+        while pending:
+            node, done = pending.pop()
+            if id(node) in built:
+                continue
+            if done or node.parts is None:
+                built[id(node)] = (
+                    node.unit,
+                    node.index,
+                    tuple(built[id(p)] for p in node.parts) if node.parts is not None else None,
+                )
+            else:
+                pending.append((node, True))
+                pending.extend((p, False) for p in node.parts)
+        return built[id(self)]
 
 
 def leaves(nodes):
@@ -90,8 +100,14 @@ class SemanticState:
             prefix.append(event)
         return state
 
-    def restore_nodes(self, target, recursive):
+    def restore_nodes(self, target, recursive, *, catalog=None, origin_node=None):
         node = self.active.get(target)
+        if origin_node is not None:
+            from .history_restore import choose
+
+            if node is None:
+                raise ValueError('Restore target is absent.')
+            node = choose(catalog, node.expression, origin_node)
         if node is None or node.parts is None:
             raise ValueError('No recoverable merge origin in this preparation for this live unit.')
         return node.index, leaves(node.parts) if recursive else node.parts
@@ -125,7 +141,7 @@ class SemanticState:
             )
         session._require_capability(operation, event.get('predicate'))
         expected_version = (
-            (3, 4, 5) if operation == 'restore_parents' else (2 if self.policy else 1,)
+            (3, 4, 5, 6) if operation == 'restore_parents' else (2 if self.policy else 1,)
         )
         if type(event.get('version')) is not int or event['version'] not in expected_version:
             raise ValueError('Semantic event version disagrees with metadata policy.')
@@ -174,7 +190,10 @@ class SemanticState:
                 active[child] = Node(child, index, None, expression, None)
         elif operation == 'restore_parents':
             _, parts = self.restore_nodes(
-                event['target'], event.get('recursive', event['version'] == 4)
+                event['target'],
+                event.get('recursive', event['version'] == 4),
+                catalog=session.parent_history,
+                origin_node=event.get('earlier_origin'),
             )
             active.pop(event['target'])
             active.update(dict(zip(event['children'], parts, strict=True)))
@@ -192,28 +211,49 @@ class SemanticState:
             'merge_prefix_sha256',
             'source_revision',
             'metadata',
-        } | ({'parent_references'} if event['version'] in (4, 5) else set())
-        if event['version'] == 5:
+        } | ({'parent_references'} if event['version'] in (4, 5, 6) else set())
+        if event['version'] in (5, 6):
             required |= {'partition_binding', 'recursive'}
             if (
-                session.parent_history is None
-                or event.get('partition_binding') != session.parent_history['binding']
+                (event['version'] == 5 and session.parent_history is None)
+                or event.get('partition_binding')
+                != (session.parent_history['binding'] if session.parent_history else None)
                 or type(event.get('recursive')) is not bool
             ):
                 raise ValueError('Inherited restore partition binding mismatch.')
-        if session.parent_history is not None and event['version'] != 5:
+        if session.parent_history is not None and event['version'] not in (5, 6):
             raise ValueError('Inherited ancestry requires restore event version 5.')
+        if 'earlier_origin' in event:
+            required |= {'earlier_origin'}
+        if event['version'] == 6:
+            required |= {'origin_node', 'parent_nodes'}
+            from .parent_history import restore_identities
+
+            identities = restore_identities(
+                session.parent_history,
+                prefix,
+                event['merge_event_index'],
+                event['parent_references'],
+                session.manifest['source']['revision'],
+            )
+            if any(event[k] != v for k, v in identities.items()):
+                raise ValueError('Stable restore identities disagree with recorded ancestry.')
         if not self.policy or set(event) != required:
             raise ValueError('Malformed restore-parents event.')
         target = _integer(event['target'], 'Restore target ID')
-        origin, parts = self.restore_nodes(target, event.get('recursive', event['version'] == 4))
+        origin, parts = self.restore_nodes(
+            target,
+            event.get('recursive', event['version'] == 4),
+            catalog=session.parent_history,
+            origin_node=event.get('earlier_origin'),
+        )
         if type(event['merge_event_index']) is not int or event['merge_event_index'] != origin:
             raise ValueError('Restore requires an unchanged live recorded merge membership.')
         if event['merge_prefix_sha256'] != hash_json(prefix[: origin + 1] if origin >= 0 else []):
             raise ValueError('Restore merge prefix binding is invalid.')
         if event['source_revision'] != session.manifest['source']['revision']:
             raise ValueError('Restore source revision disagrees with preparation.')
-        if event['version'] in (4, 5):
+        if event['version'] in (4, 5, 6):
             refs = event['parent_references']
             expected = [{'unit': p.unit, 'event_index': p.index} for p in parts]
             if (

@@ -622,8 +622,24 @@ class BoundedSupervisor(Supervisor):
         self._capture()
         return out
 
+    def earlier_parent_partitions(self, target):
+        return self.session.earlier_parent_partitions(target)
+
+    def restore_earlier_parents(self, target, origin_node, **kwargs):
+        """Apply an explicitly chosen certified partition as one undoable action."""
+        return self.restore_parents(target, origin_node=origin_node, **kwargs)
+
     @semantic_command
-    def restore_parents(self, target=None, *, groups=None, colors=None, new_cluster_ids=None):
+    def restore_parents(
+        self,
+        target=None,
+        *,
+        groups=None,
+        colors=None,
+        new_cluster_ids=None,
+        recursive=False,
+        origin_node=None,
+    ):
         """Restore complete semantic parents, then edit their fresh live IDs."""
         self._require_capability('merge')
         if target is None:
@@ -632,7 +648,9 @@ class BoundedSupervisor(Supervisor):
                 raise ValueError('Select one current merged unit to restore its parents.')
             target = selected[0]
         target = int(target)
-        _, expected = self.session.restore_parent_groups(target, recursive=True)
+        _, expected = self.session.restore_parent_groups(
+            target, recursive=recursive, origin_node=origin_node
+        )
         if groups is not None and (
             list(groups) != list(expected)
             or any(not np.array_equal(groups[parent], rows) for parent, rows in expected.items())
@@ -649,7 +667,9 @@ class BoundedSupervisor(Supervisor):
             if new_cluster_ids is None
             else list(new_cluster_ids)
         )
-        event = self.session.preflight_restore_parents(target, children, recursive=True)
+        event = self.session.preflight_restore_parents(
+            target, children, recursive=recursive, origin_node=origin_node
+        )
         with self.policy.command():
             out = super().restore_parents(
                 target,

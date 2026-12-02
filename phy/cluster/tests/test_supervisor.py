@@ -1298,7 +1298,7 @@ def test_recursive_restore_reaches_original_components_as_one_undoable_action(
     history_position = supervisor._global_history.current_position
     review = supervisor.merge_propositions.catalog.reviews[key]
 
-    out = supervisor.restore_parents(nested)
+    out = supervisor.restore_parents_recursive(nested)
     supervisor.block()
 
     assert set(out.parent_restore_origins.values()) == {30, 20, 10}

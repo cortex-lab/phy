@@ -310,10 +310,10 @@ def interpret_events(unit_ids, metadata, events, parent_history=None):
         raise ValueError('Semantic journal must be an ordered event list.')
     next_id = max(active) + 1
     for event_index, event in enumerate(events):
-        if not isinstance(event, dict) or event.get('version') not in (1, 2, 3, 4, 5):
+        if not isinstance(event, dict) or event.get('version') not in (1, 2, 3, 4, 5, 6):
             raise ValueError('Unsupported semantic journal event version.')
         operation = event.get('operation')
-        if event['version'] in (3, 4, 5) and operation != 'restore_parents':
+        if event['version'] in (3, 4, 5, 6) and operation != 'restore_parents':
             raise ValueError('Version 3 requires a restore-parents event.')
         if operation == 'metadata_policy':
             if (
@@ -425,7 +425,7 @@ def interpret_events(unit_ids, metadata, events, parent_history=None):
             for field, values in resolved.items():
                 metadata.setdefault(field, {}).update(values)
         elif operation == 'restore_parents':
-            if parent_history is not None and event['version'] != 5:
+            if parent_history is not None and event['version'] not in (5, 6):
                 raise ValueError('Inherited ancestry requires restore event version 5.')
             if set(event) != (
                 {
@@ -438,21 +438,39 @@ def interpret_events(unit_ids, metadata, events, parent_history=None):
                     'source_revision',
                     'metadata',
                 }
-                | ({'parent_references'} if event['version'] in (4, 5) else set())
-                | ({'partition_binding', 'recursive'} if event['version'] == 5 else set())
-            ) or event['version'] not in (3, 4, 5):
+                | ({'parent_references'} if event['version'] in (4, 5, 6) else set())
+                | ({'partition_binding', 'recursive'} if event['version'] in (5, 6) else set())
+                | ({'origin_node', 'parent_nodes'} if event['version'] == 6 else set())
+                | (
+                    {'earlier_origin'}
+                    if 'earlier_origin' in event and event['version'] == 6
+                    else set()
+                )
+            ) or event['version'] not in (3, 4, 5, 6):
                 raise ValueError('Malformed restore-parents event.')
-            if event['version'] == 5:
+            if event['version'] in (5, 6):
                 if (
-                    parent_history is None
-                    or event['partition_binding'] != parent_history['binding']
+                    (event['version'] == 5 and parent_history is None)
+                    or event['partition_binding']
+                    != (parent_history['binding'] if parent_history else None)
                     or type(event['recursive']) is not bool
                 ):
                     raise ValueError('Inherited restore partition binding mismatch.')
             target = _integer(event['target'], 'Restore target ID')
             origin = event['merge_event_index']
-            if type(origin) is not int or (origin < 0 and event['version'] != 5):
+            if type(origin) is not int or (origin < 0 and event['version'] not in (5, 6)):
                 raise ValueError('Invalid merge event index.')
+            if 'earlier_origin' in event:
+                if target not in active:
+                    raise ValueError('Earlier restore target is absent.')
+                from .history_restore import choose
+                from .live_summaries import membership_expressions
+
+                expression = membership_expressions(
+                    unit_ids, events[:event_index], parent_history=parent_history
+                )[target]
+                chosen = choose(parent_history, expression, event['earlier_origin'])
+                origins[target] = chosen.index
             children = [_integer(i, 'Restored child ID') for i in event['children']]
             if (
                 target not in active
@@ -469,7 +487,19 @@ def interpret_events(unit_ids, metadata, events, parent_history=None):
             parts = merge_nodes[origin]
             if event.get('recursive', event['version'] == 4):
                 parts = _flatten_parent_nodes(parts)
-            if event['version'] in (4, 5):
+            if event['version'] == 6:
+                from .parent_history import restore_identities
+
+                identities = restore_identities(
+                    parent_history,
+                    events[:event_index],
+                    origin,
+                    event['parent_references'],
+                    event['source_revision'],
+                )
+                if any(event[k] != v for k, v in identities.items()):
+                    raise ValueError('Stable restore identities disagree with recorded ancestry.')
+            if event['version'] in (4, 5, 6):
                 references = event['parent_references']
                 if not isinstance(references, list) or any(
                     not isinstance(ref, dict)
@@ -477,7 +507,7 @@ def interpret_events(unit_ids, metadata, events, parent_history=None):
                     or type(ref['unit']) is not int
                     or ref['unit'] < 0
                     or type(ref['event_index']) is not int
-                    or (ref['event_index'] < -1 and event['version'] != 5)
+                    or (ref['event_index'] < -1 and event['version'] not in (5, 6))
                     for ref in references
                 ):
                     raise ValueError('Malformed recursive restore parent references.')
@@ -546,7 +576,9 @@ def project_assignments(assignments, events, attributes=None, parent_history=Non
                 initial.add(event['target'])
                 allocated.update(event['children'])
         if parent_history is not None:
-            initial.update(map(int, parent_history['units']))
+            from .parent_history import unit_trees
+
+            initial.update(map(int, unit_trees(parent_history)))
         membership_expressions(
             initial - allocated, events, restore_sources=restores, parent_history=parent_history
         )
@@ -616,34 +648,52 @@ def _restore_batch_size(expressions, attribute_count):
 
 def _membership_mask(expression, assignments, attributes, memo):
     """Evaluate an authenticated historical parent on one bounded batch."""
-    key = id(expression)
-    if key in memo:
-        return memo[key]
-    kind = expression['kind']
-    if kind == 'source':
-        mask = assignments == expression['unit']
-    elif kind == 'inherited':
-        from .parent_history import inherited_mask
+    visiting, pending = set(), [(expression, False)]
+    while pending:
+        node, ready = pending.pop()
+        key = id(node)
+        if key in memo:
+            continue
+        kind = node['kind']
+        if not ready:
+            if key in visiting:
+                raise ValueError('Cyclic historical membership expression.')
+            if len(visiting) > 1024:
+                raise ValueError('Historical membership expression depth budget exceeded.')
+            visiting.add(key)
+            pending.append((node, True))
+            if kind == 'union':
+                pending.extend((part, False) for part in reversed(node['parts']))
+            elif kind == 'split':
+                pending.append((node['parent'], False))
+            continue
+        if kind == 'source':
+            mask = assignments == node['unit']
+        elif kind == 'inherited':
+            from .parent_history import inherited_mask
 
-        mask = inherited_mask(
-            expression, assignments, attributes, getattr(memo, 'partition_binding', None)
-        )
-    elif kind == 'union':
-        mask = np.zeros(len(assignments), dtype=bool)
-        for part in expression['parts']:
-            mask |= _membership_mask(part, assignments, attributes, memo)
-    elif kind == 'split':
-        parent = _membership_mask(expression['parent'], assignments, attributes, memo)
-        predicate = expression['predicate']
-        if predicate['attribute'] not in attributes:
-            raise ValueError('Historical parent requires an unavailable full-source attribute.')
-        selected = evaluate_predicate(attributes[predicate['attribute']][parent], predicate)
-        mask = parent.copy()
-        mask[parent] = selected if expression['selected'] else ~selected
-    else:
-        raise ValueError('Unsupported historical membership expression.')
-    memo[key] = mask
-    return mask
+            mask = inherited_mask(
+                node, assignments, attributes, getattr(memo, 'partition_binding', None)
+            )
+        elif kind == 'union':
+            mask = np.zeros(len(assignments), dtype=bool)
+            for part in node['parts']:
+                mask |= memo[id(part)]
+        elif kind == 'split':
+            parent = memo[id(node['parent'])]
+            predicate = node['predicate']
+            if predicate['attribute'] not in attributes:
+                raise ValueError(
+                    'Historical parent requires an unavailable full-source attribute.'
+                )
+            selected = evaluate_predicate(attributes[predicate['attribute']][parent], predicate)
+            mask = parent.copy()
+            mask[parent] = selected if node['selected'] else ~selected
+        else:
+            raise ValueError('Unsupported historical membership expression.')
+        memo[key] = mask
+        visiting.remove(key)
+    return memo[id(expression)]
 
 
 def merge_origins(unit_ids, events):
@@ -1009,7 +1059,7 @@ class BoundedSession:
             if event['operation'] == 'restore_parents':
                 original = (
                     [ref['unit'] for ref in event['parent_references']]
-                    if event['version'] in (4, 5)
+                    if event['version'] in (4, 5, 6)
                     else self.events[event['merge_event_index']]['parents']
                 )
                 result.update(dict(zip(event['children'], original, strict=True)))
@@ -1038,7 +1088,7 @@ class BoundedSession:
             if operation == 'restore_parents':
                 original = (
                     [ref['unit'] for ref in event['parent_references']]
-                    if event['version'] in (4, 5)
+                    if event['version'] in (4, 5, 6)
                     else self.events[event['merge_event_index']]['parents']
                 )
                 origins.update(dict(zip(children, original, strict=True)))
@@ -1261,7 +1311,11 @@ class BoundedSession:
         _json_bytes(event)
         event = freeze(copy.deepcopy(event))
         if event.get('operation') == 'restore_parents' and self.parent_history is not None:
-            self.restore_parent_groups(event['target'], recursive=event.get('recursive', False))
+            self.restore_parent_groups(
+                event['target'],
+                recursive=event.get('recursive', False),
+                origin_node=event.get('earlier_origin'),
+            )
         semantic = self._runtime.advance(
             self, event, len(self.events), self.events, allocator=self.next_cluster_id
         )
@@ -1292,7 +1346,10 @@ class BoundedSession:
             new = dict(zip(event['children'], (rows[~selected], rows[selected]), strict=True))
         elif operation == 'restore_parents':
             _, parts = self._runtime.restore_nodes(
-                event['target'], event.get('recursive', event['version'] == 4)
+                event['target'],
+                event.get('recursive', event['version'] == 4),
+                catalog=self.parent_history,
+                origin_node=event.get('earlier_origin'),
             )
             expressions = [part.expression for part in parts]
             rows = old[event['target']]
@@ -1389,7 +1446,7 @@ class BoundedSession:
                     self._require_capability(operation, event.get('predicate'))
                 elif operation == 'restore_parents':
                     self._require_capability(operation)
-                    if not policy or event.get('version') not in (3, 4, 5):
+                    if not policy or event.get('version') not in (3, 4, 5, 6):
                         raise ValueError(
                             'Restore parents requires current metadata policy/version.'
                         )
@@ -1473,7 +1530,7 @@ class BoundedSession:
                         ),
                         **(
                             {'parent_references': copy.deepcopy(event['parent_references'])}
-                            if operation == 'restore_parents' and event['version'] in (4, 5)
+                            if operation == 'restore_parents' and event['version'] in (4, 5, 6)
                             else {}
                         ),
                         'policy': POLICY if event['version'] >= 2 else 'legacy_inherited',
@@ -1551,10 +1608,18 @@ class BoundedSession:
     def record_merge(self, parents, target, metadata=None):
         return self._append(self.preflight_merge(parents, target, metadata))
 
-    def restore_parent_plan(self, target, *, recursive=True):
+    def earlier_parent_partitions(self, target):
+        """Ordered, provenance-bearing choices; uncertified predicate cuts return none."""
+        from .history_restore import alternatives
+
+        return alternatives(self.parent_history, self._runtime.active[int(target)].expression)
+
+    def restore_parent_plan(self, target, *, recursive=False, origin_node=None):
         """Return authenticated historical parent references and exact expressions."""
         target = _integer(target, 'Restore target ID')
-        index, nodes = self._runtime.restore_nodes(target, recursive)
+        index, nodes = self._runtime.restore_nodes(
+            target, recursive, catalog=self.parent_history, origin_node=origin_node
+        )
         if recursive or index < 0 or self.parent_history is not None:
             refs = [{'unit': node.unit, 'event_index': node.index} for node in nodes]
         else:
@@ -1570,7 +1635,7 @@ class BoundedSession:
             ]
         return index, refs, thaw([node.expression for node in nodes])
 
-    def restore_parent_groups(self, target, *, recursive=False):
+    def restore_parent_groups(self, target, *, recursive=False, origin_node=None):
         """Resolve all parents, including leaves with no retained evidence.
 
         Legacy callers retain immediate-parent semantics. Recursive restoration
@@ -1579,7 +1644,9 @@ class BoundedSession:
         """
         from .parent_history import MembershipMemo
 
-        index, refs, expressions = self.restore_parent_plan(target, recursive=recursive)
+        index, refs, expressions = self.restore_parent_plan(
+            target, recursive=recursive, origin_node=origin_node
+        )
         rows = self._assignment_groups.get(target, np.empty(0, dtype=np.int64))
         parents = [ref['unit'] for ref in refs]
         if len(set(parents)) != len(parents):
@@ -1620,25 +1687,29 @@ class BoundedSession:
                     )
         return index, groups
 
-    def restore_parent_counts(self, target, *, recursive=False):
+    def restore_parent_counts(self, target, *, recursive=False, origin_node=None):
         """Known full-source historical counts; split scopes stay explicitly unknown."""
-        _, refs, _ = self.restore_parent_plan(target, recursive=recursive)
-        _, nodes = self._runtime.restore_nodes(target, recursive)
+        _, refs, _ = self.restore_parent_plan(target, recursive=recursive, origin_node=origin_node)
+        _, nodes = self._runtime.restore_nodes(
+            target, recursive, catalog=self.parent_history, origin_node=origin_node
+        )
         return {ref['unit']: node.count for ref, node in zip(refs, nodes, strict=True)}
 
-    def preflight_restore_parents(self, target, children, *, recursive=False):
+    def preflight_restore_parents(self, target, children, *, recursive=False, origin_node=None):
         self._require_capability('restore_parents')
         if not self.metadata_policy:
             raise ValueError('Migrate metadata before restoring merge parents.')
-        index, references, _ = self.restore_parent_plan(target, recursive=recursive)
+        index, references, _ = self.restore_parent_plan(
+            target, recursive=recursive, origin_node=origin_node
+        )
         inherited = self.parent_history is not None
         if inherited:
-            self.restore_parent_groups(target, recursive=recursive)
+            self.restore_parent_groups(target, recursive=recursive, origin_node=origin_node)
         children = [_integer(child, 'Restored child ID') for child in children]
         if any(child < self.next_cluster_id for child in children):
             raise ValueError('Restored children collide with the complete catalog allocator.')
         event = {
-            'version': 5 if inherited else (4 if recursive else 3),
+            'version': 6,
             'operation': 'restore_parents',
             'target': int(target),
             'children': children,
@@ -1649,16 +1720,31 @@ class BoundedSession:
                 field: dict.fromkeys(children) for field in set(self.metadata) | {'group'}
             },
         }
-        if recursive or inherited:
-            event['parent_references'] = references
-        if inherited:
-            event['partition_binding'] = self.parent_history['binding']
-            event['recursive'] = recursive
+        event['parent_references'] = references
+        event['partition_binding'] = self.parent_history['binding'] if inherited else None
+        event['recursive'] = recursive
+        from .parent_history import restore_identities
+
+        event.update(
+            restore_identities(
+                self.parent_history,
+                self.events,
+                index,
+                references,
+                self.manifest['source']['revision'],
+            )
+        )
+        if origin_node is not None:
+            event['earlier_origin'] = origin_node
         self._prepare_event(event)
         return event
 
-    def record_restore_parents(self, target, children, *, recursive=False):
-        return self._append(self.preflight_restore_parents(target, children, recursive=recursive))
+    def record_restore_parents(self, target, children, *, recursive=False, origin_node=None):
+        return self._append(
+            self.preflight_restore_parents(
+                target, children, recursive=recursive, origin_node=origin_node
+            )
+        )
 
     def preflight_label(self, field, ids, value):
         self._require_capability('label')
