@@ -1,13 +1,13 @@
 """Bounded structural certification and explicit archived partition selection."""
 
 from .history_memory import admission
-from .history_v2 import descendants, node_order
+from .history_v2 import _descendants, _trees, node_order
 from .source import hash_json
 
 
 def node_slots(catalog, refs=None):
     admission(catalog)
-    atoms, result = descendants(catalog), {}
+    atoms, result = _descendants(catalog), {}
     nodes = catalog['nodes']
     if refs is not None:
         needed, pending = {}, list(refs)
@@ -109,27 +109,40 @@ def alternatives(catalog, expression):
 
 def archived_nodes(catalog):
     """Runtime view of the complete DAG, including retired overlapping nodes."""
-    from .live_summaries import _union
-    from .parent_history import unit_trees
     from .runtime import Node
 
     sets, built = node_slots(catalog), {}
-    roots = unit_trees(catalog)
+    roots = _trees(catalog)
+    owners, root_tokens = {}, {}
+    for unit, tree in roots.items():
+        root_tokens[int(unit)] = set(tree['tokens'])
+        for token in tree['tokens']:
+            if token in owners:
+                raise ValueError('Historical source roots overlap.')
+            owners[token] = int(unit)
     for ref in node_order(catalog['nodes']):
         record = catalog['nodes'][ref]
+        # Classify only this node's slots. Recompiling every source tree while
+        # normalizing every archived node made initialization cubic in units.
+        grouped = {}
+        for token in sets[ref]:
+            if token not in owners:
+                raise ValueError('Historical node membership is outside live roots.')
+            grouped.setdefault(owners[token], set()).add(token)
         pieces = []
-        for unit, tree in roots.items():
-            tokens = sorted(sets[ref].intersection(tree['tokens']))
-            if tokens:
-                pieces.append(
-                    {
-                        'kind': 'inherited',
-                        'unit': int(unit),
-                        'binding': catalog['binding'],
-                        'tokens': tokens,
-                    }
-                )
-        expression = _union(pieces, parent_history=catalog)
+        for unit, tokens in grouped.items():
+            pieces.append(
+                {'kind': 'source', 'unit': unit}
+                if tokens == root_tokens[unit]
+                else {
+                    'kind': 'inherited',
+                    'unit': unit,
+                    'binding': catalog['binding'],
+                    'tokens': sorted(tokens),
+                }
+            )
+        pieces.sort(key=hash_json)
+        expression = pieces[0] if len(pieces) == 1 else {'kind': 'union', 'parts': pieces}
         parts = None if record['parts'] is None else tuple(built[p] for p in record['parts'])
         built[ref] = Node(record['unit'], record['index'], parts, expression, record['count'])
     return built

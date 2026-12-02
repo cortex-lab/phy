@@ -88,3 +88,117 @@ def test_sample_lookalike_requires_exact_offline_certification(tmp_path, monkeyp
         else:
             with pytest.raises(ValueError, match='certificate'):
                 session.record_restore_parents(105, [106, 107], origin_node=old)
+
+
+def test_unchanged_1055_unit_migration_has_linear_refinement(tmp_path):
+    from phy.apps.large_recording.history_migration import migrate_parent_history
+    from phy.apps.large_recording.prepare import prepare_large
+    from phy.apps.large_recording.source import Source
+
+    original = tmp_path / 'original'
+    original.mkdir()
+    count = 1055
+    arrays = {
+        'spike_times.npy': np.arange(count, dtype=np.int64),
+        'spike_clusters.npy': np.arange(count, dtype=np.int32),
+        'spike_templates.npy': np.arange(count, dtype=np.int32) % 3,
+        'amplitudes.npy': np.arange(count, dtype=np.float32),
+        'templates.npy': np.ones((3, 8, 3), dtype=np.float32),
+        'channel_map.npy': np.arange(3, dtype=np.int32),
+        'channel_positions.npy': np.array([[0, 0], [0, 10], [0, 20]]),
+    }
+    for name, array in arrays.items():
+        np.save(original / name, array)
+    params = original / 'params.py'
+    params.write_text(f'sample_rate=30000.0\nnum_samples={count}\ndat_path=None\n')
+    package = prepare_large(
+        params,
+        tmp_path / 'bounded',
+        max_spikes=count,
+        window_seconds=count / 30000,
+        stratum_seconds=count / 30000,
+        bin_seconds=1,
+    )
+    with BoundedSession(package) as session:
+        session.save()
+    latest = apply_curation(params, package, tmp_path / 'latest')
+    output = migrate_parent_history([params, latest / 'params.py'], tmp_path / 'migrated')
+    with Source(output / 'params.py') as source:
+        catalog = source.parent_history
+        assert len(catalog['frontier']) == count
+        assert len(catalog['atoms']) == 2 * count
+        assert len(catalog['nodes']) == 2 * count
+        np.testing.assert_array_equal(source.arrays['spike_clusters.npy'], np.arange(count))
+        assert catalog['counts'] == [1] * count
+
+    from copy import deepcopy
+
+    from phy.apps.large_recording.parent_history import validate_catalog
+    from phy.apps.large_recording.source import hash_json
+
+    forged = deepcopy(catalog)
+    atom = forged['atoms'][forged['frontier'][0]]
+    atom['decision']['evidence_memberships'][0] = 1
+    forged['binding'] = hash_json({k: v for k, v in forged.items() if k != 'binding'})
+    with pytest.raises(ValueError, match='joint refinement'):
+        validate_catalog(forged, forged['coordinate_identity'], forged['revision'], count)
+
+    target = None
+    retired = []
+    for round_number in range(1, 5):
+        package = prepare_large(
+            output / 'params.py',
+            tmp_path / f'p{round_number}',
+            max_spikes=count,
+            window_seconds=count / 30000,
+            stratum_seconds=count / 30000,
+            bin_seconds=1,
+        )
+        with BoundedSession(package) as session:
+            first = session.next_cluster_id
+            if round_number == 1:
+                session.record_merge([0, 1], first)
+                target = first
+            elif round_number == 2:
+                session.record_threshold_split(
+                    target,
+                    [first, first + 1],
+                    {
+                        'attribute': 'amplitudes.npy',
+                        'operator': '<',
+                        'threshold': 0.5,
+                        'nonfinite': 'keep',
+                    },
+                )
+                session.record_merge([first, first + 1], first + 2)
+                target = first + 2
+            elif round_number == 3:
+                session.record_restore_parents(target, [first, first + 1])
+                session.record_merge([first, first + 1], first + 2)
+                target = first + 2
+            else:
+                session.record_label('group', [count - 1], 'good')
+            session.save()
+        successor = apply_curation(
+            output / 'params.py',
+            package,
+            tmp_path / f'out{round_number}',
+            keep_parent_history=True,
+        )
+        retired.extend([output, package])
+        output = successor
+    final = prepare_large(
+        output / 'params.py',
+        tmp_path / 'final',
+        max_spikes=count,
+        window_seconds=count / 30000,
+        stratum_seconds=count / 30000,
+        bin_seconds=1,
+    )
+    for folder in retired:
+        shutil.rmtree(folder)
+    with BoundedSession(final) as session:
+        assert any(
+            [p['unit'] for p in c['parents']] == [0, 1]
+            for c in session.earlier_parent_partitions(target)
+        )

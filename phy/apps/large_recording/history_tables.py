@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from .history_memory import WORKING_BYTES, encoded_size, wire_admission
+from .history_memory import BASE_BYTES, WORKING_BYTES, decode_json, encoded_size, require
 from .source import hash_json
 
 PAGE_BYTES = 65536
@@ -63,7 +63,7 @@ def hydrate(path, header, *, memory_bytes=WORKING_BYTES, metadata_bytes=MAX_BYTE
     total = input_size(header)
     if total > metadata_bytes:
         raise ValueError('History metadata input budget exceeded.')
-    wire_admission(total, memory_bytes)
+    require(BASE_BYTES + total * 2, memory_bytes)
     charged = 0
     if set(header['_tables']) - set(FIELDS):
         raise ValueError('Unknown history metadata table.')
@@ -83,7 +83,13 @@ def hydrate(path, header, *, memory_bytes=WORKING_BYTES, metadata_bytes=MAX_BYTE
             if len(raw) != entry['size'] or hashlib.sha256(raw).hexdigest() != entry['sha256']:
                 raise ValueError('History metadata page checksum mismatch.')
             chunks.append(raw)
-        header[field] = json.loads(b''.join(chunks))
+        from ._immutable import retained_bytes
+
+        header[field] = decode_json(
+            b''.join(chunks),
+            memory_bytes,
+            reserved=retained_bytes(header) * 4 + total * 2,
+        )
     return header
 
 

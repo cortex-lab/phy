@@ -270,15 +270,11 @@ def initial_nodes(catalog, unit_ids, counts):
 
 def history_maps(catalog, unit_ids):
     """Independent interpreters consume the same authenticated initial references."""
+    trees = unit_trees(catalog) if catalog else {}
     nodes = initial_nodes(
         catalog,
         unit_ids,
-        [
-            unit_trees(catalog)[str(u)]['count']
-            if catalog and str(u) in unit_trees(catalog)
-            else 0
-            for u in unit_ids
-        ],
+        [trees[str(u)]['count'] if str(u) in trees else 0 for u in unit_ids],
     )
     historical, merges = {}, {}
 
@@ -413,12 +409,11 @@ def load_full(
         if (path / TOKENS).exists():
             raise ValueError('Parent history catalog is missing.')
         return None, None
-    from .history_memory import wire_admission
+    from .history_memory import read_json
 
-    wire_admission(catalog_path.stat().st_size, memory_bytes)
     if catalog_path.stat().st_size > metadata_bytes:
         raise ValueError('Parent history catalog exceeds budget.')
-    raw_catalog = json.loads(catalog_path.read_text())
+    raw_catalog = read_json(catalog_path, memory_bytes, metadata_bytes=metadata_bytes)
     if '_tables' in raw_catalog:
         from .history_tables import hydrate
 
@@ -433,12 +428,12 @@ def load_full(
         memory_bytes=memory_bytes,
         metadata_bytes=metadata_bytes,
     )
-    from .history_memory import METADATA_FACTOR, admission, encoded_size
+    from .history_memory import METADATA_FACTOR, admission, encoded_size, object_admission
 
     extra_wire = (path / '_phy_curation_journal.json').stat().st_size + (
         path / '_phy_curation_lineage.json'
     ).stat().st_size
-    wire_admission(encoded_size(catalog) + extra_wire, memory_bytes)
+    object_admission(catalog, memory_bytes, reserved=extra_wire * METADATA_FACTOR)
     if catalog['version'] == 2:
         # These decoded JSON objects coexist with validation memberships, the
         # decoded LRU and the all-row authentication batch until this returns.

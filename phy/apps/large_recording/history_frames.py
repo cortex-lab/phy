@@ -88,7 +88,9 @@ class FrameIndex:
 
 
 def _packed(values, width):
-    bits = ((values[:, None].astype(np.uint32) >> np.arange(width)) & 1).astype(np.uint8)
+    bits = ((values[:, None].astype(np.uint32) >> np.arange(width, dtype=np.uint32)) & 1).astype(
+        np.uint8
+    )
     return np.packbits(bits.reshape(-1), bitorder='little').tobytes()
 
 
@@ -96,7 +98,7 @@ def _unpacked(raw, count, width):
     if len(raw) != (count * width + 7) // 8:
         raise ValueError('History frame packed length mismatch.')
     bits = np.unpackbits(np.frombuffer(raw, dtype=np.uint8), bitorder='little')[: count * width]
-    return (bits.reshape(count, width).astype(np.uint32) << np.arange(width)).sum(
+    return (bits.reshape(count, width).astype(np.uint32) << np.arange(width, dtype=np.uint32)).sum(
         axis=1, dtype=np.uint32
     )
 
@@ -397,3 +399,57 @@ class HistoryReader:
 
     def __array__(self, dtype=None, copy=None):
         return np.asarray(self.read(0, len(self)), dtype=dtype)
+
+
+class BufferedFrames:
+    """Coalesce small migration feeds into full frames without retaining source rows."""
+
+    buffer_bytes = FRAME_ROWS * 20
+
+    def __init__(self, writer):
+        self.writer = writer
+        self.values = np.empty(FRAME_ROWS, dtype=np.uint32)
+        self.anchors = {
+            name: np.empty(FRAME_ROWS, dtype=np.int64)
+            for name in ('spike_clusters.npy', 'spike_templates.npy')
+        }
+        self.used = 0
+
+    def write(self, values, anchors):
+        if set(anchors) != set(self.anchors):
+            raise ValueError('Migration frame anchors changed.')
+        offset = 0
+        while offset < len(values):
+            count = min(FRAME_ROWS - self.used, len(values) - offset)
+            target = slice(self.used, self.used + count)
+            source = slice(offset, offset + count)
+            self.values[target] = values[source]
+            for name, array in self.anchors.items():
+                array[target] = anchors[name][source]
+            self.used += count
+            offset += count
+            if self.used == FRAME_ROWS:
+                self._flush()
+
+    def _flush(self):
+        if self.used:
+            self.writer.write(
+                self.values[: self.used],
+                {k: v[: self.used] for k, v in self.anchors.items()},
+            )
+            self.used = 0
+
+    def finish(self):
+        self._flush()
+        self.close()
+
+    def close(self):
+        # Failure cleanup must not encode/publish abandoned input.
+        self.writer.close()
+        self.values = None
+        self.anchors.clear()
+        self.used = 0
+
+    @property
+    def frames(self):
+        return self.writer.frames

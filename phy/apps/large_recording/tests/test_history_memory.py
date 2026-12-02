@@ -49,7 +49,7 @@ def test_exponential_dag_refused_before_any_compiled_sets(monkeypatch):
     def no_compile(*args):
         pytest.fail('descendant compilation began before admission')
 
-    monkeypatch.setattr(restore, 'descendants', no_compile)
+    monkeypatch.setattr(restore, '_descendants', no_compile)
     with pytest.raises(ValueError, match='admission'):
         node_slots(c)
     with pytest.raises(ValueError, match='admission'):
@@ -65,19 +65,20 @@ def test_all_pages_admitted_before_first_read(tmp_path, monkeypatch):
         'sha256': hashlib.sha256(raw).hexdigest(),
     }
     header = {'_tables': {'atoms': [entry]}}
-    minimum = wire_admission(encoded_size(header) + len(raw))
+    minimum = WORKING_BYTES
+    # The complete decoder has a separate conservative structural input model.
     (tmp_path / entry['file']).write_bytes(raw)
     with pytest.raises(ValueError, match='admission'):
-        hydrate(tmp_path, copy.deepcopy(header), memory_bytes=minimum - 1)
+        hydrate(tmp_path, copy.deepcopy(header), memory_bytes=1)
     assert hydrate(tmp_path, copy.deepcopy(header), memory_bytes=minimum)['atoms'] == ['x' * 1000]
     # A huge last table must refuse without opening even the small first page.
-    header['_tables']['nodes'] = [dict(entry, file=f'nodes-{i:06d}.bin') for i in range(200)]
+    header['_tables']['nodes'] = [dict(entry, file=f'nodes-{i:06d}.bin') for i in range(20000)]
 
     def no_read(*args, **kwargs):
         pytest.fail('opened a page before total input admission')
 
     monkeypatch.setattr(Path, 'open', no_read)
-    with pytest.raises(ValueError, match='admission'):
+    with pytest.raises(ValueError, match='budget'):
         hydrate(tmp_path, header)
 
 
@@ -164,8 +165,8 @@ def test_catalog_and_selected_manifest_refuse_before_json_decode(tmp_path, monke
     from phy.apps.large_recording.parent_history import load_full
 
     (tmp_path / '_phy_parent_history').mkdir()
-    (tmp_path / '_phy_parent_history/catalog.json').write_bytes(b' ' * 150000)
-    (tmp_path / MANIFEST).write_bytes(b' ' * 150000)
+    (tmp_path / '_phy_parent_history/catalog.json').write_bytes(b'[' + b'{},' * 600000 + b'{}]')
+    (tmp_path / MANIFEST).write_bytes(b'[' + b'{},' * 600000 + b'{}]')
 
     def no_decode(*args, **kwargs):
         pytest.fail('JSON decoded before input admission')

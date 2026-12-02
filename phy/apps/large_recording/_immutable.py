@@ -59,7 +59,7 @@ def retained_bytes(*values):
         if isinstance(value, dict):
             pending.extend(value.keys())
             pending.extend(value.values())
-        elif isinstance(value, (list, tuple)):
+        elif isinstance(value, (list, tuple, set, frozenset)):
             pending.extend(value)
         elif is_dataclass(value):
             pending.append(vars(value))

@@ -5,6 +5,7 @@ def validate_rounds(catalog, memberships, atom_memberships):
     nodes = catalog['nodes']
     rounds = {r['id']: r for r in catalog['rounds']}
     decisions = {}
+    migration_signatures = {}
     for atom_id, atom in catalog['atoms'].items():
         decision = atom.get('decision')
         if decision is None:
@@ -14,6 +15,28 @@ def validate_rounds(catalog, memberships, atom_memberships):
         record = rounds.get(decision.get('round'))
         if record is None:
             raise ValueError('History refinement decision round is absent.')
+        if 'evidence_memberships' in decision:
+            if record['id'] not in migration_signatures:
+                signatures = {}
+                for ordinal, ref in enumerate(record.get('refinement_memberships', [])):
+                    if ref not in memberships:
+                        raise ValueError('History migration membership node is absent.')
+                    for slot in memberships[ref]:
+                        signatures.setdefault(slot, []).append(ordinal)
+                migration_signatures[record['id']] = signatures
+            claimed = decision['evidence_memberships']
+            if (
+                not isinstance(claimed, list)
+                or not claimed
+                or any(type(i) is not int for i in claimed)
+                or claimed != sorted(set(claimed))
+                or any(
+                    migration_signatures[record['id']].get(slot, []) != claimed
+                    for slot in atom_memberships[atom_id]
+                )
+            ):
+                raise ValueError('History migration joint refinement evidence mismatch.')
+            continue
         if 'event_ordinal' in decision:
             ordinal = decision['event_ordinal']
             if (

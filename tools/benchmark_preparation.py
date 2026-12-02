@@ -8,8 +8,10 @@ Never run timing variants concurrently. Run --help for the two explicit modes.
 import argparse
 import hashlib
 import json
+import platform
 import resource
 import shutil
+import sys
 from pathlib import Path
 from time import perf_counter
 
@@ -140,6 +142,11 @@ def run(args):
         'memory_bytes': args.memory_bytes,
         'temp_bytes': args.temp_bytes,
         'cache': 'uncontrolled OS cache; no cold-cache claim',
+        'environment': {
+            'python': sys.version,
+            'numpy': np.__version__,
+            'platform': platform.platform(),
+        },
         'fixture_stats_before': before,
         'code_sha256': {},
     }
@@ -153,6 +160,13 @@ def run(args):
         'refractory.py',
     ):
         report['code_sha256'][name] = file_digest(directory / name)
+    from phy.apps.large_recording.correlograms import _native
+
+    report['native'] = (
+        {'file': str(_native.__file__), 'sha256': file_digest(Path(_native.__file__))}
+        if _native is not None
+        else None
+    )
     with LiveSummaryEngine(
         args.fixture / 'bounded', batch_size=args.batch_size, max_bytes=args.memory_bytes
     ) as reader:
@@ -209,6 +223,91 @@ def run(args):
     )
 
 
+def history(args):
+    from phy.apps.large_recording.curation import BoundedSession
+    from phy.apps.large_recording.replay import apply_curation
+    from phy.apps.large_recording.source import Source
+
+    description = json.loads((args.fixture / 'fixture.json').read_text())
+    rows = description['source_rows'][1] - description['source_rows'][0]
+    if rows > 20_000_000 or args.output.exists():
+        raise ValueError('Require a fresh destination and a finite fixture of at most 20M rows.')
+    source = args.fixture / 'source'
+    before = {p.name: file_digest(p) for p in source.iterdir() if p.is_file()}
+    args.output.mkdir()
+    bounded = args.output / 'bounded'
+    shutil.copytree(args.fixture / 'bounded', bounded)
+    with BoundedSession(bounded) as session:
+        units, counts = np.unique(session.assignments, return_counts=True)
+        parents = units[np.argsort(-counts)[:2]].tolist()
+        if len(parents) != 2:
+            raise ValueError('Two units with retained evidence are required.')
+        target = session.next_cluster_id
+        session.record_merge(parents, target)
+        session.save()
+    started = perf_counter()
+    output = apply_curation(
+        source / 'params.py',
+        bounded,
+        args.output / 'curated',
+        batch_size=100000,
+        keep_parent_history=True,
+    )
+    elapsed = perf_counter() - started
+    checked = perf_counter()
+    original = np.load(source / 'spike_clusters.npy', mmap_mode='r').reshape(-1)
+    with Source(output / 'params.py') as exported:
+        for start in range(0, rows, 100000):
+            labels = original[start : start + 100000]
+            expected = np.where(np.isin(labels, parents), target, labels)
+            np.testing.assert_array_equal(
+                exported.arrays['spike_clusters.npy'][start : start + len(labels)],
+                expected,
+            )
+        catalog = exported.parent_history
+        atoms = len(catalog['atoms'])
+        counts = catalog['counts']
+        assert sum(counts) == rows
+    assert before == {p.name: file_digest(p) for p in source.iterdir() if p.is_file()}
+    files = {
+        str(p.relative_to(output)): p.stat().st_size
+        for p in (output / '_phy_parent_history').rglob('*')
+        if p.is_file()
+    }
+    directory = Path(__file__).resolve().parents[1] / 'phy/apps/large_recording'
+    report = {
+        'fixture': description,
+        'rows': rows,
+        'parents': parents,
+        'target': target,
+        'export_seconds': elapsed,
+        'verification_seconds': perf_counter() - checked,
+        'history_bytes': sum(files.values()),
+        'files': files,
+        'atoms': atoms,
+        'source_unchanged': True,
+        'assignment_oracle': 'original labels with the two-parent union',
+        'peak_rss_bytes': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
+        'memory_scope': 'RSS includes interpreter and mapped file pages; history working cap is 64MiB',
+        'code_sha256': {
+            p.name: file_digest(p)
+            for p in [
+                *directory.glob('history*.py'),
+                directory / 'parent_history.py',
+                directory / 'replay.py',
+                directory / 'source.py',
+                directory / '_immutable.py',
+            ]
+        },
+    }
+    (args.output / 'result.json').write_text(json.dumps(report, indent=2) + '\n')
+    print(
+        json.dumps(
+            {k: report[k] for k in ('rows', 'export_seconds', 'history_bytes', 'peak_rss_bytes')}
+        )
+    )
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='mode', required=True)
@@ -228,5 +327,9 @@ if __name__ == '__main__':
     measure.add_argument('--batch-size', type=int, default=100000)
     measure.add_argument('--task-rows', type=int, default=5000000)
     measure.set_defaults(function=run)
+    keep = sub.add_parser('history')
+    keep.add_argument('--fixture', required=True, type=Path)
+    keep.add_argument('--output', required=True, type=Path)
+    keep.set_defaults(function=history)
     options = parser.parse_args()
     options.function(options)

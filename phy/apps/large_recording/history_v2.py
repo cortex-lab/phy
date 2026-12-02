@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from .history_frames import FRAME_ROWS, PACK, FrameWriter, HistoryReader
-from .history_memory import admission, encoded_size, wire_admission
+from .history_memory import admission, encoded_size, object_admission, wire_admission
 from .source import close_array, hash_file, hash_json
 
 MAX_DEPTH = 1024
@@ -62,6 +62,10 @@ def node_order(nodes):
 def descendants(catalog):
     """Resolve atom descendants once, bounded by the authenticated metadata cap."""
     admission(catalog)
+    return _descendants(catalog)
+
+
+def _descendants(catalog):
     atoms = catalog['atoms']
     result = {}
     slots = {atom: i for i, atom in enumerate(catalog['frontier'])}
@@ -82,7 +86,11 @@ def descendants(catalog):
 def trees(catalog):
     """Bounded compatibility view for legacy semantic interpreters (not persisted)."""
     admission(catalog)
-    sets = descendants(catalog)
+    return _trees(catalog)
+
+
+def _trees(catalog):
+    sets = _descendants(catalog)
     built = {}
     charged = 0
     for ref in node_order(catalog['nodes']):
@@ -174,7 +182,7 @@ def validate(
             raise ValueError('History refinement depth exceeded.')
     if any(a not in atoms or atoms[a]['children'] for a in catalog['frontier']):
         raise ValueError('History frontier contains an internal atom.')
-    sets = descendants(catalog)
+    sets = _descendants(catalog)
     if sum(len(n['parts'] or []) for n in catalog['nodes'].values()) > MAX_EDGES:
         raise ValueError('History graph edge budget exceeded.')
     if len(catalog['counts']) != len(catalog['frontier']) or any(
@@ -270,7 +278,9 @@ class CumulativeWriter:
         # All codec memory and current metadata share the explicit working cap.
         if memory_bytes < self.metadata_bytes + 4096:
             raise ValueError('Parent history batch/membership memory budget exceeded.')
-        self.batch_size = min(source.batch_size, FRAME_ROWS, (memory_bytes // 2) // 512)
+        self.batch_size = min(
+            source.batch_size, max(1, source.n_spikes), FRAME_ROWS, (memory_bytes // 2) // 512
+        )
         self.row_reserve = self.batch_size * 512 + 8388608
         if shutil.disk_usage(stage).free < max(4096, reserved_bytes):
             raise ValueError('Parent history disk budget exceeded.')
@@ -283,7 +293,7 @@ class CumulativeWriter:
         self.node_ids = {}
         self.new_leaves = []
         prior = session.parent_history
-        wire_admission(_size([prior, session.events]), memory_bytes, reserved=self.row_reserve)
+        object_admission([prior, session.events], memory_bytes, reserved=self.row_reserve)
         if prior and prior['version'] == 2:
             admission(prior, memory_bytes, reserved=self.metadata_bytes)
         else:
@@ -430,21 +440,52 @@ class CumulativeWriter:
         if edges > MAX_EDGES:
             raise ValueError('History graph edge budget exceeded.')
         # Includes prior catalog still held by the session, writer copies,
-        # runtime state and finalization serialization. Reserve one bounded atom
-        # insertion before mutating; membership sets are at most leaves*atoms.
-        wire_admission(
-            size + _size(self.session.parent_history) + 4096,
+        # runtime state and finalization serialization. Further insertions spend
+        # conservative memory and wire reservations before mutating any set.
+        required = object_admission(
+            [
+                self.atoms,
+                self.nodes,
+                self.pending,
+                self.rounds,
+                self.members,
+                self.keys,
+                self.depths,
+                self.frontier,
+                self.counts,
+                self.representatives,
+                self.session.parent_history,
+                self.retained_nodes,
+            ],
             self.memory_bytes,
-            reserved=self.row_reserve
-            + 2048 * max(1, len(self.new_leaves)) * (len(self.atoms) + 1),
+            reserved=self.row_reserve,
+            wire_bytes=size + _size(self.session.parent_history),
         )
-        if size + len(self.retained_nodes) * 512 > self.metadata_bytes:
+        self._growth_remaining = self.memory_bytes - required
+        self._wire_remaining = self.metadata_bytes - size - len(self.retained_nodes) * 512
+        if self._wire_remaining < 0:
             raise ValueError('Parent history metadata budget exceeded.')
+
+    def _spend_growth(self, memory, wire):
+        # Reserve conservative insertion costs; rescan the object graph only
+        # when this reservation is exhausted, rather than once per atom/unit.
+        if memory > self._growth_remaining or wire > self._wire_remaining:
+            self._check_budget()
+        if memory > self._growth_remaining or wire > self._wire_remaining:
+            raise ValueError('Parent history insertion memory/metadata budget exceeded.')
+        self._growth_remaining -= memory
+        self._wire_remaining -= wire
+
+    def _remember(self, ref, atoms):
+        additions = set(atoms).difference(self.members[ref])
+        if additions:
+            self._spend_growth(2048 * len(additions), 128 * len(additions))
+            self.members[ref].update(additions)
 
     def _atom(self, key, parent=None, decision=None):
         if key in self.keys:
             return self.keys[key]
-        self._check_budget()
+        self._spend_growth(8192, 1024)
         if len(self.atoms) >= self.max_atoms:
             raise ValueError('Parent history atom/node budget exceeded.')
         depth = self.depths.get(parent, 0) + (parent is not None)
@@ -491,12 +532,13 @@ class CumulativeWriter:
         if source_members:
             for i, unit in enumerate(old):
                 for ref in source_members.get(int(unit), ()):
-                    self.members[ref].add(atoms[i])
+                    if atoms[i] not in self.members[ref]:
+                        self._remember(ref, [atoms[i]])
         for ref, expression in self.new_leaves:
             if records[ref]['birth_event'] < 0 and expression['kind'] != 'source':
                 memo.clear()
                 mask = _membership_mask(expression, old, batch, memo)
-                self.members[ref].update(atoms[i] for i in np.flatnonzero(mask))
+                self._remember(ref, (atoms[i] for i in np.flatnonzero(mask)))
 
         def refine(index, rows, selected):
             for row, branch in zip(rows, selected, strict=True):
@@ -511,7 +553,7 @@ class CumulativeWriter:
                 record = records[ref]
                 if record['birth_event'] == index:
                     branch = event['children'].index(record['unit'])
-                    self.members[ref].update(atoms[row] for row in rows[selected == bool(branch)])
+                    self._remember(ref, (atoms[row] for row in rows[selected == bool(branch)]))
 
         program = AssignmentProgram(
             self.source.unit_ids, self.session.events, self.session.parent_history

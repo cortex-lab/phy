@@ -14,8 +14,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .history_frames import FRAME_ROWS, PACK, FrameWriter
-from .history_memory import admission, encoded_size, require, wire_admission
+from .history_frames import FRAME_ROWS, PACK, BufferedFrames, FrameWriter
+from .history_memory import admission, encoded_size, object_admission, require, wire_admission
 from .history_v2 import MAX_METADATA, MAX_RECORDS, validate
 from .source import Source, hash_file, hash_json, publish_directory
 
@@ -199,17 +199,29 @@ def migrate_parent_history(
             root_maps.append({str(u): register(n, i) for u, n in state.active.items()})
             if i + 1 == len(sources):
                 final_roots = root_maps[-1]
-        if len(leaves) > 1024 or len(nodes) > MAX_RECORDS:
+        if len(leaves) > MAX_RECORDS or len(nodes) > MAX_RECORDS:
             raise ValueError('Migration compilation/depth budget exceeded.')
+        # Joint membership depends on categorical source labels/tokens and the
+        # distinct predicates in recorded expressions, rather than one bit per
+        # unit. Unchanged 1,055-unit partitions therefore add no quadratic chain.
+        predicates = {}
+        pending = [expression for _, _, expression in leaves]
+        while pending:
+            expression = pending.pop()
+            if expression['kind'] == 'split':
+                predicates[hash_json(expression['predicate'])] = expression['predicate']
+                pending.append(expression['parent'])
+            elif expression['kind'] == 'union':
+                pending.extend(expression['parts'])
+        columns = 2 * len(sources) + len(predicates)
+        row_cost = 512 * len(sources) + 64 * columns
+        codec_work = FRAME_ROWS * 280 + BufferedFrames.buffer_bytes
         batch_size = min(
             batch_size,
-            max(
-                1,
-                (memory_bytes - ancestor_work - MAX_METADATA)
-                // (512 * len(sources) + 32 * max(1, len(leaves))),
-            ),
+            sources[-1].n_spikes,
+            max(1, (memory_bytes - ancestor_work - MAX_METADATA - codec_work) // row_cost),
         )
-        row_work = batch_size * (512 * len(sources) + 32 * max(1, len(leaves)))
+        row_work = batch_size * row_cost + codec_work
         require(ancestor_work + row_work, memory_bytes)
         for source in sources:
             source.batch_size = batch_size
@@ -246,18 +258,19 @@ def migrate_parent_history(
                 ignore=shutil.ignore_patterns(DIRECTORY),
             )
             (temporary / DIRECTORY).mkdir()
-            frames = FrameWriter(
-                temporary / PACK,
-                max_bytes=max_bytes,
-                metadata_reserve=MAX_METADATA,
-                memory_bytes=memory_bytes,
+            frames = BufferedFrames(
+                FrameWriter(
+                    temporary / PACK,
+                    max_bytes=max_bytes,
+                    metadata_reserve=MAX_METADATA,
+                    memory_bytes=memory_bytes,
+                )
             )
             stack.callback(frames.close)
-            atoms, keys, frontier, slots, counts = (
+            atoms, keys, frontier, counts = (
                 (copy.deepcopy(base_catalog['atoms']) if base_catalog else {}),
                 {},
                 [],
-                {},
                 [],
             )
             memberships = {ref: set() for ref, _, _ in leaves}
@@ -265,7 +278,6 @@ def migrate_parent_history(
             for start in range(0, latest.n_spikes, batch_size):
                 check_cancel(cancel)
                 bs = [next(b) for b in batches]
-                size = len(bs[-1]['spike_clusters.npy'])
                 for i, journal in enumerate(journals[:-1]):
                     projected = project_assignments(
                         bs[i]['spike_clusters.npy'], journal, bs[i], sources[i].parent_history
@@ -274,62 +286,113 @@ def migrate_parent_history(
                         raise ValueError(
                             'Migration ancestor journal does not reproduce successor assignments.'
                         )
+                from .curation import evaluate_predicate
                 from .parent_history import TOKENS
 
-                if base_catalog:
-                    paths = [base_catalog['frontier'][int(t)] for t in bs[base_evidence][TOKENS]]
-                else:
-                    root = round_id + ':base'
-                    atoms.setdefault(root, {'parent': None, 'children': [], 'decision': None})
-                    paths = [root] * size
-                masks = []
-                for ordinal, (ref, evidence, expression) in enumerate(leaves):
+                fields = []
+                for batch in bs:
+                    fields.append(batch['spike_clusters.npy'].reshape(-1))
+                    if TOKENS in batch:
+                        fields.append(batch[TOKENS].reshape(-1))
+                for predicate in predicates.values():
+                    fields.append(evaluate_predicate(bs[0][predicate['attribute']], predicate))
+                matrix = np.column_stack(fields).astype(np.uint64, copy=False)
+                patterns, representatives, inverse = np.unique(
+                    matrix,
+                    axis=0,
+                    return_index=True,
+                    return_inverse=True,
+                )
+                pattern_keys = [tuple(map(int, row)) for row in patterns]
+                new_indices = [i for i, key in enumerate(pattern_keys) if key not in keys]
+                samples = representatives[new_indices]
+                positives = [[] for _ in new_indices]
+                positive_cells = 0
+                # Evaluate historical leaves only for NEW joint categories. The
+                # full source pass scales with snapshots/predicates, not units.
+                for ordinal, (_, evidence, expression) in enumerate(leaves):
+                    if not len(samples):
+                        break
+                    sample = {
+                        name: values[samples]
+                        for name, values in bs[evidence].items()
+                        if isinstance(values, np.ndarray)
+                    }
                     source = sources[evidence]
                     mask = _membership_mask(
                         expression,
-                        bs[evidence]['spike_clusters.npy'],
-                        bs[evidence],
+                        sample['spike_clusters.npy'],
+                        sample,
                         MembershipMemo(
                             source.parent_history['binding'] if source.parent_history else None
                         ),
                     )
-                    masks.append(mask)
-                    for row, branch in enumerate(mask):
-                        key = (paths[row], ordinal, bool(branch))
-                        if key not in keys:
-                            if len(atoms) >= MAX_RECORDS:
-                                raise ValueError('Migration atom budget exceeded.')
-                            wire_admission(
-                                encoded_size([atoms, nodes, retained_rounds]) + 4096,
-                                memory_bytes,
-                                reserved=ancestor_work
-                                + row_work
-                                + (len(atoms) + 1) * max(1, len(leaves)) * 2048,
-                            )
-                            atom = round_id + ':a:' + str(len(keys))
-                            atoms[atom] = {
-                                'parent': paths[row],
-                                'children': [],
-                                'decision': {
-                                    'round': round_id,
-                                    'evidence_membership': ordinal,
-                                    'branch': int(branch),
-                                },
-                            }
-                            keys[key] = atom
-                            if paths[row] is not None:
-                                atoms[paths[row]]['children'].append(atom)
-                        paths[row] = keys[key]
-                values = np.empty(size, dtype=np.uint32)
-                for row, atom in enumerate(paths):
-                    if atom not in slots:
-                        slots[atom] = len(frontier)
-                        frontier.append(atom)
-                        counts.append(0)
-                    values[row] = slots[atom]
-                    counts[slots[atom]] += 1
-                for (ref, _, _), mask in zip(leaves, masks, strict=True):
-                    memberships[ref].update(paths[row] for row in np.flatnonzero(mask))
+                    selected = np.flatnonzero(mask)
+                    require(
+                        ancestor_work + row_work + (positive_cells + len(selected)) * 2048,
+                        memory_bytes,
+                    )
+                    for row in selected:
+                        positives[int(row)].append(ordinal)
+                    positive_cells += len(selected)
+                object_admission(
+                    [
+                        atoms,
+                        nodes,
+                        retained_rounds,
+                        memberships,
+                        keys,
+                        retained_nodes,
+                        node_runtime,
+                        root_maps,
+                    ],
+                    memory_bytes,
+                    reserved=ancestor_work
+                    + row_work
+                    + len(new_indices) * (4096 + len(fields) * 96)
+                    + positive_cells * 512,
+                    wire_bytes=encoded_size([atoms, nodes, retained_rounds]),
+                )
+                for pattern_index, evidence_memberships in zip(
+                    new_indices, positives, strict=True
+                ):
+                    representative = int(representatives[pattern_index])
+                    if base_catalog:
+                        parent = base_catalog['frontier'][
+                            int(bs[base_evidence][TOKENS][representative])
+                        ]
+                    else:
+                        parent = (
+                            round_id
+                            + ':base:'
+                            + str(int(bs[0]['spike_clusters.npy'][representative]))
+                        )
+                        atoms.setdefault(
+                            parent, {'parent': None, 'children': [], 'decision': None}
+                        )
+                    if len(atoms) >= MAX_RECORDS:
+                        raise ValueError('Migration atom budget exceeded.')
+                    atom = round_id + ':a:' + str(len(keys))
+                    atoms[atom] = {
+                        'parent': parent,
+                        'children': [],
+                        'decision': {
+                            'round': round_id,
+                            'branch': 1,
+                            'evidence_memberships': evidence_memberships,
+                        },
+                    }
+                    atoms[parent]['children'].append(atom)
+                    keys[pattern_keys[pattern_index]] = len(frontier)
+                    frontier.append(atom)
+                    counts.append(0)
+                    for ordinal in evidence_memberships:
+                        memberships[leaves[ordinal][0]].add(atom)
+                category_slots = np.array([keys[key] for key in pattern_keys], dtype=np.uint32)
+                values = category_slots[inverse]
+                unique, frequencies = np.unique(values, return_counts=True)
+                for slot, count in zip(unique, frequencies, strict=True):
+                    counts[int(slot)] += int(count)
                 metadata_bytes = encoded_size(
                     [atoms, nodes, {r: sorted(m) for r, m in memberships.items()}]
                 )
@@ -342,7 +405,17 @@ def migrate_parent_history(
                         'spike_templates.npy': bs[-1]['spike_templates.npy'].reshape(-1),
                     },
                 )
-            frames.close()
+            frames.finish()
+            # Counting/codec scratch dies before graph validation and publication.
+            for iterator in batches:
+                iterator.close()
+            batches.clear()
+            if latest.n_spikes:
+                del bs, fields, matrix, patterns, representatives, inverse, positives, samples
+            keys.clear()
+            retained_nodes.clear()
+            node_runtime.clear()
+            row_work = 0
             from .history_v2 import descendants, node_order
 
             resolved_atoms = descendants({'atoms': atoms, 'frontier': frontier})
