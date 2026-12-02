@@ -299,37 +299,43 @@ def _counters(source, expressions, cancel, result_bytes=8388608):
 def _unit_batches(store, source, root, batch_size, cancel):
     previous = -1
     previous_order = -1
-    for rows in store.batches(root, batch_size, cancel):
-        bins = rows['bin'].astype(np.int64)
-        if np.any(bins < 0) or np.any(bins >= source.bins):
-            raise StoreIntegrityError('Timestamp bin outside native grid.')
-        offsets = rows['tick_offset']
-        if np.any(offsets >= (source.edges[bins + 1] - source.edges[bins]).astype(np.uint64)):
-            raise StoreIntegrityError('Timestamp offset outside native bin.')
-        ticks = source.edges[bins] + offsets.astype(np.int64)
-        if len(ticks) and (ticks[0] < previous or np.any(np.diff(ticks) < 0)):
-            raise StoreIntegrityError('Timestamp rows must be monotonic.')
-        if len(ticks):
-            previous = int(ticks[-1])
-        batch = {
-            'spike_times.npy': ticks,
-            'spike_clusters.npy': np.full(len(rows), root, dtype=np.int64),
-            'amplitudes.npy': rows['amplitude'],
-        }
-        if 'parent_token' in rows.dtype.names:
-            from .parent_history import TOKENS
+    batches = store.batches(root, batch_size, cancel)
+    try:
+        for rows in batches:
+            bins = rows['bin'].astype(np.int64)
+            if np.any(bins < 0) or np.any(bins >= source.bins):
+                raise StoreIntegrityError('Timestamp bin outside native grid.')
+            offsets = rows['tick_offset']
+            if np.any(offsets >= (source.edges[bins + 1] - source.edges[bins]).astype(np.uint64)):
+                raise StoreIntegrityError('Timestamp offset outside native bin.')
+            ticks = source.edges[bins] + offsets.astype(np.int64)
+            if len(ticks) and (ticks[0] < previous or np.any(np.diff(ticks) < 0)):
+                raise StoreIntegrityError('Timestamp rows must be monotonic.')
+            if len(ticks):
+                previous = int(ticks[-1])
+            batch = {
+                'spike_times.npy': ticks,
+                'spike_clusters.npy': np.full(len(rows), root, dtype=np.int64),
+                'amplitudes.npy': rows['amplitude'],
+            }
+            if 'parent_token' in rows.dtype.names:
+                from .parent_history import TOKENS
 
-            batch[TOKENS] = rows['parent_token']
-        if 'global_order' in rows.dtype.names:
-            order = rows['global_order']
-            if len(order) and (int(order[0]) <= previous_order or np.any(order[1:] <= order[:-1])):
-                raise StoreIntegrityError(
-                    'Global source row order changed across timestamp chunks.'
-                )
-            if len(order):
-                previous_order = int(order[-1])
-            batch['global_order'] = order
-        yield batch
+                batch[TOKENS] = rows['parent_token']
+            if 'global_order' in rows.dtype.names:
+                order = rows['global_order']
+                if len(order) and (
+                    int(order[0]) <= previous_order or np.any(order[1:] <= order[:-1])
+                ):
+                    raise StoreIntegrityError(
+                        'Global source row order changed across timestamp chunks.'
+                    )
+                if len(order):
+                    previous_order = int(order[-1])
+                batch['global_order'] = order
+            yield batch
+    finally:
+        batches.close()
 
 
 def _chronological(store, source, roots, cancel):
@@ -337,9 +343,13 @@ def _chronological(store, source, roots, cancel):
     import heapq
 
     roots = sorted(roots)
-    if len(roots) * 512 > source.max_bytes:
+    from .global_order import CURSOR_BYTES
+
+    decoder_bytes = CURSOR_BYTES if getattr(store, 'global_row_order', False) else 0
+    available = source.max_bytes - len(roots) * decoder_bytes
+    if len(roots) * 512 > available:
         raise RefractoryUnavailable('RP ancestor streams exceed memory budget.')
-    batch_size = min(source.batch_size, max(1, source.max_bytes // (512 * max(1, len(roots)))))
+    batch_size = min(source.batch_size, max(1, available // (512 * max(1, len(roots)))))
     streams = [_unit_batches(store, source, r, batch_size, cancel) for r in roots]
     active, positions, heap = {}, {}, []
 
@@ -348,34 +358,38 @@ def _chronological(store, source, roots, cancel):
         order = int(batch['global_order'][pos]) if 'global_order' in batch else i
         heapq.heappush(heap, (int(batch['spike_times.npy'][pos]), order, i))
 
-    for i, stream in enumerate(streams):
-        batch = next(stream, None)
-        if batch is not None and len(batch['spike_times.npy']):
-            active[i], positions[i] = batch, 0
-            push(i)
-    output = {}
-    count = 0
-    while heap:
-        _check_cancel(cancel)
-        _, _, i = heapq.heappop(heap)
-        batch, pos = active[i], positions[i]
-        for name, values in batch.items():
-            output.setdefault(name, []).append(values[pos])
-        count += 1
-        positions[i] += 1
-        if positions[i] == len(batch['spike_times.npy']):
-            following = next(streams[i], None)
-            if following is None:
-                del active[i]
-            else:
-                active[i], positions[i] = following, 0
-        if i in active:
-            push(i)
-        if count == batch_size:
+    try:
+        for i, stream in enumerate(streams):
+            batch = next(stream, None)
+            if batch is not None and len(batch['spike_times.npy']):
+                active[i], positions[i] = batch, 0
+                push(i)
+        output = {}
+        count = 0
+        while heap:
+            _check_cancel(cancel)
+            _, _, i = heapq.heappop(heap)
+            batch, pos = active[i], positions[i]
+            for name, values in batch.items():
+                output.setdefault(name, []).append(values[pos])
+            count += 1
+            positions[i] += 1
+            if positions[i] == len(batch['spike_times.npy']):
+                following = next(streams[i], None)
+                if following is None:
+                    del active[i]
+                else:
+                    active[i], positions[i] = following, 0
+            if i in active:
+                push(i)
+            if count == batch_size:
+                yield {k: np.asarray(v) for k, v in output.items()}
+                output, count = {}, 0
+        if count:
             yield {k: np.asarray(v) for k, v in output.items()}
-            output, count = {}, 0
-    if count:
-        yield {k: np.asarray(v) for k, v in output.items()}
+    finally:
+        for stream in streams:
+            stream.close()
 
 
 def _result_bytes(source, units):
