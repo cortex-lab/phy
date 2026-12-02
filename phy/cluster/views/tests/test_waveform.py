@@ -250,12 +250,14 @@ def test_waveform_view_type_shortcuts(qtbot, gui):
     )
     v.attach(gui)
     v.on_select(cluster_ids=[0])
-    v.canvas.setFocus()
+    # Native OpenGL canvases are QWindows; shortcuts target their Qt widget host.
+    canvas_widget = v.dock._widget
+    canvas_widget.setFocus()
 
-    qtbot.keyClick(v.canvas, Qt.Key_W)
+    qtbot.keyClick(canvas_widget, Qt.Key_W)
     assert v.waveforms_type == 'mean_waveforms'
 
-    qtbot.keyClick(v.canvas, Qt.Key_W, modifier=Qt.ShiftModifier)
+    qtbot.keyClick(canvas_widget, Qt.Key_W, modifier=Qt.ShiftModifier)
     assert v.waveforms_type == 'waveforms'
 
     _stop_and_close(qtbot, v)
