@@ -531,6 +531,37 @@ def _prepare_source(
         plan.append(record)
         return True
 
+    if inherit_parent_history and getattr(source, 'parent_history', None) is not None:
+        from .parent_history import representative_history_rows
+
+        # Retain exact evidence for every positive historical atom BEFORE the
+        # ordinary survey spends the available budget. Whole tied rows stay together.
+        for row in representative_history_rows(
+            source, max_bytes=selected_parent_history_max_bytes
+        ):
+            check_cancel(cancel)
+            sample = int(times[int(row)])
+            segment = int(np.searchsorted(source.valid_intervals[:, 0], sample, side='right') - 1)
+            if segment < 0 or sample >= source.valid_intervals[segment, 1]:
+                raise ValueError('Historical representative lies outside acquisition intervals.')
+            if resolved_policy == 'producer':
+                bounds = producer[0]
+                candidates = np.flatnonzero((bounds[:, 0] <= sample) & (sample < bounds[:, 1]))
+                if not len(candidates):
+                    raise ValueError(
+                        'Producer windows omit a historical parent; provide an authorized '
+                        'window containing its evidence or use generated windows.'
+                    )
+                index = min(candidates, key=lambda k: (int(bounds[k, 1] - bounds[k, 0]), int(k)))
+                start, stop = map(int, bounds[index])
+            else:
+                start, stop = sample, sample + 1
+            if not accept(start, stop, 'rescue', segment, -1):
+                raise ValueError(
+                    'Historical parent evidence exceeds bounded spike/byte budgets; '
+                    'increase the budgets before preparing with parent history.'
+                )
+
     producer_estimate = None
     if resolved_policy == 'producer':
         bounds, types, strata = producer

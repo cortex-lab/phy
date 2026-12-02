@@ -248,3 +248,38 @@ def test_cancel_after_final_validation_prevents_publication(tmp_path, monkeypatc
         prepare_large(params, output, window_seconds=3, stratum_seconds=20, cancel=lambda: stopped)
     assert not output.exists()
     assert not list(tmp_path.glob('.cancelled-*'))
+
+
+@pytest.mark.parametrize('workers', [1, 2])
+def test_combined_rp_and_ccg_reuse_one_decision_pass(tmp_path, monkeypatch, workers):
+    from phy.apps.large_recording.parallel_preparation import PreparationContext
+
+    params = make_sorting(tmp_path / 'full')
+    params.write_text(params.read_text().replace('sample_rate = 1.0', 'sample_rate = 30000.0'))
+    np.save(params.parent / 'amplitudes.npy', np.arange(12, dtype=np.float64) - 6)
+    calls = []
+    original = PreparationContext._decisions
+
+    def decisions(context, bitmap):
+        calls.append((context, bitmap))
+        assert context.rp_batch_size <= context.plan.batch_size
+        assert context.plan.rp_peak <= 64 * 1024**2
+        return original(context, bitmap)
+
+    monkeypatch.setattr(PreparationContext, '_decisions', decisions)
+    output = prepare_large(
+        params,
+        tmp_path / 'bounded',
+        window_seconds=0.0001,
+        stratum_seconds=0.0002,
+        bin_seconds=0.0002,
+        rp_summaries=True,
+        correlogram_summaries=True,
+        correlogram_neighbors=0,
+        workers=workers,
+    )
+    assert len(calls) == 1 and calls[0][1] is True
+    assert (output / '.phy' / 'refractory-summaries' / 'index.json').is_file()
+    assert (output / '.phy' / 'correlogram-store' / 'index.json').is_file()
+    assert not calls[0][0].workers
+    assert calls[0][0].directory is None

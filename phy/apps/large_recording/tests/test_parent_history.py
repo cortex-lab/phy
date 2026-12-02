@@ -307,19 +307,22 @@ def test_apply_history_budget_is_atomic(tmp_path, budget):
     assert before == {p.name: hash_file(p) for p in params.parent.iterdir()}
 
 
-def test_missing_evidence_parent_rejected_atomically_known_count(tmp_path):
+def test_missing_evidence_parent_rejected_before_publication(tmp_path):
     _, full, _, _ = first_round(tmp_path, split=False)
+    before = {p.name: hash_file(p) for p in full.iterdir() if p.is_file()}
+    with pytest.raises(ValueError, match='Historical parent evidence exceeds'):
+        prepare_with_history(
+            full / 'params.py', tmp_path / 'second', max_spikes=1, window_seconds=1 / 30000
+        )
+    assert not (tmp_path / 'second').exists()
+    assert before == {p.name: hash_file(p) for p in full.iterdir() if p.is_file()}
     package = prepare_with_history(
-        full / 'params.py', tmp_path / 'second', max_spikes=1, window_seconds=1 / 30000
+        full / 'params.py', tmp_path / 'covered', max_spikes=8, window_seconds=1 / 30000
     )
-    with BoundedSession(package) as s:
-        before = s.snapshot()
-        assert len(s.assignments) == 1
-        assert s.restore_parent_counts(103, recursive=True) == {0: 4, 1: 3, 2: 3}
-        with pytest.raises(ValueError, match='no retained evidence'):
-            s.record_restore_parents(103, [104, 105, 106], recursive=True)
-        np.testing.assert_array_equal(s.assignments, before['assignments'])
-        assert s.events == before['events']
+    with BoundedSession(package) as session:
+        assert session.restore_parent_counts(103, recursive=True) == {0: 4, 1: 3, 2: 3}
+        session.record_restore_parents(103, [104, 105, 106], recursive=True)
+        assert set(session.assignments) >= {104, 105, 106}
 
 
 def test_normal_merge_mode_restore_one_undo_redo_and_metadata(tmp_path):

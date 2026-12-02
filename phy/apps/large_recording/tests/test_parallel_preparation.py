@@ -548,3 +548,14 @@ def test_exposure_geometry_computed_once_for_all_owners(tmp_path, sources, monke
     with PreparationContext(source, workers=4, batch_size=3) as context:
         assert dict(context.counters())[0]['status'] == 'ready'
     assert len(calls) == 1
+
+
+def test_default_memory_admits_large_graph_without_overlapping_reducer(tmp_path, sources):
+    source = sources(tmp_path / 'source', np.arange(10), np.zeros(10, dtype=int), np.ones(10))
+    manifest = dict(source.manifest)
+    manifest.update(unit_ids=list(range(705)), counts=[10] + [0] * 704)
+    pairs = np.array([(a, b) for a in range(705) for b in range(a, 705)][:48209])
+    plan = plan_preparation(manifest, pairs, CorrelogramGrid(30000))
+    assert plan.memory_bytes <= 512 * 1024**2
+    assert plan.tail_rows > 0
+    assert plan.histogram_bytes > 149 * 1024**2
