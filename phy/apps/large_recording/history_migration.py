@@ -290,6 +290,7 @@ def migrate_parent_history(
                 [],
                 [],
             )
+            representatives_out = []
             memberships = {ref: set() for ref, _, _ in leaves}
             batches = [s.iter_batches() for s in sources]
             for start in range(0, latest.n_spikes, batch_size):
@@ -402,6 +403,7 @@ def migrate_parent_history(
                     atoms[parent]['children'].append(atom)
                     keys[pattern_keys[pattern_index]] = len(frontier)
                     frontier.append(atom)
+                    representatives_out.append(start + representative)
                     counts.append(0)
                     for ordinal in evidence_memberships:
                         memberships[leaves[ordinal][0]].add(atom)
@@ -459,6 +461,7 @@ def migrate_parent_history(
                 'atoms': atoms,
                 'frontier': frontier,
                 'counts': counts,
+                'representatives': representatives_out,
                 'nodes': nodes,
                 'roots': final_roots,
                 'rounds': retained_rounds
