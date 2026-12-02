@@ -1,0 +1,195 @@
+"""Admission must precede decoding, graph expansion and row-index allocation."""
+
+import copy
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from phy.apps.large_recording.history_memory import (
+    WORKING_BYTES,
+    admission,
+    encoded_size,
+    wire_admission,
+)
+from phy.apps.large_recording.history_restore import node_slots
+from phy.apps.large_recording.history_tables import hydrate
+from phy.apps.large_recording.history_v2 import descendants
+
+
+def catalog(width=8, depth=4):
+    atoms = {str(i): {'parent': None, 'children': []} for i in range(width)}
+    nodes = {'leaf': {'parts': None, 'atoms': list(atoms)}}
+    # Distinct but overlapping parents are deliberately invalid. Their expanded
+    # multiplicities must be refused BEFORE semantic overlap validation.
+    for i in range(depth):
+        previous = list(nodes)[-1]
+        nodes[f'alias{i}'] = {'parts': [previous], 'atoms': []}
+        nodes[f'merge{i}'] = {'parts': [previous, f'alias{i}'], 'atoms': []}
+    return {'atoms': atoms, 'nodes': nodes, 'frontier': list(atoms)}
+
+
+def test_exact_under_over_admission_boundary():
+    c = catalog()
+    required = admission(c)
+    assert admission(c, required) == required
+    with pytest.raises(ValueError, match='admission'):
+        admission(c, required - 1)
+    assert c == catalog()  # No mutation or loss of ancestry on refusal.
+
+
+def test_exponential_dag_refused_before_any_compiled_sets(monkeypatch):
+    c = catalog(depth=30)
+    before = copy.deepcopy(c)
+    # Wire metadata is tiny; expanded membership is independently enormous.
+    assert wire_admission(encoded_size(c)) < WORKING_BYTES
+    import phy.apps.large_recording.history_restore as restore
+
+    def no_compile(*args):
+        pytest.fail('descendant compilation began before admission')
+
+    monkeypatch.setattr(restore, 'descendants', no_compile)
+    with pytest.raises(ValueError, match='admission'):
+        node_slots(c)
+    with pytest.raises(ValueError, match='admission'):
+        descendants(c)
+    assert c == before
+
+
+def test_all_pages_admitted_before_first_read(tmp_path, monkeypatch):
+    raw = json.dumps(['x' * 1000]).encode()
+    entry = {
+        'file': 'atoms-000000.bin',
+        'size': len(raw),
+        'sha256': hashlib.sha256(raw).hexdigest(),
+    }
+    header = {'_tables': {'atoms': [entry]}}
+    minimum = wire_admission(encoded_size(header) + len(raw))
+    (tmp_path / entry['file']).write_bytes(raw)
+    with pytest.raises(ValueError, match='admission'):
+        hydrate(tmp_path, copy.deepcopy(header), memory_bytes=minimum - 1)
+    assert hydrate(tmp_path, copy.deepcopy(header), memory_bytes=minimum)['atoms'] == ['x' * 1000]
+    # A huge last table must refuse without opening even the small first page.
+    header['_tables']['nodes'] = [dict(entry, file=f'nodes-{i:06d}.bin') for i in range(200)]
+
+    def no_read(*args, **kwargs):
+        pytest.fail('opened a page before total input admission')
+
+    monkeypatch.setattr(Path, 'open', no_read)
+    with pytest.raises(ValueError, match='admission'):
+        hydrate(tmp_path, header)
+
+
+def test_metadata_and_working_caps_are_separate(tmp_path):
+    header = {'_tables': {}}
+    with pytest.raises(ValueError, match='metadata input'):
+        hydrate(tmp_path, header, metadata_bytes=1, memory_bytes=WORKING_BYTES * 2)
+    with pytest.raises(ValueError, match='admission'):
+        hydrate(tmp_path, header, metadata_bytes=WORKING_BYTES, memory_bytes=1)
+
+
+def test_validation_has_no_catalog_deepcopy(monkeypatch):
+    from phy.apps.large_recording.curation import _digest
+    from phy.apps.large_recording.history_v2 import validate
+    from phy.apps.large_recording.source import hash_json
+
+    c = {
+        'version': 2,
+        'dtype': 'uint16',
+        'coordinate_identity': 'coordinates',
+        'revision': 'revision',
+        'n_rows': 1,
+        'journal': [],
+        'journal_sha256': _digest([]),
+        'rounds': [],
+        'atoms': {'a': {'parent': None, 'children': []}},
+        'frontier': ['a'],
+        'counts': [1],
+        'nodes': {
+            'n': {
+                'unit': 0,
+                'birth_unit': 0,
+                'index': -2,
+                'parts': None,
+                'atoms': ['a'],
+                'count': 1,
+            }
+        },
+        'roots': {'0': 'n'},
+        'frames': {
+            'file': '_phy_parent_history/frames.idx',
+            'record_bytes': 96,
+            'count': 1,
+            'rows': 1,
+            'payload_bytes': 0,
+        },
+        'payload_bytes': 0,
+    }
+    c['binding'] = hash_json(c)
+    required = admission(c)
+
+    def no_copy(*args, **kwargs):
+        pytest.fail('validation copied catalog')
+
+    monkeypatch.setattr(copy, 'deepcopy', no_copy)
+    assert validate(c, 'coordinates', 'revision', 1, memory_bytes=required) is c
+    with pytest.raises(ValueError, match='admission'):
+        validate(c, 'coordinates', 'revision', 1, memory_bytes=required - 1)
+    assert 'binding' in c
+
+
+def test_huge_gather_slice_refused_before_index_allocation(monkeypatch):
+    import numpy as np
+
+    from phy.apps.large_recording.history_frames import HistoryReader
+
+    reader = HistoryReader.__new__(HistoryReader)
+    reader.shape = (10**12,)
+    reader.fixed_bytes, reader.frame_work, reader.memory_bytes = 1024, 1024, WORKING_BYTES
+
+    def no_array(*args, **kwargs):
+        pytest.fail('allocated row indices before admission')
+
+    monkeypatch.setattr(np, 'arange', no_array)
+    monkeypatch.setattr(np, 'asarray', no_array)
+    with pytest.raises(ValueError, match='admission'):
+        reader[::2]
+    with pytest.raises(ValueError, match='admission'):
+        reader.gather(range(10**12))
+
+
+def test_catalog_and_selected_manifest_refuse_before_json_decode(tmp_path, monkeypatch):
+    from phy.apps.large_recording.curation import MANIFEST, BoundedSession
+    from phy.apps.large_recording.parent_history import load_full
+
+    (tmp_path / '_phy_parent_history').mkdir()
+    (tmp_path / '_phy_parent_history/catalog.json').write_bytes(b' ' * 150000)
+    (tmp_path / MANIFEST).write_bytes(b' ' * 150000)
+
+    def no_decode(*args, **kwargs):
+        pytest.fail('JSON decoded before input admission')
+
+    monkeypatch.setattr(json, 'loads', no_decode)
+    monkeypatch.setattr(json, 'load', no_decode)
+    with pytest.raises(ValueError, match='admission'):
+        load_full(tmp_path, 'identity', 'revision', 1)
+    session = BoundedSession.__new__(BoundedSession)
+    with pytest.raises(ValueError, match='admission'):
+        session._initialize(tmp_path)
+
+
+def test_decoded_catalog_and_compilation_peak_below_conservative_model():
+    import tracemalloc
+
+    raw = json.dumps(catalog(width=32, depth=5))
+    tracemalloc.start()
+    try:
+        decoded = json.loads(raw)
+        required = admission(decoded)
+        memberships = node_slots(decoded)
+        assert len(memberships['merge4']) == 32
+        _, peak = tracemalloc.get_traced_memory()
+        assert peak < required < WORKING_BYTES
+    finally:
+        tracemalloc.stop()

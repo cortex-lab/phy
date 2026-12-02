@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from .history_frames import FRAME_ROWS, PACK, FrameWriter
+from .history_memory import admission, encoded_size, require, wire_admission
 from .history_v2 import MAX_METADATA, MAX_RECORDS, validate
 from .source import Source, hash_file, hash_json, publish_directory
 
@@ -52,11 +53,37 @@ def migrate_parent_history(
     batch_size = min(batch_size, FRAME_ROWS, (memory_bytes - MAX_METADATA) // 256)
     temporary = None
     with ExitStack() as stack:
-        sources = [stack.enter_context(Source(p, batch_size=batch_size)) for p in params]
+        # Admit ancestor headers/pages cumulatively BEFORE opening another Source.
+        # Closing decoded LRUs avoids carrying one 8 MiB cache per ancestor.
+        sources, ancestor_wire = [], 0
+        from .history_tables import input_size
+
+        for param in params:
+            root = Path(param).parent if Path(param).is_file() else Path(param)
+            history = root / CATALOG
+            if history.exists():
+                wire_admission(history.stat().st_size, memory_bytes)
+                header = json.loads(history.read_text())
+                ancestor_wire += (
+                    input_size(header) if '_tables' in header else encoded_size(header)
+                )
+            wire_admission(ancestor_wire, memory_bytes, reserved=MAX_METADATA)
+            source = stack.enter_context(Source(param, batch_size=batch_size))
+            from .parent_history import TOKENS
+
+            reader = source.arrays.get(TOKENS)
+            if hasattr(reader, 'cache_bytes'):
+                reader.cache.clear()
+                reader.cached_bytes = reader.cache_bytes = 0
+            sources.append(source)
         from ._immutable import retained_bytes
 
         if retained_bytes(*(s.parent_history for s in sources)) > memory_bytes // 2:
             raise ValueError('Migration ancestor metadata exceeds working budget.')
+        ancestor_work = sum(
+            admission(s.parent_history, memory_bytes) if s.parent_history else 0 for s in sources
+        )
+        require(ancestor_work + MAX_METADATA, memory_bytes)
         if any(s.identity != sources[0].identity for s in sources):
             raise ValueError('Migration ancestor row coordinate identity mismatch.')
         journals = []
@@ -175,8 +202,15 @@ def migrate_parent_history(
         if len(leaves) > 1024 or len(nodes) > MAX_RECORDS:
             raise ValueError('Migration compilation/depth budget exceeded.')
         batch_size = min(
-            batch_size, max(1, (memory_bytes - MAX_METADATA) // (256 + 16 * max(1, len(leaves))))
+            batch_size,
+            max(
+                1,
+                (memory_bytes - ancestor_work - MAX_METADATA)
+                // (512 * len(sources) + 32 * max(1, len(leaves))),
+            ),
         )
+        row_work = batch_size * (512 * len(sources) + 32 * max(1, len(leaves)))
+        require(ancestor_work + row_work, memory_bytes)
         for source in sources:
             source.batch_size = batch_size
         if any(
@@ -263,6 +297,15 @@ def migrate_parent_history(
                     for row, branch in enumerate(mask):
                         key = (paths[row], ordinal, bool(branch))
                         if key not in keys:
+                            if len(atoms) >= MAX_RECORDS:
+                                raise ValueError('Migration atom budget exceeded.')
+                            wire_admission(
+                                encoded_size([atoms, nodes, retained_rounds]) + 4096,
+                                memory_bytes,
+                                reserved=ancestor_work
+                                + row_work
+                                + (len(atoms) + 1) * max(1, len(leaves)) * 2048,
+                            )
                             atom = round_id + ':a:' + str(len(keys))
                             atoms[atom] = {
                                 'parent': paths[row],
@@ -287,8 +330,8 @@ def migrate_parent_history(
                     counts[slots[atom]] += 1
                 for (ref, _, _), mask in zip(leaves, masks, strict=True):
                     memberships[ref].update(paths[row] for row in np.flatnonzero(mask))
-                metadata_bytes = len(
-                    json.dumps([atoms, nodes, {r: sorted(m) for r, m in memberships.items()}])
+                metadata_bytes = encoded_size(
+                    [atoms, nodes, {r: sorted(m) for r, m in memberships.items()}]
                 )
                 if metadata_bytes > MAX_METADATA or len(atoms) > MAX_RECORDS:
                     raise ValueError('Migration atom/metadata budget exceeded.')
@@ -354,9 +397,16 @@ def migrate_parent_history(
             }
             from .history_restore import equivalence_index
 
+            admission(catalog, memory_bytes, reserved=ancestor_work + row_work)
             catalog['equivalence'] = equivalence_index(catalog)
             catalog['binding'] = hash_json(catalog)
-            validate(catalog, latest.identity, latest.revision, latest.n_spikes)
+            validate(
+                catalog,
+                latest.identity,
+                latest.revision,
+                latest.n_spikes,
+                memory_bytes=memory_bytes,
+            )
             if len(json.dumps(catalog)) + catalog['payload_bytes'] > max_bytes:
                 raise ValueError('Migration output history exceeds disk budget.')
             from .history_tables import persist
