@@ -123,6 +123,14 @@ def test_unreadable_or_legacy_controller_does_not_use_host_ram(tmp_path, monkeyp
 
 
 def test_v2_root_without_local_limit_preserves_available_memory(tmp_path, monkeypatch):
+    read_text = automatic.Path.read_text
+
+    def controlled_memory(path, *args, **kwargs):
+        if path == automatic.Path('/proc/meminfo'):
+            return f'MemAvailable: {16 * 1024**2} kB\n'
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(automatic.Path, 'read_text', controlled_memory)
     (tmp_path / 'cgroup.controllers').write_text('cpu memory pids')
     monkeypatch.setattr(automatic, '_cgroups', lambda: iter([tmp_path]))
-    assert automatic.available_resources()[1] is not None
+    assert automatic.available_resources()[1] == 16 * automatic.GIB
