@@ -1,0 +1,39 @@
+{
+  "source_revision": "f828730d957fd0b3165b8ded0762068c28182d8f",
+  "source_sha256": {
+    "phy/apps/large_recording/global_order.py": "8a3f1f8c6ad77c3440dd10224a0c85ea1402f34cfe84863c8cf04092209937d1",
+    "phy/apps/large_recording/summary_store.py": "9c8c4b125a9ce77a13c7cb283b2ae30b8b4a8424c8f317f009b6c1822d7a4270",
+    "phy/apps/large_recording/tests/test_cumulative_history.py": "d9b8748935b89d9785bcdcc4a75b5bf003511e60f5d3d5a8236caa732407e8c4",
+    "phy/apps/large_recording/tests/test_global_order_cursor.py": "32727324e52fd9c8124d7cb22e94c9e46ea592d22c61f547222d2f9f35e0f74e"
+  },
+  "core": {
+    "passed": 762,
+    "skipped": 14,
+    "seconds": 150.75
+  },
+  "native": {
+    "passed": 106,
+    "seconds": 66.46,
+    "display": "private Xvfb; no window manager; focus fixture"
+  },
+  "documentation": "make doc-check; temporary site directory preserves pre-existing untracked site/",
+  "packaging": "uv build; source and native wheel, compiler-free fallback separately validated",
+  "environment": {
+    "python": "3.12.3",
+    "phylib": "2.7.1",
+    "numpy": "2.4.3",
+    "PyQt5": "5.15.11",
+    "PyQt5-sip": "12.20.1"
+  },
+  "applications": {
+    "passed": 1383,
+    "skipped": 16,
+    "warnings": 143,
+    "seconds": 889.46
+  },
+  "full_target": "make test-full UV_RUN=\"uv run --no-sync\"",
+  "full_target_exit_code": 0,
+  "total_passed": 2145,
+  "total_skipped": 30,
+  "original_lab_arrays_unchanged": "stat signatures match preserved finite-fixture creation record"
+}
