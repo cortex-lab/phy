@@ -53,7 +53,9 @@
     "isolated_log_sha256": "5059e8cab1917830313cc43d37cfdd4ecf17d2efd090c6732645c0ea98e41ff8",
     "focus_helper_sha256": "0fc0b9cd8e1e8b5cde040e406be94feb4070bf5b29fc851cb18e9f0208ecc56d",
     "retained_formatted_focus_helper_sha256": "0516167bef175aa2b3dafc31e2f711d58f364ecd359aa3fbba6f5443d6b6213b",
-    "retained_helper_note": "Retained helper is formatting-normalized; focus_helper_sha256 identifies the exact temporary helper used."
+    "retained_helper_note": "Retained helper is formatting-normalized; focus_helper_sha256 identifies the exact temporary helper used.",
+    "follow_up_status": "resolved: corrected focus precondition; 18/18 combined native tests now pass",
+    "follow_up": "shortcut-followup.json"
   },
   "audit": {
     "model": "GPT-6.1 Sol",

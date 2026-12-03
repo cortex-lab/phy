@@ -120,11 +120,23 @@ snapshot fallback regression. The final narrow review of `5d7b9421` reports that
 the fallback correction addresses its remaining blocker. This does not replace
 repository gates or Carl's full-workflow acceptance.
 
-The additional native-GL GUI run passed 17 tests; its custom X shortcut case
-failed once in the combined window sequence and passed alone in a fresh process.
-Default D/Shift+D and the actual bounded-GUI custom-key cases passed. The owned
-Xvfb display has no window manager and uses a temporary native-focus helper;
-this remains a test-environment limitation, not an all-native-cases-pass claim.
+The native-GUI shortcut flake is resolved in a
+[test-only follow-up](shortcut-followup.json), revision `5b25b683`. Event tracing
+showed that the synthetic click left keyboard focus on the owning GUI even
+though the canvas was active. The native shortcut guard correctly declined that
+unfocused key. The test now waits for actual canvas keyboard focus, matching the
+existing full-controller test. It also checks each typed key separately so two
+accidental toggles cannot cancel out and hide a shortcut-scope bug.
+
+The corrected combined group passes **18/18 on native OpenGL and 18/18 on the
+headless widget backend**; the two shortcut cases also pass in reversed native
+order. Real server-side XTest mouse clicks establish native canvas focus without
+an activation override in both default D and custom X cases. This confirms the
+synthetic-input precondition was the problem in this local investigation. The
+owned Xvfb display still needs the root-window focus helper because it has no
+window manager. Application production files are byte-identical to the full-gate
+revision; the follow-up runs focused tests, lint and formatting, and does not
+claim another full-suite run.
 
 [Validation receipts](validation.json) record the final gates and their exact
 scope. `make test-full` on `0cdf5f77` exits normally with **2,193 passed / 30
