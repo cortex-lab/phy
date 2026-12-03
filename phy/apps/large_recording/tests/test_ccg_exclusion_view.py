@@ -75,9 +75,14 @@ def test_shortcuts_are_dock_scoped_and_independent(qtbot, tmp_path, auto_key):
         gui.activateWindow()
         qtbot.waitUntil(gui.isActiveWindow)
         qtbot.mouseClick(view.canvas, Qt.LeftButton, pos=QPoint(20, 20))
-        qtbot.waitUntil(
-            view.canvas.hasFocus if isinstance(view.canvas, QWidget) else view.canvas.isActive
-        )
+        if isinstance(view.canvas, QWidget):
+            qtbot.waitUntil(view.canvas.hasFocus)
+        else:
+            # Native child windows can be active while their owner still has
+            # keyboard focus. Establish the same input precondition as the
+            # full-controller test before synthesizing a shortcut key.
+            view.canvas.requestActivate()
+            qtbot.waitUntil(lambda: QApplication.focusWindow() == view.canvas)
         qtbot.keyClick(view.canvas, auto_key)
         qtbot.waitUntil(lambda: view.exclude_auto)
         assert not view.exclude_cross
@@ -88,8 +93,13 @@ def test_shortcuts_are_dock_scoped_and_independent(qtbot, tmp_path, auto_key):
         assert 'EXCL auto+cross ±0.3 ms' in view.dock.status
         other.setFocus()
         qtbot.waitUntil(other.hasFocus)
-        qtbot.keyClicks(other, 'dD')
-        assert other.text() == 'dD'
+        typed = 'x' if auto_key == Qt.Key_X else 'd'
+        qtbot.keyClicks(other, typed)
+        assert other.text() == typed
+        assert view.exclude_auto and view.exclude_cross
+        # Check each key separately: toggling twice could conceal a scope bug.
+        qtbot.keyClicks(other, 'D')
+        assert other.text() == typed + 'D'
         assert view.exclude_auto and view.exclude_cross
         second = SampledCorrelogramView(
             correlograms=_provider, exclusion_correlograms=_provider, sample_rate=30000
