@@ -477,6 +477,8 @@ class SummaryStore:
             (self.path / 'global-order.bin').open('rb') if self.global_row_order else None
         )
         if self.global_row_order:
+            from .global_order import ROWS
+
             offset = 0
             for unit in engine.manifest['unit_ids']:
                 item = self.index['units'][str(unit)]
@@ -485,7 +487,7 @@ class SummaryStore:
                     if (
                         block['start'] != row
                         or block['offset'] != offset
-                        or not 0 < block['count'] <= 65536
+                        or not 0 < block['count'] <= ROWS
                         or not 0 < block['size'] <= block['count'] * 8
                     ):
                         self.order_stream.close()

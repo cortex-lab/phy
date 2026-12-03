@@ -38,6 +38,7 @@ def encoded_block(path, values, codec='delta-zlib'):
 @pytest.mark.parametrize('chunk', [1, 124])
 @pytest.mark.parametrize('codec', ['delta-zlib', 'u64'])
 def test_full_checkpoint_linear_actual_traffic(tmp_path, monkeypatch, chunk, codec):
+    monkeypatch.setattr(global_order, 'ROWS', 65537)
     expected = np.arange(global_order.ROWS, dtype=np.uint64) * 7 + 11
     path = tmp_path / 'order.bin'
     blocks = encoded_block(path, expected, codec)
@@ -84,7 +85,8 @@ def test_full_checkpoint_linear_actual_traffic(tmp_path, monkeypatch, chunk, cod
         assert cursor.decoder is None and not cursor.pending
 
 
-def test_checkpoint_transition_and_indexed_partial_compatibility(tmp_path):
+def test_checkpoint_transition_and_indexed_partial_compatibility(tmp_path, monkeypatch):
+    monkeypatch.setattr(global_order, 'ROWS', 65537)
     expected = np.arange(global_order.ROWS * 2 + 23, dtype=np.uint64) * 3
     raw, path = tmp_path / 'raw', tmp_path / 'order.bin'
     raw.write_bytes(expected.astype('<u8').tobytes())
@@ -309,7 +311,7 @@ def test_one_row_scratch_does_not_decode_checkpoint(tmp_path):
         print(f'one-row cursor: peak={peak} bytes, decoded=8 bytes')
 
 
-def test_carl_geometry_checkpoint_metadata_fits_existing_cap():
+def test_carl_geometry_checkpoint_metadata_fits_existing_cap(monkeypatch):
     import json
 
     rows, units = 8_963_543_371, 1055
@@ -336,3 +338,17 @@ def test_carl_geometry_checkpoint_metadata_fits_existing_cap():
         start = stop
     assert start == rows
     assert len(json.dumps(index).encode()) < 16 * 1024**2
+    from phy.apps.large_recording.history_memory import WORKING_BYTES, decode_json
+
+    # Reserve 40 MiB for cumulative history and other catalog fields. The index
+    # must fit the decoder's allocation admission, not only its wire-size cap.
+    assert decode_json(json.dumps(index).encode(), reserved=40 * 1024**2) == index
+    assert global_order.ROWS * 8 * 3 < WORKING_BYTES
+    from phy.apps.large_recording import refractory_store
+
+    # Retained index, all per-unit decoders and an 8 MiB history allowance must
+    # also pass the actual chronological replay preflight without scanning 9B rows.
+    store = SimpleNamespace(global_row_order=True, index={'global_order': index})
+    source = SimpleNamespace(max_bytes=WORKING_BYTES - 8 * 1024**2, batch_size=100000)
+    monkeypatch.setattr(refractory_store, '_unit_batches', lambda *args: (row for row in ()))
+    assert next(_chronological(store, source, range(units), None), None) is None

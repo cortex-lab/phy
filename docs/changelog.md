@@ -29,6 +29,8 @@ behavior they verify rather than listed separately.
   earlier equivalent partitions require exact membership certification. Explicit
   `migrate-parent-history OUTPUT --ancestor PARAMS ...` verifies available legacy
   chains into a new output without changing ancestors or inventing missing history.
+  Offline timestamp snapshots retain exact source-row order with consistent large
+  checkpoint limits and bounded metadata at nine-billion-row recording geometry.
 
 - Combine Similarity candidates across primary or staged units, rank by each
   candidate's best matching member, and show that member in **Closest to**.

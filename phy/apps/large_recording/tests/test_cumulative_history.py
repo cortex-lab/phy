@@ -371,6 +371,49 @@ def test_global_row_codec_compressed_and_raw_fallback(tmp_path):
         np.testing.assert_array_equal(read(stream, index['2'], 1000, 1001), values[1000:])
 
 
+def test_v4_snapshot_reads_writer_checkpoints_above_65536_rows(tmp_path):
+    from .test_source import make_sorting
+
+    params = make_sorting(tmp_path / 'original')
+    rows = 65537
+    for name in (
+        'spike_clusters.npy',
+        'spike_templates.npy',
+        'amplitudes.npy',
+        'spike_positions.npy',
+        'spike_depths.npy',
+        'pc_features.npy',
+    ):
+        path = params.parent / name
+        values = np.load(path)
+        np.save(path, np.resize(values, (rows,) + values.shape[1:]))
+    np.save(params.parent / 'spike_times.npy', np.arange(rows, dtype=np.int64))
+    params.write_text(params.read_text() + f'\nnum_samples = {rows}\n')
+    options = {
+        'batch_size': 10000,
+        'max_spikes': 1000,
+        'window_seconds': 20,
+        'stratum_seconds': rows,
+        'bin_seconds': rows,
+    }
+    package = prepare_with_history(params, tmp_path / 'first', **options)
+    with BoundedSession(package) as session:
+        session.record_merge([0, 1, 2, 99], 103)
+        session.save()
+    full = apply_curation(
+        params, package, tmp_path / 'full', keep_parent_history=True, batch_size=10000
+    )
+    package = prepare_with_history(full / 'params.py', tmp_path / 'second', **options)
+    build_summary_store(package, tmp_path / 'store', timestamps=True, batch_size=10000)
+    shutil.rmtree(full)
+    with LiveSummaryEngine(package) as engine, SummaryStore(engine) as store:
+        assert store.index['global_order']['103'][0]['count'] == rows
+        batches = list(_chronological(store, engine, [103], None))
+        np.testing.assert_array_equal(
+            np.concatenate([batch['global_order'] for batch in batches]), np.arange(rows)
+        )
+
+
 def test_metadata_page_failure_is_atomic(tmp_path, monkeypatch):
     from phy.apps.large_recording import history_tables
 

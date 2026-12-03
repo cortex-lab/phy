@@ -10,7 +10,7 @@ import numpy as np
 
 # Streaming decoders do not retain a whole checkpoint. Coarser checkpoints
 # keep the metadata index below 16MiB for Carl's nine-billion-row geometry.
-ROWS = 262144
+ROWS = 2097152
 
 
 def compact(raw_path, path, units, offsets, *, max_metadata=16777216):
@@ -29,13 +29,12 @@ def compact(raw_path, path, units, offsets, *, max_metadata=16777216):
                         raise ValueError('Global source row order must be strictly increasing.')
                     delta = np.empty(len(values), dtype='<u8')
                     delta[0] = values[0]
-                    delta[1:] = np.diff(values)
-                    encoded = zlib.compress(delta.tobytes(), 1)
-                    literal = values.tobytes()
+                    np.subtract(values[1:], values[:-1], out=delta[1:])
+                    encoded = zlib.compress(memoryview(delta), 1)
                     codec, payload = (
                         ('delta-zlib', encoded)
-                        if len(encoded) < len(literal)
-                        else ('u64', literal)
+                        if len(encoded) < values.nbytes
+                        else ('u64', memoryview(values).cast('B'))
                     )
                     blocks.append(
                         {
