@@ -15,7 +15,57 @@ from unittest.mock import patch
 import numpy as np
 
 
-def run(package, output, repeats=5):
+def render(selected, results, grid):
+    """Time complete 16x16 native-GL redraws separately from worker queries."""
+    import tempfile
+
+    from phylib.utils import Bunch
+
+    from phy.apps.large_recording.views import SampledCorrelogramView
+    from phy.gui import GUI
+    from phy.gui.qt import QApplication, create_app
+
+    create_app()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('Complete full grid must not compute sampled histograms.')
+
+    service = Bunch(
+        results=results,
+        message='',
+        prepared_grid=grid.binding,
+        request=lambda *a, **k: None,
+        close=lambda: None,
+        changed=Bunch(connect=lambda callback: None),
+    )
+    times = []
+    with tempfile.TemporaryDirectory(prefix='phy-correlogram-render-') as directory:
+        gui = GUI(config_dir=Path(directory))
+        view = SampledCorrelogramView(
+            correlograms=forbidden, sample_rate=grid.sample_rate, full_service=service
+        )
+        gui.add_view(view)
+        gui.show()
+        view.cluster_ids = selected
+        try:
+            for _ in range(6):
+                start = perf_counter()
+                view.plot()
+                QApplication.processEvents()
+                frame = view.canvas.grabFramebuffer()
+                if frame.isNull():
+                    raise RuntimeError('Native OpenGL framebuffer is unavailable.')
+                times.append(perf_counter() - start)
+        finally:
+            gui.close()
+            QApplication.processEvents()
+    return {
+        'seconds': times,
+        'scope': 'plot + Qt event processing + framebuffer readback; six complete 16x16 redraws; first is cold',
+    }
+
+
+def run(package, output, repeats=5, native_render=False):
     from phy.apps.large_recording import correlogram_engine
     from phy.apps.large_recording.correlogram_store import read_prepared_grid
     from phy.apps.large_recording.correlograms import CorrelogramGrid
@@ -128,6 +178,8 @@ def run(package, output, repeats=5):
         },
         'scope': '16 covered units / 136 cells; query only, no sampling or rendering; warm OS cache',
     }
+    if native_render:
+        report['render'] = render(selected, result, grid)
     output.write_text(json.dumps(report, indent=2) + '\n')
     warm = [t['seconds'] for t in trials if t['trial'] > 0]
     print(
@@ -147,5 +199,6 @@ if __name__ == '__main__':
     parser.add_argument('package', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--repeats', type=int, default=5)
+    parser.add_argument('--native-render', action='store_true')
     args = parser.parse_args()
-    run(args.package, args.output, args.repeats)
+    run(args.package, args.output, args.repeats, args.native_render)
