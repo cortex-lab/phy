@@ -200,3 +200,10 @@ uv run --no-sync python design/dec2-correlogram-integration/sampled_probe.py
 The native-render command expects the owned Xvfb display described above. Query
 benchmark output paths must be fresh. The sampled probe reproduces this report's
 local engineering fixture and overwrites only its sampled evidence JSON.
+
+## Subsequent interaction optimization
+
+The later [interaction and buffer-lifetime work](../correlogram-interaction/README.md)
+measures complete native key-to-frame latency, improves drawing, clears stale
+sampled overlays and fixes repeated VBO allocation growth. It supersedes the
+redraw baseline above; the earlier counting/query evidence remains historical.
