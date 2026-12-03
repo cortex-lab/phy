@@ -112,8 +112,161 @@ done:
     return result;
 }
 
+/* Private prepared-worker state: copy the validated lookup so later Python
+   mutations cannot turn a cached index into an unchecked native write. Output
+   buffers are pinned for the state's lifetime; callers must not mutate them
+   concurrently. Each touched counter remains checked, including both mirrors
+   and the deduplicated output, before any increment for that pair. */
+typedef struct {
+    Py_buffer raw, autos;
+    int64_t *lookup;
+    Py_ssize_t units, pairs, bins;
+    long long lag, numerator, denominator;
+    int busy;
+} Prepared;
+
+static void free_prepared(Prepared *s) {
+    if (!s) return;
+    if (s->raw.obj) PyBuffer_Release(&s->raw);
+    if (s->autos.obj) PyBuffer_Release(&s->autos);
+    PyMem_Free(s->lookup);
+    PyMem_Free(s);
+}
+static void destroy_prepared(PyObject *capsule) {
+    free_prepared(PyCapsule_GetPointer(capsule, "phy.prepared_sweep"));
+}
+static PyObject *prepare(PyObject *self, PyObject *args) {
+    PyObject *lookup, *raw, *autos, *result = NULL;
+    Py_buffer view = {0};
+    Prepared *s = PyMem_Calloc(1, sizeof(Prepared));
+    if (!s) return PyErr_NoMemory();
+    if (!PyArg_ParseTuple(args, "OOOLLL", &lookup, &raw, &autos,
+                         &s->lag, &s->numerator, &s->denominator)) goto done;
+    if (!int64_buffer(lookup, &view, 2, 0) ||
+        !int64_buffer(raw, &s->raw, 2, 1) ||
+        !int64_buffer(autos, &s->autos, 2, 1)) goto done;
+    s->units = view.shape[0]; s->pairs = s->raw.shape[0]; s->bins = s->raw.shape[1];
+    if (view.shape[1] != s->units || s->autos.shape[0] != s->units ||
+        s->autos.shape[1] != s->bins || s->bins < 1 || !(s->bins % 2) ||
+        s->lag < 0 || s->numerator <= 0 || s->numerator > INT64_MAX/2 ||
+        s->denominator <= 0 || s->lag > (INT64_MAX-s->numerator)/2/s->denominator ||
+        (2*s->lag*s->denominator+s->numerator)/(2*s->numerator) > s->bins/2) {
+        PyErr_SetString(PyExc_ValueError, "Invalid prepared sweep geometry."); goto done;
+    }
+    uintptr_t a = (uintptr_t)s->raw.buf, b = (uintptr_t)s->autos.buf;
+    if (s->raw.len && s->autos.len &&
+        (a <= b ? b-a < (uintptr_t)s->raw.len : a-b < (uintptr_t)s->autos.len)) {
+        PyErr_SetString(PyExc_ValueError, "Prepared outputs must not overlap."); goto done;
+    }
+    int64_t *indices = view.buf;
+    for (Py_ssize_t i=0; i<view.len/8; ++i) {
+        if (indices[i] < -1 || indices[i] >= s->pairs) {
+            PyErr_SetString(PyExc_ValueError, "Prepared pair index outside output."); goto done;
+        }
+    }
+    for (int output=0; output<2; ++output) {
+        Py_buffer *v = output ? &s->autos : &s->raw;
+        for (Py_ssize_t i=0; i<v->len/8; ++i) {
+            if (((int64_t*)v->buf)[i] < 0) {
+                PyErr_SetString(PyExc_ValueError, "Negative prepared counts."); goto done;
+            }
+        }
+    }
+    if (view.len) {
+        s->lookup = PyMem_Malloc(view.len);
+        if (!s->lookup) { PyErr_NoMemory(); goto done; }
+        memcpy(s->lookup, view.buf, view.len);
+    }
+    result = PyCapsule_New(s, "phy.prepared_sweep", destroy_prepared);
+done:
+    if (view.obj) PyBuffer_Release(&view);
+    if (!result) free_prepared(s);
+    return result;
+}
+
+/* Separate common-grid loops let the compiler replace constant integer division
+   without using floating-point bins or changing the general rational path. */
+#define FUSED_LOOP(NAME, OFFSET) \
+static int NAME(Prepared *s, const int64_t *ticks, const int64_t *labels, \
+                const unsigned char *keep, Py_ssize_t n, Py_ssize_t owned, int64_t *stats) { \
+    int64_t *raw=s->raw.buf, *autos=s->autos.buf; \
+    Py_ssize_t first=0, center=s->bins/2; \
+    for (Py_ssize_t j=owned; j<n; ++j) { \
+        while (first<j && ticks[j]-ticks[first]>s->lag) ++first; \
+        for (Py_ssize_t i=first; i<j; ++i) { \
+            if (stats[0]==INT64_MAX) return 1; \
+            ++stats[0]; \
+            int64_t a=labels[i], b=labels[j], pair=s->lookup[a*s->units+b]; \
+            int filtered=(a==b && keep[i] && keep[j]); \
+            if (filtered) { if (stats[2]==INT64_MAX) return 1; ++stats[2]; } \
+            if (pair<0 && !filtered) continue; \
+            int64_t delta=ticks[j]-ticks[i], k=(OFFSET); \
+            Py_ssize_t index=0, mirror=0, ai=a*s->bins+center+k, am=a*s->bins+center-k; \
+            if (pair>=0) { \
+                index=pair*s->bins+center+(a<=b?k:-k); mirror=pair*s->bins+center-k; \
+                if (raw[index]<0 || (a==b && k && raw[mirror]<0)) return 2; \
+                if (raw[index]==INT64_MAX || stats[1]==INT64_MAX || \
+                    (a==b && k && raw[mirror]==INT64_MAX)) return 1; \
+            } \
+            if (filtered) { \
+                if (autos[ai]<0 || (k && autos[am]<0)) return 2; \
+                if (autos[ai]==INT64_MAX || (k && autos[am]==INT64_MAX)) return 1; \
+            } \
+            if (pair>=0) { ++raw[index]; if (a==b && k) ++raw[mirror]; ++stats[1]; } \
+            if (filtered) { ++autos[ai]; if (k) ++autos[am]; } \
+        } \
+    } \
+    return 0; \
+}
+FUSED_LOOP(fused_six, (delta+3)/6)
+FUSED_LOOP(fused_seven_half, (4*delta+15)/30)
+FUSED_LOOP(fused_general, (2*delta*s->denominator+s->numerator)/(2*s->numerator))
+
+static PyObject *prepared_sweep(PyObject *self, PyObject *args) {
+    PyObject *capsule, *ticks, *labels, *keep, *result=NULL;
+    Py_buffer v[3]={{0}};
+    Py_ssize_t owned;
+    if (!PyArg_ParseTuple(args, "OOOOn", &capsule, &ticks, &labels, &keep, &owned)) return NULL;
+    Prepared *s=PyCapsule_GetPointer(capsule, "phy.prepared_sweep");
+    if (!s) return NULL;
+    if (s->busy) { PyErr_SetString(PyExc_RuntimeError, "Prepared sweep already running."); return NULL; }
+    if (!int64_buffer(ticks, &v[0], 1, 0) || !int64_buffer(labels, &v[1], 1, 0) ||
+        PyObject_GetBuffer(keep, &v[2], PyBUF_FORMAT|PyBUF_C_CONTIGUOUS)<0) goto done;
+    Py_ssize_t n=v[0].shape[0];
+    if (owned<0 || owned>n || v[1].shape[0]!=n || v[2].ndim!=1 ||
+        v[2].itemsize!=1 || !v[2].format || strcmp(v[2].format,"B") ||
+        !v[2].shape || v[2].shape[0]!=n || v[2].len!=n || (n && !v[2].buf)) {
+        PyErr_SetString(PyExc_ValueError,"Invalid prepared input shapes or keep bytes."); goto done;
+    }
+    int64_t *t=v[0].buf, *u=v[1].buf;
+    unsigned char *flags=v[2].buf;
+    for (Py_ssize_t i=0;i<n;++i) {
+        if (t[i]<0 || (i && t[i]<t[i-1]) || u[i]<0 || u[i]>=s->units || flags[i]>1) {
+            PyErr_SetString(PyExc_ValueError,"Invalid prepared timestamps, labels or keep flags."); goto done;
+        }
+    }
+    int64_t stats[3]={0}; int error;
+    s->busy=1;
+    Py_BEGIN_ALLOW_THREADS
+    if (s->numerator==6 && s->denominator==1 && s->lag<=INT64_MAX-3)
+        error=fused_six(s,t,u,flags,n,owned,stats);
+    else if (s->numerator==15 && s->denominator==2)
+        error=fused_seven_half(s,t,u,flags,n,owned,stats);
+    else error=fused_general(s,t,u,flags,n,owned,stats);
+    Py_END_ALLOW_THREADS
+    s->busy=0;
+    if (error==1) PyErr_SetString(PyExc_OverflowError,"Prepared correlogram counts exceed int64.");
+    else if (error==2) PyErr_SetString(PyExc_ValueError,"Negative prepared counts.");
+    else result=Py_BuildValue("LLL",(long long)stats[0],(long long)stats[1],(long long)stats[2]);
+done:
+    for (int i=0;i<3;++i) if (v[i].obj) PyBuffer_Release(&v[i]);
+    return result;
+}
+
 static PyMethodDef methods[] = {
     {"sweep", sweep, METH_VARARGS, "Accumulate one bounded batch; errors may leave partial counts."},
+    {"_prepare", prepare, METH_VARARGS, "Private prepared-worker graph and output binding."},
+    {"_prepared_sweep", prepared_sweep, METH_VARARGS, "Private fused raw/dedup worker sweep."},
     {NULL, NULL, 0, NULL}
 };
 static struct PyModuleDef module = {PyModuleDef_HEAD_INIT, "_correlograms", NULL, -1, methods};

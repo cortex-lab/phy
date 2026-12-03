@@ -116,6 +116,7 @@ class PairAccumulator:
             raise ValueError('Nonnegative cluster IDs required.')
         self.pairs = np.unique(np.sort(pairs, axis=1), axis=0)
         self.units = np.unique(self.pairs)
+        self._identity_units = np.array_equal(self.units, np.arange(len(self.units)))
         self.batch_size, self.max_tail = int(batch_size), int(max_tail)
         self.max_pair_checks = int(max_pair_checks)
         if min(self.batch_size, self.max_tail, max_bytes, self.max_pair_checks) <= 0:
@@ -147,6 +148,14 @@ class PairAccumulator:
         self.adaptive_splits = self.kernel_calls = 0
         self.smallest_call_rows = None
 
+    def _dense_labels(self, labels):
+        if self._identity_units:
+            return labels.astype(np.int64, copy=False), (labels >= 0) & (labels < len(self.units))
+        dense = np.searchsorted(self.units, labels)
+        selected = dense < len(self.units)
+        selected[selected] &= self.units[dense[selected]] == labels[selected]
+        return dense, selected
+
     def seed_context(self, ticks, labels, cancel=None):
         """Reset temporal state without counting context or clearing totals.
 
@@ -161,9 +170,7 @@ class PairAccumulator:
             raise ValueError('Exact correlogram context exceeds row budget.')
         if len(ticks) and np.any(ticks[1:] < ticks[:-1]):
             raise ValueError('Context timestamps must be monotonic.')
-        dense = np.searchsorted(self.units, labels)
-        selected = dense < len(self.units)
-        selected[selected] &= self.units[dense[selected]] == labels[selected]
+        dense, selected = self._dense_labels(labels)
         if int(selected.sum()) > self.max_tail:
             raise ValueError('Exact correlogram context exceeds row budget.')
         new_ticks, new_labels = ticks[selected].copy(), dense[selected].copy()
@@ -197,13 +204,17 @@ class PairAccumulator:
         if not len(self.units):
             self.last_tick = end_tick
             return
-        dense = np.searchsorted(self.units, labels)
-        selected = dense < len(self.units)
-        selected[selected] &= self.units[dense[selected]] == labels[selected]
+        dense, selected = self._dense_labels(labels)
         ticks, dense = ticks[selected], dense[selected]
         tail_count = len(self.tail_ticks)
         times = np.concatenate((self.tail_ticks, ticks))
         clusters = np.concatenate((self.tail_labels, dense))
+        prepared = getattr(self, '_prepared', None)
+        flags = (
+            np.concatenate((self._tail_keep, self._incoming_keep[selected]))
+            if prepared is not None
+            else None
+        )
         final_start = int(np.searchsorted(times, end_tick - self.grid.max_lag))
         if len(times) - final_start > self.max_tail:
             raise ValueError('Exact correlogram lag window exceeds row budget.')
@@ -260,19 +271,25 @@ class PairAccumulator:
             owned = tail_count + begin - left
             piece_times, piece_clusters = times[left:right], clusters[left:right]
             if _native is not None and self.grid.denominator <= MAX_INT:
-                examined, kept = _native.sweep(
-                    piece_times,
-                    piece_clusters,
-                    self.lookup,
-                    self.counts,
-                    owned,
-                    self.grid.max_lag,
-                    self.grid.numerator,
-                    self.grid.denominator,
-                    self.exclusion,
-                    self.exclude_auto,
-                    self.exclude_cross,
-                )
+                if prepared is not None:
+                    examined, kept, dedup = _native._prepared_sweep(
+                        prepared, piece_times, piece_clusters, flags[left:right], owned
+                    )
+                    self.dedup_examined += dedup
+                else:
+                    examined, kept = _native.sweep(
+                        piece_times,
+                        piece_clusters,
+                        self.lookup,
+                        self.counts,
+                        owned,
+                        self.grid.max_lag,
+                        self.grid.numerator,
+                        self.grid.denominator,
+                        self.exclusion,
+                        self.exclude_auto,
+                        self.exclude_cross,
+                    )
                 _check_cancel(cancel)
                 self.examined += examined
                 self.kept += kept
@@ -287,6 +304,8 @@ class PairAccumulator:
         self.adaptive_splits += max(0, len(pieces) - 1)
         self.tail_ticks = times[final_start:].copy()
         self.tail_labels = clusters[final_start:].copy()
+        if prepared is not None:
+            self._tail_keep = flags[final_start:].copy()
         self.last_tick = end_tick
 
     def _feed_numpy(self, times, clusters, tail_count, cancel):
@@ -326,6 +345,70 @@ class PairAccumulator:
         if index < 0:
             raise KeyError((left, right))
         return self.counts[index, ::-1] if left > right else self.counts[index]
+
+
+class _PreparedPairAccumulator(PairAccumulator):
+    """Private native worker counter over a certified, immutable keep bitmap.
+
+    Uses the same whole-call admission, ownership and cancellation as the ordinary
+    accumulator. The native state copies its checked graph and pins both output
+    tables, then validates each input and every touched counter on each call.
+    The resource plan reserves both lookup copies and retained flag scratch.
+    """
+
+    def __init__(self, grid, pairs, auto_counts, **kwargs):
+        super().__init__(grid, pairs, **kwargs)
+        required = (
+            self.counts.nbytes
+            + np.asarray(auto_counts).nbytes
+            + 2 * self.lookup.nbytes
+            + (self.batch_size + self.max_tail) * 128
+        )
+        if required > kwargs.get('max_bytes', 536870912):
+            raise ValueError('Prepared tables and scratch exceed memory budget.')
+        if self.exclude_auto or self.exclude_cross:
+            raise ValueError('Prepared worker requires unexcluded raw counting.')
+        self._prepared = _native._prepare(
+            self.lookup,
+            self.counts,
+            auto_counts,
+            grid.max_lag,
+            grid.numerator,
+            grid.denominator,
+        )
+        self._tail_keep = np.empty(0, dtype=np.uint8)
+        self._incoming_keep = None
+        self.dedup_examined = 0
+
+    def _flags(self, keep, rows, limit):
+        if rows > limit:
+            raise ValueError('Prepared keep rows exceed planned row budget.')
+        flags = np.asarray(keep)
+        if (
+            flags.shape != (rows,)
+            or flags.dtype.kind not in 'bui'
+            or np.any((flags < 0) | (flags > 1))
+        ):
+            raise ValueError('Prepared keep flags must be matching boolean bytes.')
+        return flags.astype(np.uint8, copy=False)
+
+    def seed_context(self, ticks, labels, keep, cancel=None):
+        flags = self._flags(keep, len(ticks), self.max_tail)
+        labels = np.asarray(labels)
+        if labels.shape != (len(ticks),) or labels.dtype.kind not in 'iu':
+            raise ValueError('Integer cluster labels must match timestamps.')
+        new_flags = flags[np.isin(labels, self.units)].copy()
+        super().seed_context(ticks, labels, cancel)
+        self._tail_keep = new_flags
+
+    begin_owned_range = seed_context
+
+    def feed(self, ticks, labels, keep, cancel=None):
+        self._incoming_keep = self._flags(keep, len(ticks), self.batch_size)
+        try:
+            super().feed(ticks, labels, cancel)
+        finally:
+            self._incoming_keep = None
 
 
 class DuplicateFilter:

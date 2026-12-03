@@ -174,6 +174,8 @@ def plan_preparation(
         else component_rows
     )
     histogram = (len(pairs) + units) * grid.n_bins * 8 if grid is not None else 0
+    # Python lookup + immutable native copy in prepared workers. The common
+    # row scratch/tail reservation also covers their one-byte keep flags.
     lookup = units * units * 16 + (len(pairs) + units) * 256
     worker_fixed = (
         common

@@ -13,6 +13,9 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Speed up CPU correlogram preparation by counting raw and deduplicated ACGs
+  together, reusing a validated native pair lookup, and writing/reducing bounded
+  histogram blocks. Preserve exact counts, resource limits and the NumPy fallback.
 - Add `--workers` (default 1) to RP and correlogram summary builders and forward it
   from `prepare-large`, with total memory, temporary-disk and artifact admission.
   Automatically subdivide overcomparison batches while preserving exact counts;

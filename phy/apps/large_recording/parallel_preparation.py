@@ -23,7 +23,14 @@ import numpy as np
 
 from .correlograms import PairAccumulator, checked_add
 from .preparation_resources import check_cancel, plan_preparation
-from .preparation_worker import PinnedArrays, digest_file, process_usage, receive, signature
+from .preparation_worker import (
+    PinnedArrays,
+    digest_file,
+    histogram_blocks,
+    process_usage,
+    receive,
+    signature,
+)
 
 PACKED = np.dtype([('tick', '<i8'), ('unit', '<i8'), ('amplitude', '<f8'), ('row', '<u8')])
 ALGORITHM = 'amplitude-priority-complete-components-round-0.3ms-v1'
@@ -756,14 +763,16 @@ class PreparationContext:
             digest = hashlib.sha256()
             with path.open('rb') as stream:
                 for counts in (raw.counts, autos.counts):
-                    for row in counts:
+                    for block in histogram_blocks(counts, p.histogram_bytes):
                         check_cancel(self.cancel)
-                        payload = stream.read(row.nbytes)
+                        payload = stream.read(block.nbytes)
                         digest.update(payload)
-                        values = np.frombuffer(payload, dtype='<i8')
-                        if values.shape != row.shape or np.any(values < 0):
+                        if len(payload) != block.nbytes:
                             raise ValueError('Invalid final worker histogram.')
-                        checked_add(row, values)
+                        values = np.frombuffer(payload, dtype='<i8')
+                        if np.any(values < 0):
+                            raise ValueError('Invalid final worker histogram.')
+                        checked_add(block, values.reshape(block.shape))
             if digest.hexdigest() != final[2]:
                 raise ValueError('CCG final result hash mismatch; discard reduction.')
             self.stats.setdefault('workers', []).append(final[4])

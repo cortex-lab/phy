@@ -21,6 +21,18 @@ def signature(stat):
     return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
+def histogram_blocks(counts, histogram_bytes):
+    """Views for bounded serialization/reduction, within existing scratch admission.
+
+    Even four simultaneous block-sized temporaries fit H/8 plus the reserved
+    per-grid row scratch. Never make a full histogram transport copy.
+    """
+    row_bytes = counts.shape[1] * counts.dtype.itemsize
+    rows = max(1, min(1048576, histogram_bytes // 64) // row_bytes)
+    for start in range(0, len(counts), rows):
+        yield counts[start : start + rows]
+
+
 def send(stream, value):
     raw = pickle.dumps(value, protocol=5)
     stream.write(struct.pack('<Q', len(raw)))
@@ -223,21 +235,33 @@ def _rp(config, receive_task, emit):
 
 
 def _ccg(config, receive_task, emit):
-    from _phy_preparation.correlograms import CorrelogramGrid, PairAccumulator
+    from _phy_preparation.correlograms import (
+        CorrelogramGrid,
+        PairAccumulator,
+        _native,
+        _PreparedPairAccumulator,
+    )
 
     arrays = PinnedArrays(config['descriptors'])
     grid = CorrelogramGrid(**config['grid'])
-    raw = PairAccumulator(
+    units = np.asarray(config['units'], dtype=np.int64)
+    auto_counts = np.zeros((len(units), grid.n_bins), dtype=np.int64)
+    fused = (
+        _native is not None
+        and hasattr(_native, '_prepare')
+        and np.array_equal(np.unique(config['pairs']), units)
+    )
+    raw_class = _PreparedPairAccumulator if fused else PairAccumulator
+    raw = raw_class(
         grid,
         config['pairs'],
         batch_size=config['batch_size'],
         max_tail=config['tail_rows'],
         max_bytes=config['memory_bytes'],
+        **({'auto_counts': auto_counts} if fused else {}),
     )
-    units = np.asarray(config['units'], dtype=np.int64)
     # One cumulative dedup table; unit accumulators are views into its rows.
     # Grouping avoids comparing kept spikes from unrelated original units.
-    auto_counts = np.zeros((len(units), grid.n_bins), dtype=np.int64)
     autos = {
         int(unit): PairAccumulator(
             grid,
@@ -248,7 +272,7 @@ def _ccg(config, receive_task, emit):
             max_bytes=config['memory_bytes'],
         )
         for index, unit in enumerate(units)
-        if int(unit) in config['ready_units']
+        if not fused and int(unit) in config['ready_units']
     }
     empty = np.empty(0, dtype=np.int64)
 
@@ -318,9 +342,12 @@ def _ccg(config, receive_task, emit):
             raise ValueError('Exact CCG context exceeds admitted row budget.')
         ticks = arrays.read('spike_times.npy', lo, start).astype(np.int64, copy=False)
         labels = arrays.read('spike_clusters.npy', lo, start)
-        raw.seed_context(ticks, labels)
         mask = kept(lo, start, labels)
-        grouped(ticks[mask], labels[mask], seed=True)
+        if fused:
+            raw.seed_context(ticks, labels, mask)
+        else:
+            raw.seed_context(ticks, labels)
+            grouped(ticks[mask], labels[mask], seed=True)
         previous = first
         digest = hashlib.sha256()
         for a in range(start, stop, config['batch_size']):
@@ -335,11 +362,14 @@ def _ccg(config, receive_task, emit):
             ):
                 raise ValueError('Invalid chronological CCG source.')
             previous = int(ticks[-1])
-            raw.feed(ticks, labels)
             mask = kept(a, b, labels)
-            expire(int(ticks[0]))
-            grouped(ticks[mask], labels[mask])
-            expire(previous)
+            if fused:
+                raw.feed(ticks, labels, mask)
+            else:
+                raw.feed(ticks, labels)
+                expire(int(ticks[0]))
+                grouped(ticks[mask], labels[mask])
+                expire(previous)
             digest.update(ticks.tobytes())
             digest.update(labels.tobytes())
         arrays.check()
@@ -353,10 +383,12 @@ def _ccg(config, receive_task, emit):
         raise ValueError('Certified bitmap changed during counting.')
     path = Path(config['directory']) / f'ccg-{config["worker"]}.bin'
     with path.open('wb') as stream:
+        histogram_bytes = raw.counts.nbytes + auto_counts.nbytes
         for counts in (raw.counts, auto_counts):
-            # Bound serialization scratch to one row, never copy full H.
-            for row in counts:
-                stream.write(row.astype('<i8', copy=False).tobytes())
+            for block in histogram_blocks(counts, histogram_bytes):
+                if np.any(block < 0):
+                    raise ValueError('Negative CCG counts before publication.')
+                stream.write(block.astype('<i8', copy=False).tobytes())
         stream.flush()
         os.fsync(stream.fileno())
     emit(
@@ -370,7 +402,10 @@ def _ccg(config, receive_task, emit):
                 + sum(a.adaptive_splits for a in autos.values()),
                 'kernel_calls': raw.kernel_calls + sum(a.kernel_calls for a in autos.values()),
                 'raw_examined': raw.examined,
-                'dedup_examined': sum(a.examined for a in autos.values()),
+                'dedup_examined': (
+                    raw.dedup_examined if fused else sum(a.examined for a in autos.values())
+                ),
+                'fused': fused,
                 'smallest_call_rows': raw.smallest_call_rows,
                 'usage': process_usage(),
                 'source_bytes_read': arrays.bytes_read,
