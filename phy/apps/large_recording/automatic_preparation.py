@@ -40,21 +40,29 @@ def available_resources():
     except (OSError, KeyError, ValueError):
         with suppress(AttributeError, OSError, ValueError):
             memory = os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+    unknown_limit = False
     for path in _cgroups():
         try:
             limit = (path / 'memory.max').read_text().strip()
             if limit != 'max':
                 remaining = max(1, int(limit) - int((path / 'memory.current').read_text()))
                 memory = min(memory, remaining) if memory is not None else remaining
+        except FileNotFoundError:
+            # The v2 root and groups without an enabled memory controller have
+            # no local limit file; ancestor limits are still inspected.
+            unknown_limit |= path.is_dir() and not (path / 'cgroup.controllers').exists()
         except (OSError, ValueError):
-            pass
+            # Legacy or unreadable controller hierarchies cannot establish that
+            # host MemAvailable is available to this process. Keep the serial
+            # 512 MiB fallback instead of sizing workers from the host's RAM.
+            unknown_limit |= path.is_dir()
         try:
             quota, period = (path / 'cpu.max').read_text().split()
             if quota != 'max':
                 cpus = min(cpus, max(1, int(quota) // int(period)))
         except (OSError, ValueError, ZeroDivisionError):
             pass
-    return max(1, cpus), memory
+    return max(1, cpus), None if unknown_limit else memory
 
 
 def defaults(path, *, workers=None, memory_bytes=None, temp_bytes=None, rows=None):

@@ -244,8 +244,8 @@ keeps an explicit worker count: larger counts may require a larger
 `--memory-bytes` (or the corresponding `prepare-large` memory option). Read the
 preflight requirement before increasing workers; 512 MiB does not fit every
 multiworker graph. Automatic CLI memory is capped at one eighth of currently
-available RAM, up to 8 GiB; unknown available memory uses a conservative 512 MiB
-cap. These allocation budgets are not process-RSS limits. Python builder APIs
+available RAM, up to 8 GiB; unknown available memory or unreadable/legacy
+container memory limits use a conservative 512 MiB cap. These allocation budgets are not process-RSS limits. Python builder APIs
 retain their existing explicit defaults; this automatic policy applies to the CLI.
 
 For CCG preparation with `N` source spikes, the temporary keep bitmap occupies

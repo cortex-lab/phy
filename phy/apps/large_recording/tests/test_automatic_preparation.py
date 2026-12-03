@@ -112,3 +112,17 @@ def test_cgroup_limits_constrain_host_resources(tmp_path, monkeypatch):
     settings = automatic.defaults(tmp_path)
     assert settings['workers'] == 1
     assert settings['memory_bytes'] <= 3 * automatic.GIB // 32
+
+
+def test_unreadable_or_legacy_controller_does_not_use_host_ram(tmp_path, monkeypatch):
+    monkeypatch.setattr(automatic, '_cgroups', lambda: iter([tmp_path]))
+    assert automatic.available_resources()[1] is None
+    settings = automatic.defaults(tmp_path)
+    assert settings['workers'] == 1
+    assert settings['memory_bytes'] == automatic.GIB // 2
+
+
+def test_v2_root_without_local_limit_preserves_available_memory(tmp_path, monkeypatch):
+    (tmp_path / 'cgroup.controllers').write_text('cpu memory pids')
+    monkeypatch.setattr(automatic, '_cgroups', lambda: iter([tmp_path]))
+    assert automatic.available_resources()[1] is not None
