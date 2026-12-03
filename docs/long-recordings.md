@@ -217,12 +217,20 @@ phy build-correlogram-summaries /data/bounded
 Preparation stores raw autocorrelograms (ACGs), amplitude-deduplicated original-unit
 ACGs, and raw cross-correlograms (CCGs) for a bounded candidate graph. It does not
 prepare every possible pair. The default is 50 neighbors per unit, at most
-100,000 pairs, a 2 GiB artifact budget and 512 MiB working-memory budget.
+100,000 pairs and a 2 GiB artifact budget. The CLI chooses working-memory and
+temporary-disk budgets automatically unless you specify them.
 `prepare-large` exposes `--correlogram-neighbors`, `--correlogram-max-pairs`,
 `--correlogram-max-bytes` and `--correlogram-memory-bytes`; the standalone builder
 uses `--neighbors`, `--max-pairs`, `--max-bytes` and `--memory-bytes`.
-Both summary builders accept `--workers 1` through `--workers 32` (default `1`).
-`prepare-large --workers` forwards that count to enabled RP and correlogram phases.
+Without extra options, both summary-builder commands aim for **four workers** on
+large recordings. The CLI uses CPU affinity and Linux cgroup v2 limits, reserves
+2 GiB of allocation room per automatic worker, and uses one worker below two million
+source spikes. Smaller CPU or memory allowances reduce the automatic worker count.
+Explicit `--workers 1` through `--workers 32` overrides that choice.
+`prepare-large` uses the same automatic policy and forwards the selected count to
+enabled RP and correlogram phases. It reads the usual `spike_times.npy` header to
+recognize small recordings; if that optional probe is unavailable it uses the host
+resource limits. It reports the chosen workers and budgets before preparation.
 The phases run sequentially; when both are requested they share preparation and
 complete-chain duplicate decisions. Counts remain exact across worker counts.
 Batches exceeding the comparison-work limit are automatically subdivided without
@@ -232,10 +240,13 @@ completed bounded package remains usable.
 
 Preflight admits the total planned memory across the coordinator, workers,
 queues and scratch, and checks temporary disk and output bytes separately. It
-keeps the explicit worker count: larger counts may require a larger
+keeps an explicit worker count: larger counts may require a larger
 `--memory-bytes` (or the corresponding `prepare-large` memory option). Read the
 preflight requirement before increasing workers; 512 MiB does not fit every
-multiworker graph. These allocation budgets are not process-RSS limits.
+multiworker graph. Automatic CLI memory is capped at one eighth of currently
+available RAM, up to 8 GiB; unknown available memory uses a conservative 512 MiB
+cap. These allocation budgets are not process-RSS limits. Python builder APIs
+retain their existing explicit defaults; this automatic policy applies to the CLI.
 
 For CCG preparation with `N` source spikes, the temporary keep bitmap occupies
 `ceil(N / 8)` bytes, plus bounded cache/metadata. Each worker retains one persistent
@@ -243,7 +254,10 @@ histogram of `H = (candidate pairs + units) × lag bins × 8` bytes, rather than
 histogram per task. Admission includes these histograms, result files, reduction
 and scratch. `--temp-bytes` on either standalone builder, or
 `--preparation-temp-bytes` on `prepare-large`, controls total temporary disk
-(default 2 GiB), separately from the artifact cap. Use representative local runs
+separately from the artifact cap. By default the CLI permits up to one quarter of
+free space on the output filesystem, capped at 8 GiB. This is a cap, not a
+preallocation. Exact graph/source preflight and free-space checks still run before
+counting and may refuse a job that cannot fit. Use representative local runs
 to compare worker counts; no speedup or worker count is guaranteed.
 
 The **Toggle full recording** action in Sampled Correlogram View enables exact
@@ -373,8 +387,10 @@ and ETA when a total is known. Ctrl-C cancels the operation; a partially written
 sorting or index is not published. An already completed row snapshot can remain
 available if subsequent index construction is cancelled.
 
-These four CLI commands accept `--workers 1` through `--workers 32` (default
-`1`). For example, add `--workers 4` to try parallel file hashing, summary
+These four CLI commands accept `--workers 1` through `--workers 32`.
+`prepare-large` chooses automatically as described above; the standalone
+summary-store, amplitude-index and replay commands retain a default of one worker.
+For example, add `--workers 4` to those commands to try parallel file hashing, summary
 accumulation, row packing, and independent per-unit index construction. Work
 queues are bounded, and configured scratch budgets are shared across workers.
 More workers can help large workloads on fast storage but can slow smaller

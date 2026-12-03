@@ -209,7 +209,9 @@ def cli_template_describe(ctx, params_path, allow_python_execution=False):
 @click.option('--seed', type=click.IntRange(min=0), default=0)
 @click.option('--bin-seconds', type=click.FloatRange(min=0, min_open=True), default=3600.0)
 @click.option('--batch-size', type=click.IntRange(min=1), default=100000)
-@click.option('--workers', type=click.IntRange(min=1, max=32), default=1, show_default=True)
+@click.option(
+    '--workers', type=click.IntRange(min=1, max=32), help='Automatic by default, up to 4 workers.'
+)
 @click.option(
     '--window-policy',
     type=click.Choice(['auto', 'producer', 'generated']),
@@ -227,7 +229,7 @@ def cli_template_describe(ctx, params_path, allow_python_execution=False):
 @click.option(
     '--rp-summary-memory-bytes',
     type=click.IntRange(min=1),
-    default=DEFAULT_RP_MEMORY_BYTES,
+    default=None,
     show_default=True,
     help='Memory budget for exact RP summary construction.',
 )
@@ -239,7 +241,11 @@ def cli_template_describe(ctx, params_path, allow_python_execution=False):
     help='Prepare exact full-recording ACGs and candidate CCGs.',
 )
 @click.option('--correlogram-max-bytes', type=click.IntRange(min=1), default=2147483648)
-@click.option('--correlogram-memory-bytes', type=click.IntRange(min=1), default=536870912)
+@click.option(
+    '--correlogram-memory-bytes',
+    type=click.IntRange(min=1),
+    help='Automatic memory budget unless specified.',
+)
 @click.option('--correlogram-max-pairs', type=click.IntRange(min=1), default=100000)
 @click.option('--correlogram-neighbors', type=click.IntRange(min=0, max=100), default=50)
 @click.option(
@@ -250,8 +256,8 @@ def cli_template_describe(ctx, params_path, allow_python_execution=False):
 @click.option(
     '--preparation-temp-bytes',
     type=click.IntRange(min=1),
-    default=2147483648,
-    help='Temporary disk budget for optional RP/correlogram preparation.',
+    default=None,
+    help='Automatic temporary disk budget for optional RP/correlogram preparation.',
 )
 @click.option('--selected-parent-history-max-bytes', type=click.IntRange(min=1), default=67108864)
 def cli_prepare_large(params_path, output_dir, valid_intervals=None, **kwargs):
@@ -268,6 +274,16 @@ def cli_prepare_large(params_path, output_dir, valid_intervals=None, **kwargs):
     from .large_recording.progress import ProgressReporter
 
     try:
+        from .large_recording.automatic_preparation import announce, for_prepare
+
+        for_prepare(params_path, output_dir, kwargs)
+        announce(
+            {
+                'workers': kwargs['workers'],
+                'memory_bytes': kwargs['correlogram_memory_bytes'],
+                'temp_bytes': kwargs['preparation_temp_bytes'],
+            }
+        )
         intervals = np.load(valid_intervals, allow_pickle=False) if valid_intervals else None
         with ProgressReporter() as progress:
             output = prepare_large(
@@ -295,14 +311,18 @@ def cli_prepare_large(params_path, output_dir, valid_intervals=None, **kwargs):
 @click.argument('bounded-dir', type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option('--source-dir', type=click.Path(exists=True, path_type=Path))
 @click.option('--max-bytes', type=click.IntRange(min=1), default=DEFAULT_RP_MAX_BYTES)
-@click.option('--memory-bytes', type=click.IntRange(min=1), default=DEFAULT_RP_MEMORY_BYTES)
+@click.option(
+    '--memory-bytes', type=click.IntRange(min=1), help='Automatic memory budget unless specified.'
+)
 @click.option('--batch-size', type=click.IntRange(min=1), default=100000)
-@click.option('--workers', type=click.IntRange(min=1, max=32), default=1, show_default=True)
+@click.option(
+    '--workers', type=click.IntRange(min=1, max=32), help='Automatic by default, up to 4 workers.'
+)
 @click.option(
     '--temp-bytes',
     type=click.IntRange(min=1),
-    default=2147483648,
-    help='Total temporary preparation disk budget, separate from the artifact budget.',
+    default=None,
+    help='Automatic total temporary preparation disk budget, separate from the artifact budget.',
 )
 def cli_build_rp_summaries(bounded_dir, **kwargs):
     """Prepare optional exact RP counts for the original units of a bounded package."""
@@ -310,6 +330,13 @@ def cli_build_rp_summaries(bounded_dir, **kwargs):
     from .large_recording.refractory_store import build_refractory_summaries
 
     try:
+        from .large_recording.automatic_preparation import announce, for_package
+
+        settings = for_package(
+            bounded_dir, **{key: kwargs[key] for key in ('workers', 'memory_bytes', 'temp_bytes')}
+        )
+        kwargs.update(settings)
+        announce(settings)
         with ProgressReporter() as progress:
             output = build_refractory_summaries(
                 bounded_dir, cancel=progress.check_cancelled, progress=progress, **kwargs
@@ -325,16 +352,20 @@ def cli_build_rp_summaries(bounded_dir, **kwargs):
 @click.argument('bounded-dir', type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option('--source-dir', type=click.Path(exists=True, path_type=Path))
 @click.option('--max-bytes', type=click.IntRange(min=1), default=2147483648)
-@click.option('--memory-bytes', type=click.IntRange(min=1), default=536870912)
+@click.option(
+    '--memory-bytes', type=click.IntRange(min=1), help='Automatic memory budget unless specified.'
+)
 @click.option('--max-pairs', type=click.IntRange(min=1), default=100000)
 @click.option('--neighbors', type=click.IntRange(min=0, max=100), default=50)
 @click.option('--batch-size', type=click.IntRange(min=1), default=100000)
-@click.option('--workers', type=click.IntRange(min=1, max=32), default=1, show_default=True)
+@click.option(
+    '--workers', type=click.IntRange(min=1, max=32), help='Automatic by default, up to 4 workers.'
+)
 @click.option(
     '--temp-bytes',
     type=click.IntRange(min=1),
-    default=2147483648,
-    help='Total temporary preparation disk budget, separate from the artifact budget.',
+    default=None,
+    help='Automatic total temporary preparation disk budget, separate from the artifact budget.',
 )
 def cli_build_correlogram_summaries(bounded_dir, **kwargs):
     """Prepare optional full-recording ACGs and candidate-pair CCGs."""
@@ -342,6 +373,13 @@ def cli_build_correlogram_summaries(bounded_dir, **kwargs):
     from .large_recording.progress import ProgressReporter
 
     try:
+        from .large_recording.automatic_preparation import announce, for_package
+
+        settings = for_package(
+            bounded_dir, **{key: kwargs[key] for key in ('workers', 'memory_bytes', 'temp_bytes')}
+        )
+        kwargs.update(settings)
+        announce(settings)
         with ProgressReporter() as progress:
             output = build_correlogram_store(
                 bounded_dir, cancel=progress.check_cancelled, progress=progress, **kwargs

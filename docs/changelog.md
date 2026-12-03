@@ -13,10 +13,14 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Preparation commands automatically choose up to four workers for large recordings,
+  with memory and temporary-disk caps based on available resources. Small jobs stay
+  serial, constrained hosts use fewer workers, and explicit resource options remain
+  authoritative. The selected settings are reported before preparation.
 - Speed up CPU correlogram preparation by counting raw and deduplicated ACGs
   together, reusing a validated native pair lookup, and writing/reducing bounded
   histogram blocks. Preserve exact counts, resource limits and the NumPy fallback.
-- Add `--workers` (default 1) to RP and correlogram summary builders and forward it
+- Add explicit `--workers` overrides to RP and correlogram summary builders and forward them
   from `prepare-large`, with total memory, temporary-disk and artifact admission.
   Automatically subdivide overcomparison batches while preserving exact counts;
   larger explicit worker counts may require larger memory budgets.
