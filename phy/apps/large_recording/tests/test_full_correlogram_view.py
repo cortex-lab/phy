@@ -160,3 +160,132 @@ def test_legacy_saved_grid_requires_explicit_choice_and_brightness_is_display_on
         assert service.requests[-1][1]['allow_incompatible']
     finally:
         gui.close()
+
+
+@pytest.mark.parametrize('width,window', [(0.0002, 0.001), (0.00025, 0.001), (0.00017, 0.0013)])
+def test_bulk_centered_geometry_matches_physical_rectangles(qtbot, monkeypatch, width, window):
+    from phylib.utils import Bunch
+    from phylib.utils.geometry import range_transform
+
+    from phy.apps.large_recording.correlograms import CorrelogramGrid
+
+    service = Service()
+    view = SampledCorrelogramView(correlograms=sampled, sample_rate=30000, full_service=service)
+    view.bin_size, view.window_size = width, window
+    grid = CorrelogramGrid(30000, width, window)
+    counts = np.arange(grid.n_bins, dtype=float) / 3
+    bounds = (-window / 2, 0, window / 2, 10)
+    view._centered_batch = [
+        Bunch(
+            correlogram=counts,
+            data_bounds=bounds,
+            color=np.array([0.3, 0.5, 0.7, 1]),
+            pair_index=(1, 0),
+        )
+    ]
+    uploads = []
+    monkeypatch.setattr(
+        view.canvas, 'update_visual', lambda visual, **kwargs: uploads.append(kwargs)
+    )
+    try:
+        view._upload_centered()
+        upload = uploads[-1]
+        expected = []
+        centers = [(k - grid.half_bins) * width for k in range(grid.n_bins)]
+        for k, height in enumerate(counts):
+            left = -window / 2 if k == 0 else (centers[k - 1] + centers[k]) / 2
+            right = window / 2 if k == len(counts) - 1 else (centers[k] + centers[k + 1]) / 2
+            left, right = np.clip([left, right], -window / 2, window / 2)
+            expected.extend(
+                [
+                    (left, 0),
+                    (right, 0),
+                    (right, height),
+                    (left, 0),
+                    (right, height),
+                    (left, height),
+                ]
+            )
+        expected = range_transform(
+            np.array([bounds]), np.array([[-1, -1, 1, 1]]), np.array(expected)
+        )
+        np.testing.assert_array_equal(upload['pos'], expected.astype(np.float32))
+        np.testing.assert_array_equal(upload['box_index'], np.tile([1, 0], (6 * grid.n_bins, 1)))
+        assert 'data_bounds' not in upload
+        cached = view._centered_layout
+        before = counts.copy()
+        view._upload_centered()
+        assert view._centered_layout is cached
+        np.testing.assert_array_equal(counts, before)
+        view.bin_size *= 1.1
+        view._upload_centered()
+        assert view._centered_layout is not cached
+        view._centered_batch = []
+        view.full_visual.n_vertices = 123
+        view._upload_centered()
+        assert view._centered_layout is None and view.full_visual.n_vertices == 0
+    finally:
+        view.canvas.close()
+
+
+def test_full_frame_clears_previous_sampled_lines_and_legacy_bars(qtbot, tmp_path):
+    gui = GUI(config_dir=tmp_path / 'config')
+    qtbot.addWidget(gui)
+    service = Service()
+    view = SampledCorrelogramView(correlograms=sampled, sample_rate=30000, full_service=service)
+    try:
+        view.attach(gui)
+        view.cluster_ids = [7]
+        view.plot()
+        assert view.line_visual.n_vertices > 0 and view.correlogram_visual.n_vertices > 0
+        service.results[7, 7] = {'status': 'full', 'counts': np.ones(501, dtype=np.int64)}
+        view.plot()
+        assert view.full_visual.n_vertices == 501 * 6
+        assert view.line_visual.n_vertices == view.correlogram_visual.n_vertices == 0
+    finally:
+        gui.close()
+
+
+def test_duplicate_full_receipts_skip_draw_only_for_same_immutable_generation(
+    qtbot, tmp_path, monkeypatch
+):
+    gui = GUI(config_dir=tmp_path / 'config')
+    qtbot.addWidget(gui)
+    service = Service()
+    service._generation = 3
+    counts = np.ones(501, dtype=np.int64)
+    counts.flags.writeable = False
+    service.results[7, 7] = {
+        'status': 'full',
+        'counts': counts,
+        'evidence_key': 'verified-cell',
+        'artifact_stamp': 'epoch-1',
+    }
+    view = SampledCorrelogramView(correlograms=sampled, sample_rate=30000, full_service=service)
+    try:
+        view.attach(gui)
+        view.cluster_ids = [7]
+        view.plot()
+        draws = []
+        monkeypatch.setattr(view, 'plot', lambda: draws.append(True))
+        view._full_changed()
+        assert not draws
+        service.message = 'updated status only'
+        view._full_changed()
+        assert not draws and 'updated status only' in view.status
+        service._generation += 1
+        view._full_changed()
+        assert len(draws) == 1
+        service._generation -= 1
+        service.results[7, 7]['artifact_stamp'] = 'epoch-2'
+        view._full_changed()
+        assert len(draws) == 2
+        service.results[7, 7]['artifact_stamp'] = 'epoch-1'
+        service.results[7, 7]['counts'] = counts.copy()
+        view._full_changed()
+        assert len(draws) == 3
+        service.results.clear()
+        view._full_changed()
+        assert len(draws) == 4
+    finally:
+        gui.close()

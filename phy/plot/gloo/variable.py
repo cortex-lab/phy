@@ -325,6 +325,19 @@ class Attribute(Variable):
 
         # Whether this attribute is generic
         self._generic = False
+        self._owned_buffer = None
+        self._retired_buffers = []
+
+    def _retire_owned(self, replacement=None):
+        """Retain live owned GL objects until activation in their render context."""
+        owned = self._owned_buffer
+        if owned is None:
+            return
+        if isinstance(replacement, np.ndarray) and np.may_share_memory(owned, replacement):
+            return
+        if owned.handle >= 0:
+            self._retired_buffers.append(owned)
+        self._owned_buffer = None
 
     def set_data(self, data):
         """Assign new data to the variable (deferred operation)"""
@@ -333,12 +346,10 @@ class Attribute(Variable):
 
         # New vertex buffer
         if isinstance(data, (VertexBuffer, VertexArray)):
+            # Caller-supplied buffers are borrowed. An explicit view of our own
+            # allocation keeps its owner alive, including interleaved views.
+            self._retire_owned(data)
             self._data = data
-
-        # We already have a vertex buffer
-        # HACK: disable reusing the same buffer for now: fails if the data has not the same shape
-        # elif isinstance(self._data, (VertexBuffer, VertexArray)) and len(self._data) == len(data):
-        #    self._data[...] = data
 
         # Data is a tuple with size <= 4, we assume this designates a generate
         # vertex attribute.
@@ -348,6 +359,7 @@ class Attribute(Variable):
             and isinstance(data[0], (float, int))
         ):
             # Let numpy convert the data for us
+            self._retire_owned()
             _, _, dtype = gl_typeinfo[self._gtype]
             self._data = np.array(data).astype(dtype)
             self._generic = True
@@ -361,13 +373,27 @@ class Attribute(Variable):
             name, base, count = self.dtype
             data = np.asarray(data, dtype=base)  # NumPy 2.0 compatible
             data = data.ravel().view([(name, base, (count,))])
-            # WARNING : transform data with the right type
-            # data = np.array(data,copy=False)
-            self._data = data.view(VertexBuffer)
+            owned = self._owned_buffer
+            if owned is None or owned.dtype != data.dtype or len(owned) < len(data):
+                self._retire_owned()
+                # Own the CPU copy too: deferred uploads must not depend on a
+                # caller mutating/releasing its input after this assignment.
+                owned = data.copy().view(VertexBuffer)
+                self._owned_buffer = owned
+            else:
+                owned[: len(data)] = data
+            # Logical attribute length follows the requested prefix, while GL
+            # storage retains just one high-water capacity for this attribute.
+            self._data = owned[: len(data)]
 
         self._generic = False
 
     def _activate(self):
+        # Never delete from set_data()/a destructor: neither guarantees the
+        # owning GL context is current. Unactivated replacements need no delete.
+        for buffer in self._retired_buffers:
+            buffer.delete()
+        self._retired_buffers.clear()
         if isinstance(self.data, (VertexBuffer, VertexArray)):
             self.data.activate()
             size, gtype, dtype = gl_typeinfo[self._gtype]

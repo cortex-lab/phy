@@ -72,6 +72,9 @@ def test_shortcuts_are_dock_scoped_and_independent(qtbot, tmp_path, auto_key):
         gui.add_view(other)
         with qtbot.waitExposed(gui):
             gui.show()
+        # attach() schedules a docking fix that can recreate the native child
+        # surface. Let that finish before establishing keyboard focus.
+        qtbot.waitUntil(lambda: not view._set_floating._timer.isActive())
         gui.activateWindow()
         qtbot.waitUntil(gui.isActiveWindow)
         qtbot.mouseClick(view.canvas, Qt.LeftButton, pos=QPoint(20, 20))

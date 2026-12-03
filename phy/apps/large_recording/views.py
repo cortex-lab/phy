@@ -53,6 +53,9 @@ class SampledCorrelogramView(CorrelogramView):
         self._full_enabled = True
         self._cell_states = {}
         self._sampled_data_cache = None
+        self._centered_batch = []
+        self._centered_layout = None
+        self._plotted_full_signature = None
         if full_service is not None and full_default:
             self.bin_size, self.window_size = 0.0002, 0.1
             if self._prepared_grid:
@@ -147,9 +150,38 @@ class SampledCorrelogramView(CorrelogramView):
         if self.cluster_ids:
             self.plot()
 
+    def _full_result_signature(self):
+        """Only authenticated immutable full receipts can suppress a duplicate draw."""
+        if self.full_service is None or not self.show_full or not self.cluster_ids:
+            return None
+        generation = getattr(self.full_service, '_generation', None)
+        if generation is None:
+            return None
+        keys = []
+        for i, a in enumerate(self.cluster_ids):
+            for b in self.cluster_ids[i:]:
+                result = self.full_service.results.get(
+                    (a, b), self.full_service.results.get((b, a), {})
+                )
+                counts = result.get('counts')
+                if (
+                    result.get('status') != 'full'
+                    or not result.get('evidence_key')
+                    or not result.get('artifact_stamp')
+                    or not isinstance(counts, np.ndarray)
+                    or counts.flags.writeable
+                ):
+                    return None
+                keys.append((result['evidence_key'], result['artifact_stamp']))
+        return generation, tuple(self.cluster_ids), tuple(keys)
+
     def _full_changed(self):
         if self._full_enabled and self.cluster_ids:
-            self.plot()
+            signature = self._full_result_signature()
+            if signature is not None and signature == self._plotted_full_signature:
+                self.update_status()
+            else:
+                self.plot()
 
     def _request_full(self):
         if self.full_service is not None:
@@ -238,33 +270,9 @@ class SampledCorrelogramView(CorrelogramView):
         if not getattr(bunch, 'centered', False) or self.full_service is None:
             super()._plot_pair(bunch)
         else:
-            # Geometry follows exact centered edges, including clipped outer bins.
-            counts = bunch.correlogram
-            centers = (np.arange(len(counts)) - len(counts) // 2) * self.bin_size
-            edges = np.clip(
-                np.r_[
-                    -self.window_size / 2, (centers[:-1] + centers[1:]) / 2, self.window_size / 2
-                ],
-                -self.window_size / 2,
-                self.window_size / 2,
-            )
-            vertices = np.stack(
-                (
-                    np.c_[edges[:-1], np.zeros(len(counts))],
-                    np.c_[edges[1:], np.zeros(len(counts))],
-                    np.c_[edges[1:], counts],
-                    np.c_[edges[:-1], np.zeros(len(counts))],
-                    np.c_[edges[1:], counts],
-                    np.c_[edges[:-1], counts],
-                ),
-                axis=1,
-            ).reshape(-1, 2)
-            self.full_visual.add_batch_data(
-                pos=vertices,
-                color=bunch.color,
-                data_bounds=bunch.data_bounds,
-                box_index=bunch.pair_index,
-            )
+            # Keep cell-sized metadata until one bulk upload; do not expand plot
+            # bounds and colors through the generic per-vertex batch accumulator.
+            self._centered_batch.append(bunch)
             if bunch.firing_rate is not None:
                 self.line_visual.add_batch_data(
                     pos=np.array(
@@ -282,14 +290,73 @@ class SampledCorrelogramView(CorrelogramView):
                     box_index=bunch.pair_index,
                 )
 
+    def _upload_centered(self):
+        """Normalize once per bin and upload through the existing patch visual.
+
+        Only static x coordinates and subplot indices survive the next frame.
+        Fresh positions/colors prevent queued GL uploads from sharing mutable
+        scientific buffers. One layout entry bounds retained cache memory.
+        """
+        bunches = self._centered_batch
+        if not bunches:
+            self.full_visual.n_vertices = 0
+            self._centered_layout = None
+            return
+        bins = len(bunches[0].correlogram)
+        pairs = tuple(b.pair_index for b in bunches)
+        key = self.bin_size, self.window_size, bins, pairs
+        if self._centered_layout is None or self._centered_layout[0] != key:
+            centers = (np.arange(bins) - bins // 2) * self.bin_size
+            edges = np.clip(
+                np.r_[
+                    -self.window_size / 2, (centers[:-1] + centers[1:]) / 2, self.window_size / 2
+                ],
+                -self.window_size / 2,
+                self.window_size / 2,
+            )
+            # Same arithmetic/order as Range's physical-to-NDC transform.
+            edges = (edges + self.window_size / 2) * (2 / self.window_size) - 1
+            x = np.stack(
+                (edges[:-1], edges[1:], edges[1:], edges[:-1], edges[1:], edges[:-1]), axis=1
+            ).astype(np.float32)
+            boxes = np.repeat(np.asarray(pairs, dtype=np.float32), 6 * bins, axis=0)
+            x.flags.writeable = boxes.flags.writeable = False
+            self._centered_layout = key, x, boxes
+        _, x, boxes = self._centered_layout
+        counts = np.asarray([b.correlogram for b in bunches])
+        maximum = np.asarray([b.data_bounds[3] for b in bunches])[:, None]
+        height = counts * (2 / maximum) - 1
+        positions = np.empty((len(bunches), bins, 6, 2), dtype=np.float32)
+        positions[..., 0] = x
+        positions[..., 1] = -1
+        for vertex in (2, 4, 5):
+            positions[:, :, vertex, 1] = height
+        colors = np.repeat(
+            np.asarray([b.color for b in bunches], dtype=np.float32), 6 * bins, axis=0
+        )
+        self.canvas.update_visual(
+            self.full_visual, pos=positions.reshape(-1, 2), color=colors, box_index=boxes
+        )
+
     def plot(self, **kwargs):
         if self.full_service is not None:
             self.zone_visual.reset_batch()
             self.full_visual.reset_batch()
+            self._centered_batch = []
         super().plot(**kwargs)
         if self.full_service is not None:
-            self.canvas.update_visual(self.zone_visual)
-            self.canvas.update_visual(self.full_visual)
+            # An empty batch otherwise leaves a previous sampled chance line or
+            # legacy histogram visible over the new full/centered frame.
+            for visual in (self.correlogram_visual, self.line_visual):
+                if not visual._acc.items:
+                    visual.n_vertices = 0
+            self._upload_centered()
+            self._plotted_full_signature = (
+                self._full_result_signature()
+                if len(self._centered_batch) == len(self.cluster_ids) ** 2
+                and all(b.full for b in self._centered_batch)
+                else None
+            )
             self.update_status()
 
     def _update_display_scale(self, *args, **kwargs):
@@ -477,6 +544,7 @@ class SampledCorrelogramView(CorrelogramView):
 
     def _get_correlograms_data(self):
         if self.full_service is not None and self.show_full and self.cluster_ids:
+            grid = CorrelogramGrid(self.sample_rate, self.bin_size, self.window_size)
             rows = []
             for a in self.cluster_ids:
                 row = []
@@ -488,7 +556,6 @@ class SampledCorrelogramView(CorrelogramView):
                     if result is None or result.get('status') != 'full':
                         break
                     value = result['counts']
-                    grid = CorrelogramGrid(self.sample_rate, self.bin_size, self.window_size)
                     if (
                         len(value) != grid.n_bins
                         or result.get('grid', grid.binding) != grid.binding

@@ -13,6 +13,13 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Reduce correlogram interaction latency with bulk centered geometry uploads,
+  reusable subplot coordinates and row colors. Clear sampled chance lines when
+  full cells replace them, and skip duplicate authenticated full redraws.
+- Reuse owned OpenGL attribute buffers across redraws and shorter selections;
+  retire replaced owned buffers in the render context. Preserve borrowed buffers
+  and stop vertex-buffer memory growth during repeated selections and curation updates.
+
 - Prepare compact near-zero correlogram corrections so covered D/Shift+D toggles
   avoid spike scans. Align sampled/full centered grids at a new 0.2 ms default,
   preserve legacy attachment grids, normalize drawing for integer sample spacing,
