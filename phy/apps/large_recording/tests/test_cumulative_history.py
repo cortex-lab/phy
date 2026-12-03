@@ -248,7 +248,8 @@ def test_v4_offline_ties_preserve_raw_amplitude_tokens_and_global_rows(tmp_path)
             session.record_restore_parents(103, [104, 105, 106], recursive=True)
             expressions = session.membership_snapshot([104, 105, 106])
         pairs = [(104, 104), (104, 105), (104, 106), (105, 105), (105, 106), (106, 106)]
-        counter = PairAccumulator(CorrelogramGrid(30000), pairs)
+        # This oracle deliberately covers legacy 0.25 ms attachment geometry.
+        counter = PairAccumulator(CorrelogramGrid(30000, 0.00025), pairs)
         for batch in batches:
             assignments = np.full(len(batch['spike_times.npy']), -1, dtype=np.int64)
             for unit, expression in expressions.items():

@@ -8,14 +8,79 @@ Never run timing variants concurrently. Run --help for the two explicit modes.
 import argparse
 import hashlib
 import json
+import os
 import platform
 import resource
 import shutil
 import sys
+from contextlib import nullcontext
 from pathlib import Path
+from threading import Event, Thread
 from time import perf_counter
 
 import numpy as np
+
+
+class UsageSampler:
+    """Optional Linux observed peaks; separate from uninstrumented timing trials."""
+
+    def __init__(self, context):
+        self.context, self.stop = context, Event()
+        self.samples, self.errors = [], []
+        self.thread = Thread(target=self.run, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        self.thread.join()
+        if self.errors:
+            raise RuntimeError(f'Resource sampler failed: {self.errors[0]}')
+
+    def run(self):
+        try:
+            while not self.stop.is_set():
+                pids = [os.getpid()] + [w.process.pid for w in tuple(self.context.workers)]
+                pss, present = 0, []
+                for pid in pids:
+                    try:
+                        raw = Path(f'/proc/{pid}/smaps_rollup').read_text()
+                    except (FileNotFoundError, ProcessLookupError):
+                        continue
+                    pss += (
+                        int(
+                            next(
+                                line.split()[1]
+                                for line in raw.splitlines()
+                                if line.startswith('Pss:')
+                            )
+                        )
+                        * 1024
+                    )
+                    present.append(pid)
+                logical = allocated = 0
+                for path in self.context.directory.rglob('*'):
+                    try:
+                        st = path.stat()
+                    except FileNotFoundError:
+                        continue
+                    if path.is_file():
+                        logical += st.st_size
+                        allocated += st.st_blocks * 512
+                self.samples.append(
+                    {
+                        'seconds': perf_counter(),
+                        'pids': present,
+                        'pss_bytes': pss,
+                        'scratch_logical_bytes': logical,
+                        'scratch_allocated_bytes': allocated,
+                    }
+                )
+                self.stop.wait(0.1)
+        except Exception as error:
+            self.errors.append(str(error))
 
 
 def digest(value):
@@ -182,30 +247,36 @@ def run(args):
             batch_size=args.batch_size,
             task_rows=args.task_rows,
         ) as context:
-            context.prepare_decisions(bitmap=True)
-            decisions_done = perf_counter()
-            rp = {}
-            for unit, result in context.counters():
-                rp[str(unit)] = {
-                    k: digest(v) if isinstance(v, np.ndarray) else v for k, v in result.items()
+            with UsageSampler(context) if args.sample_usage else nullcontext() as sampler:
+                context.prepare_decisions(bitmap=True)
+                decisions_done = perf_counter()
+                rp = {}
+                for unit, result in context.counters():
+                    rp[str(unit)] = {
+                        k: digest(v) if isinstance(v, np.ndarray) else v for k, v in result.items()
+                    }
+                count_started = perf_counter()
+                result = context.count()
+                count_done = perf_counter()
+                semantic = {
+                    'raw': digest(result.raw.counts),
+                    'near': digest(result.near_counts) if hasattr(result, 'near_counts') else None,
+                    'autos': {str(u): digest(a.pair(u, u)) for u, a in result.autos.items()},
+                    'unavailable': result.unavailable,
+                    'rp': rp,
                 }
-            count_started = perf_counter()
-            result = context.count()
-            count_done = perf_counter()
-            semantic = {
-                'raw': digest(result.raw.counts),
-                'near': digest(result.near_counts) if hasattr(result, 'near_counts') else None,
-                'autos': {str(u): digest(a.pair(u, u)) for u, a in result.autos.items()},
-                'unavailable': result.unavailable,
-                'rp': rp,
-            }
-            report.update(
-                decision_wall_seconds=decisions_done - started,
-                count_wall_seconds=count_done - count_started,
-                full_wall_seconds=count_done - started,
-                semantic=semantic,
-                stats=context.stats,
-            )
+                report.update(
+                    decision_wall_seconds=decisions_done - started,
+                    count_wall_seconds=count_done - count_started,
+                    full_wall_seconds=count_done - started,
+                    semantic=semantic,
+                    stats=context.stats,
+                )
+            if sampler is not None:
+                report['resource_samples'] = sampler.samples
+                report['resource_sample_scope'] = (
+                    'Linux /proc aggregate PSS and scratch at nominal 100ms; observed lower bounds, adds profiling overhead; not timing comparison'
+                )
     report['parent_peak_rss_bytes'] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
     report['fixture_stats_after'] = {n: signature(source / n) for n in before}
     assert report['fixture_stats_before'] == report['fixture_stats_after']
@@ -325,6 +396,7 @@ if __name__ == '__main__':
     measure.add_argument('--output', required=True, type=Path)
     measure.add_argument('--workers', type=int, default=1)
     measure.add_argument('--bin-size', type=float, default=0.0002)
+    measure.add_argument('--sample-usage', action='store_true')
     measure.add_argument('--memory-bytes', type=int, default=4 * 1024**3)
     measure.add_argument('--temp-bytes', type=int, default=4 * 1024**3)
     measure.add_argument('--batch-size', type=int, default=100000)
