@@ -758,11 +758,12 @@ class PreparationContext:
             max_tail=1,
             max_bytes=self.memory_bytes,
         )
+        near = np.zeros((len(raw.pairs), self.grid.near_bins), dtype=np.int64)
         for w, final in enumerate(finals):
             path = self.directory / f'ccg-{w}.bin'
             digest = hashlib.sha256()
             with path.open('rb') as stream:
-                for counts in (raw.counts, autos.counts):
+                for counts in (raw.counts, autos.counts, near):
                     for block in histogram_blocks(counts, p.histogram_bytes):
                         check_cancel(self.cancel)
                         payload = stream.read(block.nbytes)
@@ -789,6 +790,7 @@ class PreparationContext:
         views = {u: SimpleNamespace(pair=lambda a, b, u=u: autos.pair(u, u)) for u in ready}
         return SimpleNamespace(
             raw=raw,
+            near_counts=near,
             autos=views,
             unavailable={
                 u: self.statuses[u].get('message', 'Unavailable amplitudes')

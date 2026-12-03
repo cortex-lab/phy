@@ -6,14 +6,20 @@ import os
 import shutil
 import tempfile
 from contextlib import ExitStack, nullcontext
+from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
+from threading import Lock
+from weakref import WeakValueDictionary
 
 import numpy as np
 
+from ._immutable import freeze, retained_bytes
 from .correlogram_engine import leaf_units
+from .correlogram_evidence import Capability, CellEvidence
 from .correlogram_graph import build_pair_graph
-from .correlograms import CorrelogramGrid, merge_raw_acg
+from .correlograms import CorrelogramGrid, checked_add
+from .history_memory import decode_json, object_admission
 from .live_summaries import LiveSummaryEngine, _check_cancel, _signature
 from .parallel_preparation import PreparationContext
 from .preparation_resources import plan_preparation
@@ -23,6 +29,72 @@ from .summary_store import StoreIntegrityError, _atomic_json, _attachment_lock
 REFERENCE = 'correlograms.json'
 DEFAULT_MAX_BYTES = 2 * 1024**3
 DEFAULT_MEMORY_BYTES = 512 * 1024**2
+_CATALOGS = WeakValueDictionary()
+_CATALOG_LOCK = Lock()
+
+
+@dataclass(frozen=True)
+class CatalogSnapshot:
+    raw: bytes
+    signature: tuple
+    index: dict
+    resident_bytes: int
+
+
+def read_prepared_grid(package, *, with_catalog=False, hint_only=False):
+    """Read grid metadata; optional cheap preference hint is verified by workers.
+
+    New references duplicate the grid for nonblocking view initialization. This
+    hint never certifies counts; the reader checks it against the authenticated
+    catalog before returning scientific evidence. Legacy references load once.
+    """
+    parent = Path(package) / '.phy'
+    path = parent / REFERENCE
+    if not path.exists():
+        return None
+    if path.stat().st_size > 65536:
+        raise StoreIntegrityError('Oversized correlogram reference.')
+    ref = json.loads(path.read_bytes())
+    if ref.get('path') != 'correlogram-store':
+        raise StoreIntegrityError('Invalid correlogram attachment path.')
+    if hint_only and 'grid' in ref:
+        grid = ref['grid']
+        checked = CorrelogramGrid(
+            **{k: grid[k] for k in ('sample_rate', 'bin_size', 'window_size')}
+        )
+        if checked.binding != grid:
+            raise StoreIntegrityError('Invalid correlogram grid preference hint.')
+        return (grid, None) if with_catalog else grid
+    index_path = parent / ref['path'] / 'index.json'
+    if index_path.stat().st_size > 64 * 1024**2:
+        raise StoreIntegrityError('Correlogram catalog exceeds limit.')
+    snapshot = _catalog(index_path, ref['index_sha256'], DEFAULT_MEMORY_BYTES)
+    grid = dict(snapshot.index['binding']['grid'])
+    return (grid, snapshot) if with_catalog else grid
+
+
+def _catalog(path, expected, memory_bytes):
+    key = (str(path.resolve()), expected)
+    with _CATALOG_LOCK:
+        signature = _signature(path.stat())
+        old = _CATALOGS.get(key)
+        if old is not None and old.signature == signature:
+            if old.resident_bytes > memory_bytes:
+                raise ValueError('Correlogram catalog exceeds request memory budget.')
+            return old
+        if signature[2] > min(64 * 1024**2, memory_bytes):
+            raise ValueError('Correlogram catalog exceeds request memory budget.')
+        raw = path.read_bytes()
+        if _signature(path.stat()) != signature:
+            raise StoreIntegrityError('Correlogram catalog changed during authentication.')
+        index = decode_json(raw, memory_bytes=memory_bytes)
+        if hash_json(index) != expected:
+            raise StoreIntegrityError('Correlogram index checksum mismatch.')
+        object_admission(index, memory_bytes=memory_bytes, wire_bytes=len(raw))
+        index = freeze(index)
+        result = CatalogSnapshot(raw, signature, index, retained_bytes(raw, index))
+        _CATALOGS[key] = result
+        return result
 
 
 def binding(source, grid):
@@ -60,7 +132,8 @@ def plan_correlograms(
         raise ValueError('Correlogram pair budget exceeded.')
     units = source.manifest['unit_ids']
     size = (len(pairs) + len(units)) * grid.n_bins * 8
-    size += (len(pairs) + len(units)) * 512 + 65536
+    size += len(pairs) * grid.near_bins * 8
+    size += (2 * len(pairs) + len(units)) * 512 + 65536
     size += workers * 2048 + 4 * len(json.dumps(binding(source, grid)).encode())
     if size > max_bytes or (disk_bytes is not None and size > disk_bytes):
         raise ValueError('Correlogram attachment exceeds disk/artifact budget.')
@@ -76,11 +149,23 @@ def plan_correlograms(
             getattr(source, name, np.empty(0)).nbytes for name in ('edges', 'exposure')
         ),
     )
+    publication_bytes = (
+        preparation.histogram_bytes
+        + (2 * len(pairs) + len(units)) * 1024
+        + len(str(source.manifest).encode()) * 8
+        + sum(getattr(source, n, np.empty(0)).nbytes for n in ('edges', 'exposure'))
+        + len(pairs) * 256
+        + len(units) ** 2 * 16
+        + 1048576
+    )
+    if publication_bytes > memory_bytes:
+        raise ValueError('Correlogram publication/catalog exceeds memory budget.')
     return {
         'artifact_bytes': size,
         'fixed_bytes': preparation.histogram_bytes,
         'memory_bytes': memory_bytes,
         'pairs': len(pairs),
+        'publication_bytes': publication_bytes,
         **preparation.dictionary(),
     }
 
@@ -95,6 +180,8 @@ def estimate_correlogram_store(
     memory_bytes=DEFAULT_MEMORY_BYTES,
     batch_size=100000,
     neighbors=50,
+    bin_size=0.0002,
+    window_size=0.1,
     workers=1,
     temp_bytes=DEFAULT_MAX_BYTES,
     context=None,
@@ -123,6 +210,7 @@ def estimate_correlogram_store(
         return plan_correlograms(
             source,
             pairs,
+            grid=CorrelogramGrid(source.manifest['sample_rate'], bin_size, window_size),
             max_bytes=max_bytes,
             disk_bytes=disk_bytes,
             max_pairs=max_pairs,
@@ -143,6 +231,8 @@ def build_correlogram_store(
     memory_bytes=DEFAULT_MEMORY_BYTES,
     batch_size=100000,
     neighbors=50,
+    bin_size=0.0002,
+    window_size=0.1,
     workers=1,
     temp_bytes=DEFAULT_MAX_BYTES,
     context=None,
@@ -179,7 +269,7 @@ def build_correlogram_store(
             pairs, provenance = build_pair_graph(
                 path, neighbors=neighbors, max_pairs=max_pairs, cancel=cancel, progress=progress
             )
-            grid = CorrelogramGrid(source.manifest['sample_rate'])
+            grid = CorrelogramGrid(source.manifest['sample_rate'], bin_size, window_size)
             plan = plan_correlograms(
                 source,
                 pairs,
@@ -233,6 +323,7 @@ def build_correlogram_store(
                         records[key] = {
                             'offset': stream.tell(),
                             'sha256': hashlib.sha256(raw).hexdigest(),
+                            'bins': len(counts),
                         }
                         stream.write(raw)
 
@@ -241,9 +332,18 @@ def build_correlogram_store(
                         write(f'raw:{a}:{b}', state.raw.pair(a, b))
                     for unit, acc in state.autos.items():
                         write(f'dedup:{unit}', acc.pair(unit, unit))
+                    for pair, counts in zip(state.raw.pairs, state.near_counts):
+                        a, b = map(int, pair)
+                        write(f'near:{a}:{b}', counts)
                     stream.flush()
                     os.fsync(stream.fileno())
                 index = {
+                    'schema_version': 2,
+                    'near_zero': {
+                        'semantics': 'inclusive-pair-lag-v1',
+                        'radius_samples': grid.near_radius,
+                        'bins': grid.near_bins,
+                    },
                     'binding': binding(source, grid),
                     'graph': provenance,
                     'records': records,
@@ -262,7 +362,14 @@ def build_correlogram_store(
                 published = True
                 # Cancellation after rename removes the unreferenced complete artifact.
                 _check_cancel(cancel)
-                _atomic_json(reference, {'path': output.name, 'index_sha256': hash_json(index)})
+                _atomic_json(
+                    reference,
+                    {
+                        'path': output.name,
+                        'index_sha256': hash_json(index),
+                        'grid': grid.binding,
+                    },
+                )
             except BaseException:
                 if published and not reference.exists():
                     shutil.rmtree(output)
@@ -277,12 +384,12 @@ class CorrelogramStore:
     """Read only consumed records; validate binding and signatures at delivery."""
 
     @classmethod
-    def optional(cls, source, grid):
+    def optional(cls, source, grid, catalog=None, memory_bytes=DEFAULT_MEMORY_BYTES):
         if not (source.path / '.phy' / REFERENCE).exists():
             return None
-        return cls(source, grid)
+        return cls(source, grid, catalog=catalog, memory_bytes=memory_bytes)
 
-    def __init__(self, source, grid):
+    def __init__(self, source, grid, *, catalog=None, memory_bytes=DEFAULT_MEMORY_BYTES):
         self.reference = source.path / '.phy' / REFERENCE
         if self.reference.stat().st_size > 65536:
             raise StoreIntegrityError('Oversized correlogram reference.')
@@ -295,19 +402,30 @@ class CorrelogramStore:
         self.path = self.reference.parent / ref['path']
         if (self.path / 'index.json').stat().st_size > 64 * 1024**2:
             raise StoreIntegrityError('Correlogram catalog exceeds limit.')
-        self.index_bytes = (self.path / 'index.json').read_bytes()
-        index = json.loads(self.index_bytes)
-        if hash_json(index) != ref['index_sha256']:
-            raise StoreIntegrityError('Correlogram index checksum mismatch.')
+        self.catalog = _catalog(self.path / 'index.json', ref['index_sha256'], memory_bytes)
+        self.index_bytes = self.catalog.raw
+        index = self.catalog.index
         self.index, self.grid = index, grid
+        if index.get('schema_version', 1) not in (1, 2):
+            raise StoreIntegrityError('Unsupported correlogram storage schema.')
         # A different requested grid is demand work, not a corrupt attachment.
         stored_grid = CorrelogramGrid(
             **{k: index['binding']['grid'][k] for k in ('sample_rate', 'bin_size', 'window_size')}
         )
+        if 'grid' in ref and ref['grid'] != stored_grid.binding:
+            raise StoreIntegrityError('Correlogram grid hint differs from authenticated catalog.')
         if index['binding'] != binding(source, stored_grid):
             raise StoreIntegrityError('Correlogram source/scientific binding mismatch.')
         self.matching_grid = grid.binding == stored_grid.binding
+        self.stored_grid = stored_grid
         self.record_bytes = stored_grid.n_bins * 8
+        self.near = index.get('near_zero')
+        if self.near is not None and (
+            self.near.get('semantics') != 'inclusive-pair-lag-v1'
+            or self.near.get('radius_samples') != stored_grid.near_radius
+            or self.near.get('bins') != stored_grid.near_bins
+        ):
+            raise StoreIntegrityError('Invalid correction scientific binding.')
         self.stream = (self.path / 'data.bin').open('rb')
         self.signature = _signature(os.fstat(self.stream.fileno()))
         if self.signature[2] != index['payload_bytes']:
@@ -318,7 +436,7 @@ class CorrelogramStore:
     def check(self):
         if (
             self.reference.read_bytes() != self.reference_bytes
-            or (self.path / 'index.json').read_bytes() != self.index_bytes
+            or _signature((self.path / 'index.json').stat()) != self.catalog.signature
             or _signature(os.fstat(self.stream.fileno())) != self.signature
             or _signature((self.path / 'data.bin').stat()) != self.signature
         ):
@@ -332,45 +450,104 @@ class CorrelogramStore:
         item = self.index['records'].get(key)
         if item is None:
             return None
+        bins = self.stored_grid.near_bins if key.startswith('near:') else self.stored_grid.n_bins
+        if item.get('bins', bins) != bins:
+            raise StoreIntegrityError('Invalid correlogram record shape.')
+        record_bytes = bins * 8
         offset = item['offset']
         if (
             not isinstance(offset, int)
             or offset < 0
-            or offset + self.record_bytes > self.index['payload_bytes']
+            or offset + record_bytes > self.index['payload_bytes']
         ):
             raise StoreIntegrityError('Invalid correlogram record bounds.')
         self.stream.seek(offset)
-        raw = self.stream.read(self.record_bytes)
-        if len(raw) != self.record_bytes or hashlib.sha256(raw).hexdigest() != item['sha256']:
+        raw = self.stream.read(record_bytes)
+        if len(raw) != record_bytes or hashlib.sha256(raw).hexdigest() != item['sha256']:
             raise StoreIntegrityError('Correlogram record checksum mismatch.')
         value = np.frombuffer(raw, dtype='<i8')
         if np.any(value < 0):
             raise StoreIntegrityError('Negative correlogram counts.')
         return value
 
-    def cell(self, left, right, dedup, *, auto=False, cancel=None):
+    def _compose(self, left, right, dedup, *, auto=False, cancel=None, prefix='raw'):
         if not self.matching_grid:
             return None
         a, b = leaf_units(left), leaf_units(right)
         if not a or not b:
             return None
         if auto and dedup:
-            return self.record(f'dedup:{next(iter(a))}', cancel) if len(a) == 1 else None
+            return (
+                self.record(f'dedup:{next(iter(a))}', cancel)
+                if len(a) == 1 and prefix == 'raw'
+                else None
+            )
         if auto:
-            autos = [self.record(f'raw:{u}:{u}', cancel) for u in sorted(a)]
-            crosses = [self.record(f'raw:{u}:{v}', cancel) for u, v in combinations(sorted(a), 2)]
-            if any(v is None for v in autos + crosses):
-                return None
-            return merge_raw_acg(autos, crosses)
+            result = np.zeros(
+                self.grid.near_bins if prefix == 'near' else self.grid.n_bins, dtype=np.int64
+            )
+            for u in sorted(a):
+                value = self.record(f'{prefix}:{u}:{u}', cancel)
+                if value is None:
+                    return None
+                checked_add(result, value)
+            for u, v in combinations(sorted(a), 2):
+                value = self.record(f'{prefix}:{u}:{v}', cancel)
+                if value is None:
+                    return None
+                checked_add(result, value)
+                # Canonical cross center contributes once to a folded auto.
+                reverse = value[::-1].copy()
+                reverse[len(reverse) // 2] = 0
+                checked_add(result, reverse)
+            return result
         if a & b:
             return None
-        result = np.zeros(self.grid.n_bins, dtype=np.int64)
-        from .correlograms import checked_add
-
+        result = np.zeros(
+            self.grid.near_bins if prefix == 'near' else self.grid.n_bins, dtype=np.int64
+        )
         for u in sorted(a):
             for v in sorted(b):
-                value = self.record(f'raw:{min(u, v)}:{max(u, v)}', cancel)
+                value = self.record(f'{prefix}:{min(u, v)}:{max(u, v)}', cancel)
                 if value is None:
                     return None
                 checked_add(result, value if u < v else value[::-1])
         return result
+
+    def evidence(self, left, right, dedup, *, auto=False, cancel=None):
+        if not self.matching_grid:
+            return CellEvidence(
+                capability=Capability.GRID, message='prepared grid differs; use prepared grid'
+            )
+        raw = self._compose(left, right, dedup, auto=auto, cancel=cancel)
+        if raw is None:
+            return CellEvidence(
+                capability=Capability.MISSING,
+                message='membership or pair not covered by prepared evidence',
+            )
+        if auto and dedup:
+            return CellEvidence(raw=raw, zero_through=round(0.3 * self.grid.sample_rate * 1e-3))
+        correction = (
+            self._compose(left, right, False, auto=auto, cancel=cancel, prefix='near')
+            if self.near is not None
+            else None
+        )
+        if correction is not None:
+            k = self.grid.near_center
+            if np.any(correction > raw[self.grid.half_bins - k : self.grid.half_bins + k + 1]):
+                raise StoreIntegrityError('Correlogram correction exceeds raw evidence.')
+        return CellEvidence(
+            raw=raw,
+            correction=correction,
+            radius=self.near['radius_samples'] if self.near else None,
+        )
+
+    def cell(
+        self, left, right, dedup, *, auto=False, cancel=None, exclude=False, exclusion_ms=0.3
+    ):
+        from .preparation_resources import exclusion_radius
+
+        evidence = self.evidence(left, right, dedup, auto=auto, cancel=cancel)
+        return evidence.project(
+            self.grid, exclude, exclusion_radius(exclusion_ms, self.grid.sample_rate)
+        )[0]

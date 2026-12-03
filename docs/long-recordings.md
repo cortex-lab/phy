@@ -264,17 +264,33 @@ The **Toggle full recording** action in Sampled Correlogram View enables exact
 full-recording requests for the selected memberships. It starts enabled when a
 prepared correlogram attachment exists; otherwise sampled mode remains the
 default until explicitly enabled. Disabling it returns to sampled evidence.
-Prepared cells appear independently while missing pairs, edited memberships or
-changed grids compute in the background. Each cell reports `F raw`, `F dedup` or
-`S legacy` with its pending/unavailable status. A missing prepared pair is never
-interpreted as zero. If full evidence is unavailable, the cell retains its
-explicit sampled label.
+Prepared cells appear while missing pairs or edited memberships compute in the
+background. Sampled cells remain at 100% brightness until verified full cells
+replace them at 95%; **Set full brightness** changes this preference. Unit and
+proposition labels remain; scope labels and the shaded exclusion zone are omitted
+inside cells. The view status reports pending, unavailable and incompatible
+requests. A missing prepared pair is never interpreted as zero.
 
-Full cells use centered 0.25 ms bins over ±50 ms by default, with half-bin ties
-assigned away from zero and inclusive window endpoints on the integer source
-clock. Sampled cells retain their legacy folded-center grid, so their bin counts
-are not interchangeable. The gray ±0.3 ms band is a visual reference, independent
-of the exclusion switches. Full cells have no sampled-window chance line.
+New preparation and the sampled provider use centered 0.2 ms bins over ±50 ms by
+default, with outward half-bin ties and inclusive integer-clock endpoints. The
+view initially follows the attached grid, including older 0.25 ms attachments.
+An ambiguous older saved setting retains sampling without silently starting a
+full scan; **Use prepared grid** restores the attached grid. Explicit bin/window
+changes request a custom exact grid in the background. The standalone builder
+accepts `--bin-size` and `--window-size` in seconds.
+
+Drawing compensates for unequal sample-lattice occupancy using floating-point
+copies. Stored and exported counts remain exact integers. Sampled and full cells
+share geometry but have different observation scopes: sampled windows omit pairs
+across gaps. Full cells have no sampled-window chance line.
+
+New attachments include a compact exact near-zero correction, counted in the same
+traversal. With the prepared grid and default ±0.3 ms cutoff, `D` and `Shift+D`
+project covered raw cells without timestamp/source scans; compatible deduplicated
+ACGs have a certified zero correction. Other radii or legacy attachments lacking
+corrections report their limitation while retaining sampled evidence. Explicit
+custom grids can require demand computation. Rebuild into a fresh bounded package
+to add these capabilities; existing attachments are immutable.
 
 **Toggle full acg duplicates** starts enabled and removes spikes within 0.3 ms
 by descending absolute source amplitude, using complete chained components and
@@ -542,15 +558,14 @@ recording-time range. Unit Stability keeps the full-recording time context
 visible while individual windows are inspected.
 
 The Sampled ISI view excludes intervals crossing retained-window boundaries.
-In sampled mode, Sampled Correlogram View shows raw pair counts from retained windows and a
+In sampled mode, Sampled Correlogram View shows lattice-normalized pair counts from retained windows and a
 thin horizontal chance line computed from those same windows. Conditional on
 each unit's window count, the line averages the expected off-center bin counts
 for independent uniform sample times, including finite-window exposure. It does
-not use full-recording counts or duration. These results are explicitly labeled as
-sampled evidence. The line is not an exact lag-dependent null curve or a
+not use full-recording counts or duration. The view status identifies their sampled scope. The line is not an exact lag-dependent null curve or a
 confidence limit, and its expectation does not describe the folded central bin.
 The central bin counts unordered within-unit pairs and combines both temporal orientations for cross-unit pairs whose absolute delay
-is less than one bin, so tied sample times do not depend on source row order.
+is less than half a bin, so tied sample times do not depend on source row order.
 For exact pair counts, each unit may have at most 46,340 spikes in an evidence
 window; the view reports an error for a larger per-unit window. Prepare shorter
 windows if this limit is reached.
@@ -572,7 +587,7 @@ in every instance. The width and switches are saved with the dataset's GUI state
 The view status reports which exclusions are active.
 
 Exclusion applies to individual spike-pair delays **before binning**. For example,
-with 0.5 ms bins and a ±0.3 ms zone, a 0.1 ms pair is excluded while a 0.4 ms pair
+with 0.5 ms bins and a ±0.3 ms zone, a 0.3 ms pair is excluded while a 0.4 ms pair
 in the same bin remains counted. Boundaries are inclusive on the recording's
 sample clock; at 30 kHz, ±0.3 ms excludes delays up to nine samples. Setting the
 width to zero excludes exact-time pairs when enabled. Auto and cross switches

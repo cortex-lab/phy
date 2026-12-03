@@ -118,10 +118,12 @@ done:
    concurrently. Each touched counter remains checked, including both mirrors
    and the deduplicated output, before any increment for that pair. */
 typedef struct {
-    Py_buffer raw, autos;
+    Py_buffer raw, autos, near;
     int64_t *lookup;
     Py_ssize_t units, pairs, bins;
     long long lag, numerator, denominator;
+    long long radius;
+    Py_ssize_t near_bins;
     int busy;
 } Prepared;
 
@@ -129,19 +131,23 @@ static void free_prepared(Prepared *s) {
     if (!s) return;
     if (s->raw.obj) PyBuffer_Release(&s->raw);
     if (s->autos.obj) PyBuffer_Release(&s->autos);
+    if (s->near.obj) PyBuffer_Release(&s->near);
     PyMem_Free(s->lookup);
     PyMem_Free(s);
 }
 static void destroy_prepared(PyObject *capsule) {
     free_prepared(PyCapsule_GetPointer(capsule, "phy.prepared_sweep"));
 }
-static PyObject *prepare(PyObject *self, PyObject *args) {
-    PyObject *lookup, *raw, *autos, *result = NULL;
+static PyObject *prepare_impl(PyObject *args, int with_near) {
+    PyObject *lookup, *raw, *autos, *near=NULL, *result = NULL;
     Py_buffer view = {0};
     Prepared *s = PyMem_Calloc(1, sizeof(Prepared));
     if (!s) return PyErr_NoMemory();
-    if (!PyArg_ParseTuple(args, "OOOLLL", &lookup, &raw, &autos,
-                         &s->lag, &s->numerator, &s->denominator)) goto done;
+    if (with_near) {
+        if (!PyArg_ParseTuple(args,"OOOOLLLL",&lookup,&raw,&autos,&near,
+                &s->lag,&s->numerator,&s->denominator,&s->radius)) goto done;
+    } else if (!PyArg_ParseTuple(args, "OOOLLL", &lookup, &raw, &autos,
+                                &s->lag, &s->numerator, &s->denominator)) goto done;
     if (!int64_buffer(lookup, &view, 2, 0) ||
         !int64_buffer(raw, &s->raw, 2, 1) ||
         !int64_buffer(autos, &s->autos, 2, 1)) goto done;
@@ -152,6 +158,23 @@ static PyObject *prepare(PyObject *self, PyObject *args) {
         s->denominator <= 0 || s->lag > (INT64_MAX-s->numerator)/2/s->denominator ||
         (2*s->lag*s->denominator+s->numerator)/(2*s->numerator) > s->bins/2) {
         PyErr_SetString(PyExc_ValueError, "Invalid prepared sweep geometry."); goto done;
+    }
+    if (with_near) {
+        if (!int64_buffer(near,&s->near,2,1)) goto done;
+        if (s->radius<0 || s->radius>s->lag || s->near.shape[0]!=s->pairs ||
+            s->near.shape[1]!=2*((2*s->radius*s->denominator+s->numerator)/(2*s->numerator))+1) {
+            PyErr_SetString(PyExc_ValueError,"Invalid near-correction geometry."); goto done;
+        }
+        s->near_bins=s->near.shape[1];
+        uintptr_t z=(uintptr_t)s->near.buf;
+        Py_buffer *others[2]={&s->raw,&s->autos};
+        for (int i=0;i<2;++i) {
+            uintptr_t q=(uintptr_t)others[i]->buf;
+            if (s->near.len && others[i]->len &&
+                (q<=z ? z-q<(uintptr_t)others[i]->len : q-z<(uintptr_t)s->near.len)) {
+                PyErr_SetString(PyExc_ValueError,"Prepared outputs must not overlap."); goto done;
+            }
+        }
     }
     uintptr_t a = (uintptr_t)s->raw.buf, b = (uintptr_t)s->autos.buf;
     if (s->raw.len && s->autos.len &&
@@ -164,8 +187,8 @@ static PyObject *prepare(PyObject *self, PyObject *args) {
             PyErr_SetString(PyExc_ValueError, "Prepared pair index outside output."); goto done;
         }
     }
-    for (int output=0; output<2; ++output) {
-        Py_buffer *v = output ? &s->autos : &s->raw;
+    for (int output=0; output<(with_near?3:2); ++output) {
+        Py_buffer *v = output==2 ? &s->near : output ? &s->autos : &s->raw;
         for (Py_ssize_t i=0; i<v->len/8; ++i) {
             if (((int64_t*)v->buf)[i] < 0) {
                 PyErr_SetString(PyExc_ValueError, "Negative prepared counts."); goto done;
@@ -183,13 +206,15 @@ done:
     if (!result) free_prepared(s);
     return result;
 }
+static PyObject *prepare(PyObject *self, PyObject *args) { return prepare_impl(args,0); }
+static PyObject *prepare_near(PyObject *self, PyObject *args) { return prepare_impl(args,1); }
 
 /* Separate common-grid loops let the compiler replace constant integer division
    without using floating-point bins or changing the general rational path. */
 #define FUSED_LOOP(NAME, OFFSET) \
 static int NAME(Prepared *s, const int64_t *ticks, const int64_t *labels, \
                 const unsigned char *keep, Py_ssize_t n, Py_ssize_t owned, int64_t *stats) { \
-    int64_t *raw=s->raw.buf, *autos=s->autos.buf; \
+    int64_t *raw=s->raw.buf, *autos=s->autos.buf, *near=s->near.buf; \
     Py_ssize_t first=0, center=s->bins/2; \
     for (Py_ssize_t j=owned; j<n; ++j) { \
         while (first<j && ticks[j]-ticks[first]>s->lag) ++first; \
@@ -202,6 +227,7 @@ static int NAME(Prepared *s, const int64_t *ticks, const int64_t *labels, \
             if (pair<0 && !filtered) continue; \
             int64_t delta=ticks[j]-ticks[i], k=(OFFSET); \
             Py_ssize_t index=0, mirror=0, ai=a*s->bins+center+k, am=a*s->bins+center-k; \
+            Py_ssize_t ni=0,nm=0; int correction=(near && pair>=0 && delta<=s->radius); \
             if (pair>=0) { \
                 index=pair*s->bins+center+(a<=b?k:-k); mirror=pair*s->bins+center-k; \
                 if (raw[index]<0 || (a==b && k && raw[mirror]<0)) return 2; \
@@ -212,8 +238,15 @@ static int NAME(Prepared *s, const int64_t *ticks, const int64_t *labels, \
                 if (autos[ai]<0 || (k && autos[am]<0)) return 2; \
                 if (autos[ai]==INT64_MAX || (k && autos[am]==INT64_MAX)) return 1; \
             } \
+            if (correction) { \
+                ni=pair*s->near_bins+s->near_bins/2+(a<=b?k:-k); \
+                nm=pair*s->near_bins+s->near_bins/2-k; \
+                if (near[ni]<0 || (a==b && k && near[nm]<0)) return 2; \
+                if (near[ni]==INT64_MAX || (a==b && k && near[nm]==INT64_MAX)) return 1; \
+            } \
             if (pair>=0) { ++raw[index]; if (a==b && k) ++raw[mirror]; ++stats[1]; } \
             if (filtered) { ++autos[ai]; if (k) ++autos[am]; } \
+            if (correction) { ++near[ni]; if (a==b && k) ++near[nm]; } \
         } \
     } \
     return 0; \
@@ -266,6 +299,7 @@ done:
 static PyMethodDef methods[] = {
     {"sweep", sweep, METH_VARARGS, "Accumulate one bounded batch; errors may leave partial counts."},
     {"_prepare", prepare, METH_VARARGS, "Private prepared-worker graph and output binding."},
+    {"_prepare_near", prepare_near, METH_VARARGS, "Private raw/dedup/near product binding."},
     {"_prepared_sweep", prepared_sweep, METH_VARARGS, "Private fused raw/dedup worker sweep."},
     {NULL, NULL, 0, NULL}
 };

@@ -58,7 +58,7 @@ def test_streaming_matches_independent_pairs_at_late_clocks(fs, chunk):
     ticks = 10**15 + np.sort(rng.integers(0, 3000, 43))
     labels = rng.choice([7, 30, 2_000_000_000], len(ticks))
     pairs = list(combinations_with_replacement([7, 30, 2_000_000_000], 2))
-    grid = CorrelogramGrid(fs)
+    grid = CorrelogramGrid(fs, 0.00025)
     acc = PairAccumulator(grid, pairs, batch_size=100, max_tail=100, max_bytes=1000000)
     for first in range(0, len(ticks), chunk):
         acc.feed(ticks[first : first + chunk], labels[first : first + chunk])
@@ -72,7 +72,7 @@ def test_exact_edges_ties_central_merge_and_exclusion_inside_bin():
     ticks = np.array([0, 0, 4, 8, 9, 10, 1600, 1601], dtype=np.int64)
     labels = np.array([7, 30, 7, 30, 7, 30, 30, 7])
     pairs = [(7, 7), (7, 30), (30, 30)]
-    grid = CorrelogramGrid(fs)
+    grid = CorrelogramGrid(fs, 0.00025)
     acc = PairAccumulator(grid, pairs)
     acc.feed(ticks, labels)
     merged = PairAccumulator(grid, [(7, 7)])
@@ -92,7 +92,7 @@ def test_exact_edges_ties_central_merge_and_exclusion_inside_bin():
 
 
 def test_central_merge_counts_cross_once():
-    grid = CorrelogramGrid(30000)
+    grid = CorrelogramGrid(30000, 0.00025)
     acc = PairAccumulator(grid, [(1, 1), (1, 2), (2, 2)])
     acc.feed(np.array([100, 101]), np.array([1, 2]))
     assert merge_raw_acg([acc.pair(1, 1), acc.pair(2, 2)], [acc.pair(1, 2)])[200] == 1
@@ -115,7 +115,7 @@ def test_duplicate_filter_retains_complete_chains_and_revived_spike(chunk):
 
 
 def test_budgets_overflow_missing_pairs_and_cancel_fail_explicitly():
-    grid = CorrelogramGrid(30000)
+    grid = CorrelogramGrid(30000, 0.00025)
     with pytest.raises(ValueError, match='memory budget'):
         PairAccumulator(grid, [(1, 1)], max_bytes=100)
     acc = PairAccumulator(grid, [(1, 1)], max_tail=1)
@@ -136,7 +136,7 @@ def test_budgets_overflow_missing_pairs_and_cancel_fail_explicitly():
 
 
 def test_unknown_units_and_empty_batches_do_not_create_pairs():
-    grid = CorrelogramGrid(30000)
+    grid = CorrelogramGrid(30000, 0.00025)
     acc = PairAccumulator(grid, [(7, 7)], batch_size=10, max_tail=10)
     acc.feed(np.array([], dtype=np.int64), np.array([], dtype=np.int64))
     acc.feed(np.array([0, 1, 2]), np.array([7, 99, 7]))
@@ -157,7 +157,7 @@ def test_unrepresentable_grid_and_unsigned_counts_fail_before_mutation():
 
 
 def test_dense_compute_budget_subdivides_without_losing_simultaneous_pairs():
-    grid = CorrelogramGrid(30000)
+    grid = CorrelogramGrid(30000, 0.00025)
     ticks, labels = np.zeros(6, dtype=np.int64), np.ones(6, dtype=np.int64)
     acc = PairAccumulator(grid, [(1, 1)], max_pair_checks=10)
     acc.feed(ticks, labels)
@@ -172,7 +172,7 @@ def test_dense_compute_budget_subdivides_without_losing_simultaneous_pairs():
 
 
 def test_single_row_and_intermediate_tail_refusal_do_not_mutate_admitted_state():
-    acc = PairAccumulator(CorrelogramGrid(30000), [(1, 1)], max_pair_checks=2)
+    acc = PairAccumulator(CorrelogramGrid(30000, 0.00025), [(1, 1)], max_pair_checks=2)
     acc.feed(np.array([0, 0, 0]), np.ones(3, dtype=np.int64))
     before = (acc.counts.copy(), acc.tail_ticks.copy(), acc.last_tick, acc.examined)
     with pytest.raises(ValueError, match='One correlogram row'):
@@ -180,7 +180,9 @@ def test_single_row_and_intermediate_tail_refusal_do_not_mutate_admitted_state()
     np.testing.assert_array_equal(acc.counts, before[0])
     np.testing.assert_array_equal(acc.tail_ticks, before[1])
     assert (acc.last_tick, acc.examined) == before[2:]
-    limited = PairAccumulator(CorrelogramGrid(30000), [(1, 1)], max_tail=2, max_pair_checks=3)
+    limited = PairAccumulator(
+        CorrelogramGrid(30000, 0.00025), [(1, 1)], max_tail=2, max_pair_checks=3
+    )
     # The final distant event fits, but an intermediate split's tail does not.
     with pytest.raises(ValueError, match='lag window'):
         limited.feed(np.array([0, 0, 0, 0, 5000]), np.ones(5, dtype=np.int64))
@@ -194,7 +196,7 @@ def test_adaptive_work_with_existing_tail_sparse_graph_and_unknown_units(exclude
     labels = np.array([1, 2, 1, 99, 2, 1, 2, 2, 1, 1, 2, 99, 1])
     pairs = [(1, 1), (1, 2)]
     acc = PairAccumulator(
-        CorrelogramGrid(30000),
+        CorrelogramGrid(30000, 0.00025),
         pairs,
         max_pair_checks=12,
         exclude_auto=excluded,
@@ -209,7 +211,7 @@ def test_adaptive_work_with_existing_tail_sparse_graph_and_unknown_units(exclude
 
 
 def test_invalid_late_input_does_not_consume_a_valid_prefix():
-    acc = PairAccumulator(CorrelogramGrid(30000), [(1, 1)], max_pair_checks=3)
+    acc = PairAccumulator(CorrelogramGrid(30000, 0.00025), [(1, 1)], max_pair_checks=3)
     with pytest.raises(ValueError, match='globally monotonic'):
         acc.feed(np.array([0, 0, 0, 10, 5]), np.ones(5, dtype=np.int64))
     assert acc.last_tick == -1
@@ -289,7 +291,7 @@ def test_cancellation_after_bounded_native_call(monkeypatch):
             return value
 
     monkeypatch.setattr(correlograms, '_native', Wrapped)
-    acc = PairAccumulator(CorrelogramGrid(30000), [(1, 1)])
+    acc = PairAccumulator(CorrelogramGrid(30000, 0.00025), [(1, 1)])
     with pytest.raises(CancelledError):
         acc.feed(np.array([0, 1]), np.array([1, 1]), lambda: bool(completed))
     assert completed == [True]

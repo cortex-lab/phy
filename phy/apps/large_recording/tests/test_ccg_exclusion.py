@@ -22,8 +22,8 @@ def _all_pairs(samples, clusters, windows, ids, bin_samples, half_bins, radius, 
                 a, b = lookup[clusters[left]], lookup[clusters[right]]
                 if lag <= radius and (auto if a == b else cross):
                     continue
-                delay_bin = lag // bin_samples
-                if delay_bin > half_bins:
+                delay_bin = (2 * lag + bin_samples) // (2 * bin_samples)
+                if lag > half_bins * bin_samples or delay_bin > half_bins:
                     continue
                 expected[a, b, half_bins + delay_bin] += 1
                 if a != b or delay_bin:
@@ -111,9 +111,9 @@ def test_cutoff_is_on_pair_lag_before_binning_and_does_not_delete_spikes():
         0.004,
         exclude_cross=True,
     )
-    assert hist[0, 1, 4] == 1  # 0.4 ms survives; 0.1 ms does not.
-    assert hist[0, 1, 1] == 2  # Both former near-zero partners pair with the later spike.
-    assert hist[1, 1, 4] == 1  # Auto pairs remain enabled independently.
+    assert hist[0, 1, 5] == 1  # 0.4 ms survives; 0.1 ms does not.
+    assert hist[0, 1, :2].sum() == 2  # Both former near-zero partners pair with the later spike.
+    assert hist[1, 1, 5] == 1  # Auto pairs remain enabled independently.
 
 
 @pytest.mark.parametrize('width', [-1, -0.01, np.nan, np.inf, -np.inf, None, 'invalid'])
@@ -136,7 +136,7 @@ def test_legacy_positional_baseline_and_disabled_options_preserve_output():
         window_correlograms(*args, 0.3)
 
 
-def _clock_baseline(counts, length, bin_samples, half_bins, radius, auto, cross):
+def _clock_baseline(counts, length, bin_samples, half_bins, radius, auto, cross, centered=False):
     """Sum over every ordered pair of independent uniform clock positions."""
     expected = np.zeros((len(counts), len(counts)), dtype=float)
     if not half_bins:
@@ -146,7 +146,14 @@ def _clock_baseline(counts, length, bin_samples, half_bins, radius, auto, cross)
             allowed = 0
             for left, right in product(range(length), repeat=2):
                 lag = right - left
-                if not 1 <= lag // bin_samples <= half_bins:
+                if centered:
+                    eligible = (
+                        1 <= (2 * lag + bin_samples) // (2 * bin_samples) <= half_bins
+                        and lag <= half_bins * bin_samples
+                    )
+                else:
+                    eligible = 1 <= lag // bin_samples <= half_bins
+                if not eligible:
                     continue
                 if lag <= radius and (auto if a == b else cross):
                     continue
@@ -199,17 +206,17 @@ def test_returned_baseline_matches_window_local_oracle(auto, cross, width, radiu
         counts = [
             np.sum((samples >= start) & (samples < stop) & (clusters == c)) for c in [1, 0, 9]
         ]
-        expected += _clock_baseline(counts, stop - start, 2, 3, radius, auto, cross)
+        expected += _clock_baseline(counts, stop - start, 2, 3, radius, auto, cross, centered=True)
     np.testing.assert_allclose(actual, expected)
 
 
-def test_default_cutoff_with_half_ms_bins_leaves_off_center_baseline_unchanged():
+def test_default_cutoff_with_half_ms_bins_changes_eligible_off_center_baseline():
     samples = np.array([0, 3, 12, 30, 60])
     clusters = np.array([0, 0, 1, 1, 0])
     args = samples, clusters, [[0, 100]], [0, 1], 30000, 0.0005, 0.004, True
     _, expected = window_correlograms(*args)
     _, actual = window_correlograms(*args, exclude_auto=True, exclude_cross=True)
-    np.testing.assert_array_equal(actual, expected)
+    assert np.all(actual < expected)
 
 
 @pytest.mark.parametrize('auto,cross', TOGGLES)
@@ -218,11 +225,20 @@ def test_window_accumulation_and_central_fold_preserve_int64(monkeypatch, auto, 
     # int32, while the sum and folded cross-unit center exceed its maximum.
     from phy.apps.large_recording import statistics
 
-    def positive(*args, **kwargs):
-        return np.full((2, 2, 2), 2**30, dtype=np.int64)
+    class Counter:
+        def __init__(self, *args, **kwargs):
+            self.windows = 0
 
-    monkeypatch.setattr(statistics, 'correlograms', positive)
-    monkeypatch.setattr(statistics, '_excluded_positive_correlograms', positive)
+        def seed_context(self, *args):
+            self.windows += 1
+
+        def feed(self, *args):
+            pass
+
+        def pair(self, a, b):
+            return np.full(3, self.windows * 2**30, dtype=np.int64)
+
+    monkeypatch.setattr(statistics, 'PairAccumulator', Counter)
     hist = window_correlograms(
         np.array([0, 10, 20]),
         np.array([0, 1, 0]),
@@ -236,5 +252,5 @@ def test_window_accumulation_and_central_fold_preserve_int64(monkeypatch, auto, 
     )
     assert hist.dtype == np.int64
     assert hist[0, 0, 1] == 3 * 2**30
-    assert hist[0, 1, 1] == 6 * 2**30
+    assert hist[0, 1, 1] == 3 * 2**30
     assert hist[0, 1, 0] == 3 * 2**30

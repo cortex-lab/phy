@@ -24,8 +24,9 @@ def test_late_sample_ccg_matches_all_pairs_oracle_with_sparse_ids():
         rows = [i for i, tick in enumerate(samples) if start <= tick < end]
         for index, left in enumerate(rows):
             for right in rows[index + 1 :]:
-                delay = int(samples[right] - samples[left]) // 30
-                if delay > 2:
+                lag = int(samples[right] - samples[left])
+                delay = (2 * lag + 30) // 60
+                if lag > 60 or delay > 2:
                     continue
                 a, b = lookup[clusters[left]], lookup[clusters[right]]
                 expected[a, b, 2 + delay] += 1
@@ -72,10 +73,10 @@ def test_window_correlograms_returns_baseline_from_per_window_counts():
     hist, baseline = window_correlograms(
         samples, clusters, windows, [9, 2, 99], 1000, 0.002, 0.008, return_baseline=True
     )
-    # Off-center bins contain delays [2, 3] and [4, 5]. Count their finite
-    # exposure independently: (8+7+6+5)/100/2 and (3+2+1)/25/2.
-    first_probability = 26 / 100 / 2
-    second_probability = 6 / 25 / 2
+    # Centered off-center bins contain delays [1, 2] and [3, 4].
+    # Their finite exposure is (9+8+7+6)/100/2 and (4+3+2+1)/25/2.
+    first_probability = 30 / 100 / 2
+    second_probability = 10 / 25 / 2
     expected = np.array(
         [
             [2 * first_probability + 6 * second_probability, 4 * first_probability, 0],
@@ -101,7 +102,7 @@ def test_window_chance_baseline_matches_independent_poisson_realizations():
         counts = rng.poisson([5, 8])
         central_probability = (
             sum(
-                abs(left - right) < bin_samples
+                2 * abs(left - right) < bin_samples
                 for left in range(length)
                 for right in range(length)
             )
@@ -128,24 +129,25 @@ def test_window_chance_baseline_matches_independent_poisson_realizations():
     np.testing.assert_allclose(off_center, baseline, rtol=0.06)
     expected_center[1, 0] = expected_center[0, 1]
     np.testing.assert_allclose(hist[..., half_bins], expected_center, rtol=0.06)
-    # Cross central counts fold both temporal orientations into one wider bin.
-    assert hist[0, 1, half_bins] > 1.8 * baseline[0, 1]
+    # Folded auto center counts unordered row pairs once.
+    assert hist[0, 1, half_bins] > hist[0, 0, half_bins]
 
 
 def test_window_chance_baseline_uses_actual_integer_bins_and_excludes_center_only():
-    samples = np.array([0, 1, 2, 3], dtype=np.int64)
+    samples = np.array([0, 0, 2, 3], dtype=np.int64)
     clusters = np.array([0, 0, 1, 1])
-    windows = np.array([[0, 10]], dtype=np.int64)
+    windows = np.array([[0, 20]], dtype=np.int64)
     quantized = window_correlograms(
         samples, clusters, windows, [0, 1], 1000, 0.0029, 0.013, return_baseline=True
     )
     exact = window_correlograms(
         samples, clusters, windows, [0, 1], 1000, 0.002, 0.008, return_baseline=True
     )
-    for actual, expected in zip(quantized, exact):
-        np.testing.assert_array_equal(actual, expected)
+    assert quantized[0].shape == exact[0].shape
+    assert not np.array_equal(quantized[0], exact[0])
+    assert not np.array_equal(quantized[1], exact[1])
     center_only, baseline = window_correlograms(
-        samples, clusters, windows, [0, 1], 1000, 0.002, 0.003, return_baseline=True
+        samples, clusters, windows, [0, 1], 1000, 0.002, 0.001, return_baseline=True
     )
     assert center_only.shape == (2, 2, 1)
     assert center_only.max() > 0

@@ -25,7 +25,7 @@ MAX_INT = np.iinfo(np.int64).max
 class CorrelogramGrid:
     """Centered bins, outward half-bin ties and inclusive window endpoints."""
 
-    def __init__(self, sample_rate, bin_size=0.00025, window_size=0.1):
+    def __init__(self, sample_rate, bin_size=0.0002, window_size=0.1):
         values = (sample_rate, bin_size, window_size)
         if any(not np.isfinite(v) or v <= 0 for v in values):
             raise ValueError('Correlogram clock, bin and window must be finite and positive.')
@@ -60,6 +60,39 @@ class CorrelogramGrid:
 
     def positive_bins(self, delays):
         return (2 * delays * self.denominator + self.numerator) // (2 * self.numerator)
+
+    def positive_intervals(self):
+        """Inclusive integer lag bounds, without enumerating the sample clock."""
+        num, den = self.numerator, self.denominator
+        low, high = [], []
+        for k in range(self.half_bins + 1):
+            low.append(min(self.max_lag + 1, max(0, -(-((2 * k - 1) * num) // (2 * den)))))
+            high.append(min(self.max_lag, -(-((2 * k + 1) * num) // (2 * den)) - 1))
+        return np.asarray(low, dtype=np.int64), np.asarray(high, dtype=np.int64)
+
+    def display_weights(self):
+        """Nominal/actual lattice widths; retain the raw folded-center convention."""
+        low, high = self.positive_intervals()
+        sizes = np.maximum(0, high - low + 1)
+        occupancy = np.r_[sizes[:0:-1], 2 * sizes[0] - 1, sizes[1:]].astype(float)
+        return np.divide(
+            self.numerator / self.denominator,
+            occupancy,
+            out=np.zeros(self.n_bins),
+            where=occupancy > 0,
+        )
+
+    @property
+    def near_radius(self):
+        return min(self.max_lag, _exclusion_sample_radius(0.3, self.sample_rate))
+
+    @property
+    def near_center(self):
+        return int(self.positive_bins(np.int64(self.near_radius)))
+
+    @property
+    def near_bins(self):
+        return 2 * self.near_center + 1
 
 
 def _ticks(values):
@@ -147,6 +180,18 @@ class PairAccumulator:
         self.examined = self.kept = 0
         self.adaptive_splits = self.kernel_calls = 0
         self.smallest_call_rows = None
+        self.near_counts = None
+
+    def _enable_near(self):
+        self.near_counts = np.zeros((len(self.pairs), self.grid.near_bins), dtype=np.int64)
+
+    def _add_near(self, pairs, bins):
+        indices = pairs * self.grid.near_bins + bins
+        unique, counts = np.unique(indices, return_counts=True)
+        flat = self.near_counts.reshape(-1)
+        current = flat[unique]
+        checked_add(current, counts)
+        flat[unique] = current
 
     def _dense_labels(self, labels):
         if self._identity_units:
@@ -270,7 +315,11 @@ class PairAccumulator:
             left, right = int(first[begin]), tail_count + end
             owned = tail_count + begin - left
             piece_times, piece_clusters = times[left:right], clusters[left:right]
-            if _native is not None and self.grid.denominator <= MAX_INT:
+            if (
+                _native is not None
+                and self.grid.denominator <= MAX_INT
+                and (self.near_counts is None or prepared is not None)
+            ):
                 if prepared is not None:
                     examined, kept, dedup = _native._prepared_sweep(
                         prepared, piece_times, piece_clusters, flags[left:right], owned
@@ -332,6 +381,13 @@ class PairAccumulator:
             self._add(pair_ids, center + direction * offsets)
             auto = same[eligible] & (offsets > 0)
             self._add(pair_ids[auto], center - offsets[auto])
+            if self.near_counts is not None:
+                near = delta <= self.grid.near_radius
+                self._add_near(
+                    pair_ids[near], self.grid.near_center + direction[near] * offsets[near]
+                )
+                mirror = auto & near
+                self._add_near(pair_ids[mirror], self.grid.near_center - offsets[mirror])
             self.kept += len(pair_ids)
         _check_cancel(cancel)
 
@@ -356,26 +412,41 @@ class _PreparedPairAccumulator(PairAccumulator):
     The resource plan reserves both lookup copies and retained flag scratch.
     """
 
-    def __init__(self, grid, pairs, auto_counts, **kwargs):
+    def __init__(self, grid, pairs, auto_counts, *, near=False, **kwargs):
         super().__init__(grid, pairs, **kwargs)
+        if near:
+            self._enable_near()
         required = (
             self.counts.nbytes
             + np.asarray(auto_counts).nbytes
             + 2 * self.lookup.nbytes
             + (self.batch_size + self.max_tail) * 128
+            + (self.near_counts.nbytes if near else 0)
         )
         if required > kwargs.get('max_bytes', 536870912):
             raise ValueError('Prepared tables and scratch exceed memory budget.')
         if self.exclude_auto or self.exclude_cross:
             raise ValueError('Prepared worker requires unexcluded raw counting.')
-        self._prepared = _native._prepare(
-            self.lookup,
-            self.counts,
-            auto_counts,
-            grid.max_lag,
-            grid.numerator,
-            grid.denominator,
-        )
+        if near:
+            self._prepared = _native._prepare_near(
+                self.lookup,
+                self.counts,
+                auto_counts,
+                self.near_counts,
+                grid.max_lag,
+                grid.numerator,
+                grid.denominator,
+                grid.near_radius,
+            )
+        else:
+            self._prepared = _native._prepare(
+                self.lookup,
+                self.counts,
+                auto_counts,
+                grid.max_lag,
+                grid.numerator,
+                grid.denominator,
+            )
         self._tail_keep = np.empty(0, dtype=np.uint8)
         self._incoming_keep = None
         self.dedup_examined = 0

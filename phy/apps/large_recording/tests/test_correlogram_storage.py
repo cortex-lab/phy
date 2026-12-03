@@ -22,7 +22,7 @@ from phy.apps.large_recording.tests.test_source import make_sorting
 
 
 def oracle(ticks, left, right, *, auto=False, cutoff=None, fs=30000):
-    out = np.zeros(401, dtype=np.int64)
+    out = np.zeros(501, dtype=np.int64)
     if auto:
         pairs = combinations(np.flatnonzero(left), 2)
     else:
@@ -32,11 +32,11 @@ def oracle(ticks, left, right, *, auto=False, cutoff=None, fs=30000):
         if abs(delta) * 20 > fs or (cutoff is not None and abs(delta) <= cutoff):
             continue
         # Rational nearest center, ties away from zero, independent of production.
-        magnitude = (abs(delta) * 8000 + fs) // (2 * fs)
+        magnitude = (abs(delta) * 10000 + fs) // (2 * fs)
         signed = magnitude if delta >= 0 else -magnitude
-        out[200 + signed] += 1
+        out[250 + signed] += 1
         if auto and magnitude:
-            out[200 - signed] += 1
+            out[250 - signed] += 1
     return out
 
 
@@ -284,9 +284,10 @@ def test_new_grid_and_cutoff_recompute_instead_of_masking_prepared_bins(tmp_path
         engine = CorrelogramEngine(reader)
         expressions = {0: {'kind': 'source', 'unit': 0}}
         assert_counts(engine, expressions, ticks, {0: labels == 0}, amp, False, exclude_auto=True)
-        assert engine.last_path == 'source'
+        assert engine.last_path is None  # Default exclusion is served by prepared corrections.
         result = engine.resolve(expressions, CorrelogramGrid(30000, 0.0005, 0.1), dedup=False)
         assert result[0, 0]['counts'].shape == (201,)
+        assert engine.last_path == 'source'
 
 
 @pytest.mark.parametrize('amplitudes', ['missing', 'nonfinite'])

@@ -452,6 +452,7 @@ class BoundedTemplateController(TemplateController):
             exclusion_ms=exclusion_ms,
             exclude_auto=exclude_auto,
             exclude_cross=exclude_cross,
+            display_normalized=True,
         )
 
     def create_unit_stability_view(self):

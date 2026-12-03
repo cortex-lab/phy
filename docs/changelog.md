@@ -13,6 +13,12 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Prepare compact near-zero correlogram corrections so covered D/Shift+D toggles
+  avoid spike scans. Align sampled/full centered grids at a new 0.2 ms default,
+  preserve legacy attachment grids, normalize drawing for integer sample spacing,
+  and distinguish sampled/full cells by configurable brightness. Bound merged-cell
+  composition, demand feeds, catalog reuse and coalesced background delivery.
+
 - Preparation commands automatically choose up to four workers for large recordings,
   with memory and temporary-disk caps based on available resources. Small jobs stay
   serial, constrained hosts use fewer workers, and explicit resource options remain
@@ -25,7 +31,7 @@ behavior they verify rather than listed separately.
   Automatically subdivide overcomparison batches while preserving exact counts;
   larger explicit worker counts may require larger memory budgets.
 - Optional prepared full-recording correlograms provide exact original-unit ACGs
-  and candidate-pair CCGs. The view switches between labeled full and sampled
+  and candidate-pair CCGs. The view switches between full and sampled
   evidence, computes missing cells on demand, and offers diagnostic full-ACG
   deduplication with explicit unavailable states.
 - `apply-curation --keep-parent-history` retains exact merge-parent partitions

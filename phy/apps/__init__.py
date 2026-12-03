@@ -355,6 +355,18 @@ def cli_build_rp_summaries(bounded_dir, **kwargs):
 @click.option(
     '--memory-bytes', type=click.IntRange(min=1), help='Automatic memory budget unless specified.'
 )
+@click.option(
+    '--bin-size',
+    type=click.FloatRange(min=0, min_open=True),
+    default=0.0002,
+    help='Bin width in seconds (default: 0.0002).',
+)
+@click.option(
+    '--window-size',
+    type=click.FloatRange(min=0, min_open=True),
+    default=0.1,
+    help='Full window width in seconds (default: 0.1).',
+)
 @click.option('--max-pairs', type=click.IntRange(min=1), default=100000)
 @click.option('--neighbors', type=click.IntRange(min=0, max=100), default=50)
 @click.option('--batch-size', type=click.IntRange(min=1), default=100000)

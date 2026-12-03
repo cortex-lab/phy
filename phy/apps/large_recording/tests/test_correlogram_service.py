@@ -19,7 +19,7 @@ def test_late_fast_delivery_cannot_revive_failed_integrity_check(qtbot, tmp_path
             Bunch(dir_path=package, bounded_session=session)
         )
         try:
-            service.request([0], bin_size=0.00025, window_size=0.1)
+            service.request([0], bin_size=0.0002, window_size=0.1)
             service._timer.stop()
             service._cancel = cancel = Event()
             generation = service._generation
@@ -53,7 +53,7 @@ def test_stale_config_membership_coalescing_and_close(qtbot, tmp_path, monkeypat
         service = correlogram_service.CorrelogramService(
             Bunch(dir_path=package, bounded_session=session)
         )
-        config = {'bin_size': 0.00025, 'window_size': 0.1}
+        config = {'bin_size': 0.0002, 'window_size': 0.1}
         service.request([0], enabled=False, **config)
         service._start()
         assert not workers
@@ -97,7 +97,7 @@ def test_prepared_hits_bypass_heavy_io_lease_and_workers_close(qtbot, tmp_path):
         )
         try:
             with heavy_io(lambda: None):
-                service.request([0, 1], bin_size=0.00025, window_size=0.1)
+                service.request([0, 1], bin_size=0.0002, window_size=0.1)
                 qtbot.waitUntil(lambda: (0, 0) in service.results, timeout=10000)
                 assert service.results[0, 0]['status'] == 'full'
                 assert service.results[1, 1]['status'] == 'full'

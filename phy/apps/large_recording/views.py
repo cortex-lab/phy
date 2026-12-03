@@ -1,5 +1,7 @@
 """Explicitly sampled statistics and source-amplitude evidence views."""
 
+from decimal import Decimal
+
 import numpy as np
 from phylib.utils import connect, unconnect
 
@@ -7,6 +9,8 @@ from phy.cluster._proposition_annotations import project_proposition_labels
 from phy.cluster.views import AmplitudeView, CorrelogramView, ISIView
 from phy.gui.qt import QApplication, QKeySequence, QLabel, Qt, QWidget
 from phy.plot.visuals import PatchVisual
+
+from .correlograms import CorrelogramGrid
 
 
 class SampledISIView(ISIView):
@@ -41,12 +45,19 @@ class SampledCorrelogramView(CorrelogramView):
         # An explicit provider preserves the original three-argument plugin API.
         self.exclusion_correlograms = exclusion_correlograms
         self.full_service = full_service
+        self._grid_setting_ready = False
+        self.grid_mode = 'prepared'
+        self.full_brightness = 95.0
+        self._prepared_grid = getattr(full_service, 'prepared_grid', None)
         self.show_full, self.deduplicate_full_acg = bool(full_default), True
         self._full_enabled = True
         self._cell_states = {}
         self._sampled_data_cache = None
         if full_service is not None and full_default:
-            self.bin_size, self.window_size = 0.00025, 0.1
+            self.bin_size, self.window_size = 0.0002, 0.1
+            if self._prepared_grid:
+                self.bin_size = self._prepared_grid['bin_size']
+                self.window_size = self._prepared_grid['window_size']
         self.exclusion_ms = 0.3
         self.exclude_auto = False
         self.exclude_cross = False
@@ -64,12 +75,77 @@ class SampledCorrelogramView(CorrelogramView):
         self.local_state_attrs += attrs
         self.state_attrs += ('show_full', 'deduplicate_full_acg')
         self.local_state_attrs += ('show_full', 'deduplicate_full_acg')
+        self.state_attrs += ('grid_mode', 'full_brightness')
+        self.local_state_attrs += ('grid_mode', 'full_brightness')
+        self._grid_setting_ready = True
         if full_service is not None:
             self.zone_visual = PatchVisual(primitive_type='triangles')
             self.full_visual = PatchVisual(primitive_type='triangles')
             self.canvas.add_visual(self.zone_visual)
             self.canvas.add_visual(self.full_visual)
             full_service.changed.connect(self._full_changed)
+
+    def set_state(self, state):
+        state = dict(state)
+        if state.get('grid_mode', 'prepared') not in ('prepared', 'legacy', 'custom'):
+            state['grid_mode'] = 'legacy'
+        brightness = float(state.get('full_brightness', 95))
+        state['full_brightness'] = (
+            brightness if np.isfinite(brightness) and 0 <= brightness <= 100 else 95
+        )
+        super().set_state(state)
+        if 'grid_mode' not in state:
+            matches = (
+                self._prepared_grid
+                and self.bin_size == self._prepared_grid['bin_size']
+                and self.window_size == self._prepared_grid['window_size']
+            )
+            self.grid_mode = 'prepared' if 'bin_size' not in state or matches else 'legacy'
+        if self.grid_mode == 'prepared' and self._prepared_grid:
+            super()._set_bin_window(
+                bin_size=self._prepared_grid['bin_size'],
+                window_size=self._prepared_grid['window_size'],
+            )
+
+    def _set_bin_window(self, bin_size=None, window_size=None):
+        if self._grid_setting_ready:
+            self.grid_mode = 'custom'
+        return super()._set_bin_window(bin_size, window_size)
+
+    def set_bin(self, bin_size):
+        """Set bin width in decimal milliseconds."""
+        self._set_bin_window(bin_size=float(Decimal(str(bin_size)) / 1000))
+        self.plot()
+
+    def set_window(self, window_size):
+        """Set window width in decimal milliseconds."""
+        self._set_bin_window(window_size=float(Decimal(str(window_size)) / 1000))
+        self.plot()
+
+    def use_prepared_grid(self):
+        """Use the attached grid without scheduling a mismatched full-source computation."""
+        controller = getattr(self.full_service, 'controller', None)
+        if controller is not None:
+            from .correlogram_store import read_prepared_grid
+
+            self._prepared_grid = read_prepared_grid(controller.dir_path, hint_only=True)
+        if self._prepared_grid:
+            self.grid_mode = 'prepared'
+            super()._set_bin_window(
+                bin_size=self._prepared_grid['bin_size'],
+                window_size=self._prepared_grid['window_size'],
+            )
+            if self.cluster_ids:
+                self.plot()
+
+    def set_full_brightness(self, percent):
+        """Set full histogram brightness in percent; sampled brightness stays at 100%."""
+        percent = float(percent)
+        if not np.isfinite(percent) or not 0 <= percent <= 100:
+            raise ValueError('Brightness must be between zero and 100 percent.')
+        self.full_brightness = percent
+        if self.cluster_ids:
+            self.plot()
 
     def _full_changed(self):
         if self._full_enabled and self.cluster_ids:
@@ -86,10 +162,11 @@ class SampledCorrelogramView(CorrelogramView):
                 exclusion_ms=self.exclusion_ms,
                 exclude_auto=self.exclude_auto,
                 exclude_cross=self.exclude_cross,
+                allow_incompatible=self.grid_mode == 'custom',
             )
 
     def toggle_full_recording(self, checked):
-        """Compare full centered-grid evidence with sampled legacy-grid evidence."""
+        """Compare full-recording evidence with sampled windows on the same grid."""
         self.show_full = bool(checked)
         self._request_full()
         if self.cluster_ids:
@@ -105,6 +182,8 @@ class SampledCorrelogramView(CorrelogramView):
     def get_clusters_data(self, load_all=None):
         self._request_full()
         bunches = super().get_clusters_data(load_all)
+        grid = CorrelogramGrid(self.sample_rate, self.bin_size, self.window_size)
+        weights = grid.display_weights()
         self._cell_states = {}
         for bunch in bunches:
             i, j = bunch.pair_index
@@ -114,7 +193,11 @@ class SampledCorrelogramView(CorrelogramView):
             state = result.get(
                 'status', 'computing' if self.show_full and self.full_service else 'sampled'
             )
-            bunch.full = state == 'full'
+            bunch.full = (
+                state == 'full'
+                and len(result['counts']) == grid.n_bins
+                and result.get('grid', grid.binding) == grid.binding
+            )
             if bunch.full:
                 value = result['counts']
                 if (a, b) not in results:
@@ -125,18 +208,34 @@ class SampledCorrelogramView(CorrelogramView):
                     -self.window_size / 2,
                     0,
                     self.window_size / 2,
-                    max(1, int(value.max())),
+                    max(1, float(value.max())),
                 )
+            bunch.centered = len(bunch.correlogram) == grid.n_bins
+            if bunch.centered:
+                bunch.correlogram = bunch.correlogram.astype(float) * weights
+                bunch.data_bounds = (
+                    -self.window_size / 2,
+                    0,
+                    self.window_size / 2,
+                    max(1, float(bunch.correlogram.max()), bunch.firing_rate or 0),
+                )
+            bunch.color = np.array(bunch.color, copy=True)
+            if bunch.full:
+                bunch.color[:3] *= self.full_brightness / 100
             bunch.scope = (
                 ('F dedup' if i == j and self.deduplicate_full_acg else 'F raw')
                 if bunch.full
-                else ('S legacy / ' + state if state != 'sampled' else 'S legacy')
+                else ('S sampled / ' + state if state != 'sampled' else 'S sampled')
             )
             self._cell_states[a, b] = bunch.scope
+        if self.uniform_normalization and bunches:
+            maximum = max(b.data_bounds[3] for b in bunches)
+            for b in bunches:
+                b.data_bounds = (*b.data_bounds[:3], maximum)
         return bunches
 
     def _plot_pair(self, bunch):
-        if not getattr(bunch, 'full', False):
+        if not getattr(bunch, 'centered', False) or self.full_service is None:
             super()._plot_pair(bunch)
         else:
             # Geometry follows exact centered edges, including clipped outer bins.
@@ -166,13 +265,22 @@ class SampledCorrelogramView(CorrelogramView):
                 data_bounds=bunch.data_bounds,
                 box_index=bunch.pair_index,
             )
-        if self.full_service is not None:
-            x = min(1, 0.0006 / self.window_size)
-            self.zone_visual.add_batch_data(
-                pos=np.array([[-x, -1], [x, -1], [x, 1], [-x, -1], [x, 1], [-x, 1]]),
-                color=(0.6, 0.6, 0.6, 0.15),
-                box_index=bunch.pair_index,
-            )
+            if bunch.firing_rate is not None:
+                self.line_visual.add_batch_data(
+                    pos=np.array(
+                        [
+                            [
+                                -self.window_size / 2,
+                                bunch.firing_rate,
+                                self.window_size / 2,
+                                bunch.firing_rate,
+                            ]
+                        ]
+                    ),
+                    color=(0.25, 0.25, 0.25, 1),
+                    data_bounds=bunch.data_bounds,
+                    box_index=bunch.pair_index,
+                )
 
     def plot(self, **kwargs):
         if self.full_service is not None:
@@ -295,17 +403,6 @@ class SampledCorrelogramView(CorrelogramView):
                     data_bounds=None,
                     box_index=box_index,
                 )
-        # Label-only proposition refreshes reset this same text buffer. Keep
-        # cell scope in the label path so mixed-grid evidence stays identified.
-        if self.full_service is not None:
-            for i, a in enumerate(self.cluster_ids):
-                for j, b in enumerate(self.cluster_ids):
-                    self.text_visual.add_batch_data(
-                        pos=[-1, 1],
-                        anchor=[-1, 1],
-                        text=self._cell_states.get((a, b), 'S legacy'),
-                        box_index=(i, j),
-                    )
 
     def _display_scale_for_size(self, width, height):
         sx, sy = super()._display_scale_for_size(width, height)
@@ -363,8 +460,8 @@ class SampledCorrelogramView(CorrelogramView):
         if self.full_service is not None:
             full = sum(s.startswith('F') for s in self._cell_states.values())
             status = (
-                f'Full {full}/{len(self._cell_states)}; S=sampled legacy grid; '
-                f'F=centered full grid | {self.full_service.message} | {status}'
+                f'Full {full}/{len(self._cell_states)}; white=sampled, dimmer=full; '
+                f'normalized pair counts; {self.grid_mode} grid | {self.full_service.message} | {status}'
             )
         if self.exclusion_correlograms is not None:
             enabled = [
@@ -391,6 +488,12 @@ class SampledCorrelogramView(CorrelogramView):
                     if result is None or result.get('status') != 'full':
                         break
                     value = result['counts']
+                    grid = CorrelogramGrid(self.sample_rate, self.bin_size, self.window_size)
+                    if (
+                        len(value) != grid.n_bins
+                        or result.get('grid', grid.binding) != grid.binding
+                    ):
+                        break
                     row.append(value[::-1] if reverse else value)
                 if len(row) != len(self.cluster_ids):
                     break
@@ -474,6 +577,8 @@ class SampledCorrelogramView(CorrelogramView):
             self.actions.add(
                 self.toggle_full_acg_duplicates, checkable=True, checked=self.deduplicate_full_acg
             )
+            self.actions.add(self.use_prepared_grid)
+            self.actions.add(self.set_full_brightness, prompt=True)
             self.dock.visibilityChanged.connect(self._full_visibility)
             connect(self._close_full, event='close_view', sender=self)
             connect(self._close_full, event='closed', sender=gui)

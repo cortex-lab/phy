@@ -139,6 +139,7 @@ def run(args):
     report = {
         'fixture': description,
         'workers': args.workers,
+        'bin_size': args.bin_size,
         'memory_bytes': args.memory_bytes,
         'temp_bytes': args.temp_bytes,
         'cache': 'uncontrolled OS cache; no cold-cache claim',
@@ -174,7 +175,7 @@ def run(args):
         with PreparationContext(
             reader,
             pairs,
-            CorrelogramGrid(reader.manifest['sample_rate']),
+            CorrelogramGrid(reader.manifest['sample_rate'], args.bin_size),
             workers=args.workers,
             memory_bytes=args.memory_bytes,
             temp_bytes=args.temp_bytes,
@@ -193,6 +194,7 @@ def run(args):
             count_done = perf_counter()
             semantic = {
                 'raw': digest(result.raw.counts),
+                'near': digest(result.near_counts) if hasattr(result, 'near_counts') else None,
                 'autos': {str(u): digest(a.pair(u, u)) for u, a in result.autos.items()},
                 'unavailable': result.unavailable,
                 'rp': rp,
@@ -322,6 +324,7 @@ if __name__ == '__main__':
     measure.add_argument('--fixture', required=True, type=Path)
     measure.add_argument('--output', required=True, type=Path)
     measure.add_argument('--workers', type=int, default=1)
+    measure.add_argument('--bin-size', type=float, default=0.0002)
     measure.add_argument('--memory-bytes', type=int, default=4 * 1024**3)
     measure.add_argument('--temp-bytes', type=int, default=4 * 1024**3)
     measure.add_argument('--batch-size', type=int, default=100000)

@@ -1,6 +1,7 @@
 """Bounded worker-only exact correlograms over authenticated raw memberships."""
 
 from collections import OrderedDict
+from dataclasses import replace
 
 import numpy as np
 
@@ -210,10 +211,23 @@ class CorrelogramEngine:
         self.memory_bytes, self.result_bytes = memory_bytes, result_bytes
         self.max_cells, self.held_rows = max_cells, held_rows
         self.results = OrderedDict()
+        self.evidence = OrderedDict()
+        self.catalog = None
         self.last_path = None
 
     def key(self, left, right, grid, dedup, policy, stamp, auto=False):
         a, b = hash_json(left), hash_json(right)
+        from .preparation_resources import exclusion_radius
+
+        active = bool(policy.get('exclude_auto' if auto else 'exclude_cross', False))
+        relevant = (
+            {
+                'exclude': True,
+                'radius': exclusion_radius(policy.get('exclusion_ms', 0.3), grid.sample_rate),
+            }
+            if active
+            else {}
+        )
         return hash_json(
             {
                 'binding': self.source.binding_digest,
@@ -222,7 +236,7 @@ class CorrelogramEngine:
                 'grid': grid.binding,
                 'dedup': dedup,
                 'auto': auto,
-                'policy': policy,
+                'policy': relevant,
             }
         ), a > b
 
@@ -234,6 +248,8 @@ class CorrelogramEngine:
         cancel=None,
         progress=None,
         prepared_only=False,
+        allow_incompatible=True,
+        deliver=None,
         **policy,
     ):
         from .correlogram_store import CorrelogramStore
@@ -243,11 +259,21 @@ class CorrelogramEngine:
             raise ValueError('Selected correlogram grid exceeds cell budget.')
         units = list(expressions)
         pairs = [(a, b) for i, a in enumerate(units) for b in units[i:]]
+        output_bytes = len(pairs) * grid.n_bins * 32
+        if output_bytes + self.result_bytes >= self.memory_bytes:
+            raise ValueError('Selected correlogram outputs exceed request memory budget.')
         _check_cancel(cancel)
         # A corrupt optional attachment must not bless old cached evidence.
         reference = summary_store_reference(self.source.path, allow_invalid=True)
         timestamp_signatures = self.timestamp_signatures()
-        store = CorrelogramStore.optional(self.source, grid)
+        store = CorrelogramStore.optional(
+            self.source,
+            grid,
+            catalog=self.catalog,
+            memory_bytes=self.memory_bytes - self.result_bytes - output_bytes,
+        )
+        if store:
+            self.catalog = store.catalog
         stamp = hash_json(
             {
                 'histograms': store.stamp if store else None,
@@ -257,6 +283,28 @@ class CorrelogramEngine:
         )
         ready, missing, keys = {}, {}, {}
         consumed_source = []
+
+        def verify():
+            _check_cancel(cancel)
+            if store:
+                store.check()
+            if summary_store_reference(self.source.path, allow_invalid=True) != reference:
+                raise ValueError('Timestamp attachment changed before correlogram publication.')
+            if self.timestamp_signatures() != timestamp_signatures:
+                raise ValueError('Timestamp payload changed before correlogram publication.')
+            for signatures, metadata in consumed_source:
+                self.check_source(signatures, metadata)
+
+        def receipt(values):
+            copied = {pair: dict(value) for pair, value in values.items()}
+            for pair, value in copied.items():
+                if value['status'] == 'full':
+                    value['counts'].flags.writeable = False
+                    value.update(
+                        evidence_key=keys[pair][0], artifact_stamp=stamp, grid=grid.binding
+                    )
+            return copied
+
         try:
             for a, b in pairs:
                 left, right = expressions[a], expressions[b]
@@ -272,19 +320,66 @@ class CorrelogramEngine:
                         consumed_source.append((cached[2], cached[3]))
                     value = cached[0][::-1] if reverse else cached[0]
                     self.results.move_to_end(key)
-                elif store is not None and not policy.get(
-                    'exclude_auto' if a == b else 'exclude_cross'
-                ):
-                    value = store.cell(left, right, use_dedup, auto=a == b, cancel=cancel)
+                elif store is not None:
+                    from .preparation_resources import exclusion_radius
+
+                    evidence_key, ev_reverse = self.key(
+                        left, right, grid, use_dedup, {}, store.stamp, a == b
+                    )
+                    evidence = self.evidence.get(evidence_key)
+                    if evidence is None:
+                        evidence = store.evidence(
+                            left, right, use_dedup, auto=a == b, cancel=cancel
+                        )
+                        if evidence.raw is not None:
+                            if ev_reverse:
+                                evidence = replace(
+                                    evidence,
+                                    raw=evidence.raw[::-1].copy(),
+                                    correction=evidence.correction[::-1].copy()
+                                    if evidence.correction is not None
+                                    else None,
+                                )
+                            self.evidence[evidence_key] = evidence
+                    excluded = bool(
+                        policy.get('exclude_auto' if a == b else 'exclude_cross', False)
+                    )
+                    value, capability, reason = evidence.project(
+                        grid,
+                        excluded,
+                        exclusion_radius(policy.get('exclusion_ms', 0.3), grid.sample_rate),
+                    )
+                    if value is not None and ev_reverse:
+                        value = value[::-1]
+                    if (
+                        value is None
+                        and not allow_incompatible
+                        and capability.value in ('grid-mismatch', 'unsupported-policy')
+                    ):
+                        ready[a, b] = {'status': 'unavailable', 'message': reason}
+                        continue
                 if value is not None:
                     ready[a, b] = {'status': 'full', 'counts': value}
                 else:
                     missing[a, b] = (left, right, use_dedup)
-            if store:
-                store.check()
+            verify()
+            if deliver and ready:
+                deliver(receipt(ready), False)
             if not prepared_only and missing:
                 try:
-                    computed = self._demand(missing, grid, cancel, progress, policy)
+
+                    def publish_cohort(values):
+                        verify()
+                        deliver(receipt(values), False)
+
+                    computed = self._demand(
+                        missing,
+                        grid,
+                        cancel,
+                        progress,
+                        policy,
+                        deliver=publish_cohort if deliver else None,
+                    )
                     if self.last_path == 'source':
                         consumed_source.append(
                             (dict(self.source.path_signatures), self.source.metadata_signature)
@@ -308,6 +403,8 @@ class CorrelogramEngine:
                     ):
                         self.results.popitem(last=False)
                 except (OSError, ValueError) as error:
+                    if deliver and not isinstance(error, FileNotFoundError):
+                        raise  # Revoke any previously delivered cells on integrity failure.
                     ready.update(
                         {p: {'status': 'unavailable', 'message': str(error)} for p in missing}
                     )
@@ -327,6 +424,13 @@ class CorrelogramEngine:
                     result.update(
                         evidence_key=keys[pair][0], artifact_stamp=stamp, grid=grid.binding
                     )
+            while self.evidence and (
+                len(self.evidence) > self.max_cells
+                or sum(e.nbytes for e in self.evidence.values())
+                + sum(v[0].nbytes for v in self.results.values())
+                > self.result_bytes
+            ):
+                self.evidence.popitem(last=False)
             return ready
         finally:
             if store:
@@ -359,7 +463,55 @@ class CorrelogramEngine:
             # timestamp store has gone offline. Missing demand stays unavailable.
             return {'unavailable': str(error)}
 
-    def _demand(self, cells, grid, cancel, progress, policy):
+    def _demand(self, cells, grid, cancel, progress, policy, deliver=None):
+        """Independent indexed root cohorts; a single sweep for source fallback.
+
+        Cells sharing any source root belong to one connected component. Exhaust
+        all roots in a component before publishing it; never scan a root twice.
+        A dense matrix usually connects everything and therefore completes at EOF.
+        """
+        store = None
+        try:
+            if summary_store_reference(self.source.path) is not None:
+                store = SummaryStore(self.source)
+            expressions = {hash_json(e): e for c in cells.values() for e in c[:2]}
+            required = set().union(*(self.source._required(e) for e in expressions.values()))
+            from .parent_history import TOKENS
+
+            available = {'amplitudes.npy'}
+            if store is not None and getattr(store, 'parent_tokens', False):
+                available.add(TOKENS)
+            indexed = store is not None and store.timestamps and required <= available
+            cohorts = []
+            if indexed:
+                for pair, cell in cells.items():
+                    roots = ancestors(cell[0]) | ancestors(cell[1])
+                    joined = {pair: cell}
+                    retained = []
+                    for old_roots, old_cells in cohorts:
+                        if roots & old_roots:
+                            roots |= old_roots
+                            joined.update(old_cells)
+                        else:
+                            retained.append((old_roots, old_cells))
+                    # Existing components are disjoint, so the union above cannot
+                    # acquire a root from a previously nonintersecting component.
+                    cohorts = retained + [(roots, joined)]
+            else:
+                cohorts = [(set(), cells)]
+            results = {}
+            for _, cohort in cohorts:
+                _check_cancel(cancel)
+                computed = self._demand_cohort(cohort, grid, cancel, progress, policy, store)
+                if deliver:
+                    deliver(computed)
+                results.update(computed)
+            return results
+        finally:
+            if store:
+                store.close()
+
+    def _demand_cohort(self, cells, grid, cancel, progress, policy, store):
         """Read the union of selected roots once; authenticate to exhaustion."""
         expressions = {hash_json(e): e for c in cells.values() for e in c[:2]}
         source = self.source
@@ -367,10 +519,22 @@ class CorrelogramEngine:
         states = {}
         # Reserve result/cache/catalog memory separately from streaming scratch.
         work_bytes = (
-            self.memory_bytes - self.result_bytes - len(cells) * grid.n_bins * 16 - 1048576
+            self.memory_bytes
+            - self.result_bytes * 4
+            - len(cells) * grid.n_bins * 32
+            - 1048576
+            - (self.catalog.resident_bytes if self.catalog is not None else 0)
+            - (store.index_memory_bytes if store is not None else 0)
         )
         if work_bytes <= 0:
             raise ValueError('Correlogram outputs exceed the request memory budget.')
+        source_budget = min(source.max_bytes, work_bytes // 4)
+        per_cell = (work_bytes - source_budget) // len(cells)
+        # Bound feeds by aggregate admission rather than reserving 4096 rows in
+        # every cell regardless of remaining memory. Fixed worst-case includes
+        # intersection graph and a deduplicated ACG/filter.
+        fixed = 5 * (grid.n_bins * 8 + 2048) + 128
+        feed_rows = min(source.batch_size, 4096, max(1, (per_cell - fixed) // 1024))
         # Partition each cross into left-only/right-only/intersection categories.
         # This counts distinct shared-root events without duplicating a self row.
         for pair, (left, right, dedup) in cells.items():
@@ -382,21 +546,15 @@ class CorrelogramEngine:
             states[pair] = CountState(
                 grid,
                 graph,
-                memory_bytes=(work_bytes * 3 // 4) // len(cells),
-                batch_size=min(source.batch_size, 4096),
+                memory_bytes=per_cell,
+                batch_size=feed_rows,
                 held_rows=self.held_rows,
                 dedup_units=(0,) if dedup else (),
                 **cell_policy,
             )
-        store = None
         original_max_bytes = source.max_bytes
-        source.max_bytes = min(source.max_bytes, work_bytes // 4)
+        source.max_bytes = source_budget
         try:
-            try:
-                if summary_store_reference(source.path) is not None:
-                    store = SummaryStore(source)
-            except FileNotFoundError:
-                pass
             required = set().union(*(source._required(e) for e in expressions.values()))
             # Future stores may carry extra capabilities. Ask for what is consumed.
             from .parent_history import TOKENS
@@ -416,8 +574,8 @@ class CorrelogramEngine:
             for batch in batches:
                 _check_cancel(cancel)
                 ticks = batch['spike_times.npy']
-                for start in range(0, len(ticks), min(source.batch_size, 4096)):
-                    stop = min(start + min(source.batch_size, 4096), len(ticks))
+                for start in range(0, len(ticks), feed_rows):
+                    stop = min(start + feed_rows, len(ticks))
                     # Keep absolute source coordinates for future history token masks.
                     part = {
                         k: v[start:stop] if isinstance(v, np.ndarray) else v
@@ -481,5 +639,3 @@ class CorrelogramEngine:
             return results
         finally:
             source.max_bytes = original_max_bytes
-            if store:
-                store.close()

@@ -97,7 +97,7 @@ def literal_keep(ticks, amplitudes, labels):
 
 
 def literal_histogram(ticks, labels, a, b, keep=None):
-    result = np.zeros(401, dtype=np.int64)
+    result = np.zeros(501, dtype=np.int64)
     for i, j in combinations(range(len(ticks)), 2):
         if keep is not None and not (keep[i] and keep[j]):
             continue
@@ -106,11 +106,11 @@ def literal_histogram(ticks, labels, a, b, keep=None):
         delta = int(ticks[j]) - int(ticks[i])
         if delta > 1500:
             continue
-        offset = (delta * 8000 + 30000) // 60000
+        offset = (delta * 10000 + 30000) // 60000
         direction = 1 if labels[i] <= labels[j] else -1
-        result[200 + direction * offset] += 1
+        result[250 + direction * offset] += 1
         if a == b and offset:
-            result[200 - offset] += 1
+            result[250 - offset] += 1
     return result
 
 

@@ -3,7 +3,8 @@
 from decimal import ROUND_FLOOR, Decimal
 
 import numpy as np
-from phylib.stats import correlograms
+
+from .correlograms import CorrelogramGrid, PairAccumulator
 
 
 def window_isi(samples, windows, sample_rate):
@@ -125,6 +126,31 @@ def _excluded_positive_correlograms(
     return result
 
 
+def _centered_chance(counts, length, grid, radius, exclude_auto, exclude_cross, normalized):
+    pairs = np.outer(counts, counts).astype(float)
+    pairs[np.diag_indices(len(counts))] -= counts
+    low, high = grid.positive_intervals()
+    low, high = low[1:], np.minimum(high[1:], int(length) - 1)
+    weights = (
+        grid.display_weights()[grid.half_bins + 1 :] if normalized else np.ones(grid.half_bins)
+    )
+
+    def probability(cutoff):
+        first = np.maximum(low, cutoff + 1).astype(float)
+        last = high.astype(float)
+        n = np.maximum(0, last - first + 1)
+        return (
+            np.sum(n * (2 * float(length) - first - last) / 2 * weights)
+            / float(length) ** 2
+            / max(1, grid.half_bins)
+        )
+
+    raw, filtered = probability(-1), probability(radius)
+    probabilities = np.full(pairs.shape, filtered if exclude_cross else raw)
+    np.fill_diagonal(probabilities, filtered if exclude_auto else raw)
+    return pairs * probabilities
+
+
 def window_correlograms(
     samples,
     clusters,
@@ -138,94 +164,72 @@ def window_correlograms(
     exclusion_ms=0.3,
     exclude_auto=False,
     exclude_cross=False,
+    display_normalized=False,
+    memory_bytes=67108864,
 ):
-    """Exact window-local pair counts and an optional observed-window chance level.
+    """Exact window-local counts using the same centered grid as full evidence.
 
-    Positive/negative lag bins follow phylib's floor-to-bin convention. The
-    central bin counts unordered within-unit pairs and cross-unit pairs with
-    absolute delays below one bin. Cross-unit central counts sum both temporal
-    orientations, making them independent of equal-time source row order.
-
-    Optional visual pair exclusion removes integer sample delays whose absolute
-    value is at most ``exclusion_ms`` milliseconds before binning, independently
-    for same-unit (``exclude_auto``) and cross-unit (``exclude_cross``) pairs.
-    Both switches default to False. Zero width removes exact ties when enabled.
-    Selected spikes and observation windows remain unchanged.
-
-    With ``return_baseline=True``, return ``(counts, chance)``. The horizontal
-    ``chance`` matrix sums the per-window conditional-uniform mean off-center
-    expectations described in ``_window_chance_baseline``. It uses precisely the
-    same selected spikes, integer bin width and finite observed windows as the
-    histogram; gaps and full-recording counts do not contribute. It is not the
-    expected central-bin height and is zero when there are no off-center bins.
+    Windows are independent: no pair crosses their boundaries. Self rows are
+    excluded, auto center counts unordered pairs once, and cross center sums
+    temporal orientations. The optional baseline is the finite-clock mean over
+    off-center bins; ``display_normalized`` applies the same lattice weights as
+    the view to that baseline. Returned histogram counts always stay raw int64.
     """
-    exclusion_samples = _exclusion_sample_radius(exclusion_ms, sample_rate)
-    selected = np.isin(clusters, cluster_ids)
-    order = np.argsort(cluster_ids)
-    sorted_ids = np.asarray(cluster_ids)[order]
-    result = None
-    baseline = np.zeros((len(cluster_ids), len(cluster_ids)), dtype=np.float64)
-    for start, end in windows:
+    radius = _exclusion_sample_radius(exclusion_ms, sample_rate)
+    grid = CorrelogramGrid(sample_rate, bin_size, window_size)
+    ids = np.asarray(cluster_ids)
+    n = len(ids)
+    if n == 0:
+        empty = np.zeros((0, 0, grid.n_bins), dtype=np.int64)
+        return (empty, np.zeros((0, 0))) if return_baseline else empty
+    if len(np.unique(ids)) != n or len(samples) != len(clusters) or not len(windows):
+        raise ValueError('Distinct units, aligned samples and observation windows required.')
+    pair_count = n * (n + 1) // 2
+    fixed = (3 * pair_count + n) * grid.n_bins * 8 + n * n * 16 + 1048576
+    if fixed >= memory_bytes:
+        raise ValueError('Sampled correlogram outputs exceed memory budget.')
+    graph = [(a, b) for a in range(n) for b in range(a, n)]
+    batch = min(4096, max(1, (memory_bytes - fixed) // 1024))
+    tail = min(max(1, len(samples)), (memory_bytes - fixed) // 256 - batch)
+    if tail <= 0:
+        raise ValueError('Sampled correlogram outputs exceed memory budget.')
+    accumulator = PairAccumulator(
+        grid,
+        graph,
+        batch_size=batch,
+        max_tail=tail,
+        max_bytes=memory_bytes,
+        exclusion_ms=exclusion_ms,
+        exclude_auto=exclude_auto,
+        exclude_cross=exclude_cross,
+    )
+    baseline = np.zeros((n, n), dtype=float)
+    sorted_order = np.argsort(ids)
+    sorted_ids = ids[sorted_order]
+    for first_tick, last_tick in windows:
+        start, end = int(first_tick), int(last_tick)
+        if not 0 <= start < end:
+            raise ValueError('Observation windows must have positive integer-clock exposure.')
         first, last = np.searchsorted(samples, [start, end])
-        mask = selected[first:last]
-        ticks = samples[first:last][mask] - start
-        if len(ticks) and ticks.max() >= 2**50:
-            raise ValueError(
-                'Observation window is too long for exact correlogram sample conversion.'
-            )
-        # Avoid phylib's lookup allocation indexed by absolute cluster ID.
-        labels = order[np.searchsorted(sorted_ids, clusters[first:last][mask])]
-        counts = np.bincount(labels, minlength=len(cluster_ids))
+        if last - first > tail:
+            raise ValueError('Sampled observation window exceeds row/scratch budget.')
+        selected = np.isin(clusters[first:last], ids)
+        ticks = np.asarray(samples[first:last][selected], dtype=np.int64) - start
+        labels = sorted_order[np.searchsorted(sorted_ids, clusters[first:last][selected])]
+        counts = np.bincount(labels, minlength=n)
         if np.any(counts > 46340):
             raise ValueError(
                 'Evidence window has too many spikes for exact correlogram counts; prepare shorter windows.'
             )
-        if exclude_auto or exclude_cross:
-            positive = _excluded_positive_correlograms(
-                ticks,
-                labels,
-                len(cluster_ids),
-                sample_rate,
-                bin_size,
-                window_size,
-                exclusion_samples,
-                exclude_auto,
-                exclude_cross,
-            )
-        else:
-            # phylib truncates float times * rate to integer samples. A common
-            # quarter-sample offset preserves every integer tick after conversion
-            # without changing any pair delay, including late-clock recordings.
-            times = (ticks.astype(np.float64) + 0.25) / sample_rate
-            positive = correlograms(
-                times,
-                labels,
-                sample_rate=sample_rate,
-                cluster_ids=np.arange(len(cluster_ids)),
-                bin_size=bin_size,
-                window_size=window_size,
-                symmetrize=False,
-            ).astype(np.int64)
+        accumulator.seed_context(np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64))
+        for i in range(0, len(ticks), batch):
+            accumulator.feed(ticks[i : i + batch], labels[i : i + batch])
         if return_baseline:
-            baseline += _window_chance_baseline(
-                counts,
-                end - start,
-                int(sample_rate * np.clip(bin_size, 1e-5, 1e5)),
-                positive.shape[2] - 1,
-                exclusion_samples=exclusion_samples,
-                exclude_auto=exclude_auto,
-                exclude_cross=exclude_cross,
+            baseline += _centered_chance(
+                counts, end - start, grid, radius, exclude_auto, exclude_cross, display_normalized
             )
-        # Accumulate before symmetrization to preserve exact central counts and
-        # int64 totals across many windows. Self-spike pairs are never counted.
-        if result is None:
-            result = positive
-        else:
-            result += positive
-    if result is None:
-        raise ValueError('Correlograms require at least one observation window.')
-    center = result[..., 0] + result[..., 0].T
-    np.fill_diagonal(center, np.diag(result[..., 0]))
-    result[..., 0] = center
-    result = np.dstack((result[..., 1:][..., ::-1].transpose(1, 0, 2), result))
+    result = np.empty((n, n, grid.n_bins), dtype=np.int64)
+    for a in range(n):
+        for b in range(n):
+            result[a, b] = accumulator.pair(a, b)
     return (result, baseline) if return_baseline else result

@@ -3,6 +3,7 @@
 from collections import OrderedDict
 from concurrent.futures import CancelledError
 from contextlib import nullcontext, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Event, Lock, Thread
@@ -16,8 +17,59 @@ from .live_summaries import LiveSummaryEngine, _check_cancel
 from .source import hash_json
 
 
+@dataclass(frozen=True)
+class CellDelivery:
+    generation: int
+    cancel: object
+    fast: bool
+    results: dict
+    error: str | None = None
+    terminal: bool = True
+
+
 class _Delivery(QObject):
     finished = pyqtSignal(object)
+    wake = pyqtSignal()
+
+    def __init__(self):
+        super().__init__()
+        self.lock, self.pending, self.scheduled = Lock(), {}, False
+        self.generation = -1
+        self.wake.connect(self._drain, Qt.QueuedConnection)
+
+    def post(self, packet):
+        with self.lock:
+            if packet.generation < self.generation:
+                return
+            if packet.generation > self.generation:
+                self.pending.clear()
+                self.generation = packet.generation
+            old = self.pending.get(packet.fast)
+            if old is not None:
+                if old.error:
+                    return
+                values = {} if packet.error else {**old.results, **packet.results}
+                packet = CellDelivery(
+                    packet.generation,
+                    packet.cancel,
+                    packet.fast,
+                    values,
+                    packet.error,
+                    old.terminal or packet.terminal,
+                )
+            self.pending[packet.fast] = packet
+            if self.scheduled:
+                return
+            self.scheduled = True
+        with suppress(RuntimeError):
+            self.wake.emit()
+
+    def _drain(self):
+        with self.lock:
+            pending, self.pending = self.pending, {}
+            self.scheduled = False
+        for packet in pending.values():
+            self.finished.emit(packet)
 
 
 class _Worker:
@@ -65,6 +117,7 @@ class _Worker:
                         engine = CorrelogramEngine(source)
                     with self.shared['lock']:
                         engine.results = OrderedDict(self.shared['cache'])
+                        engine.catalog = self.shared.get('catalog')
                     # The fast lane never waits for the recording-I/O lease.
                     with (
                         nullcontext() if self.fast else heavy_io(lambda: _check_cancel(cancelled))
@@ -81,18 +134,31 @@ class _Worker:
                             dedup=config['dedup'],
                             cancel=cancelled,
                             prepared_only=self.fast,
+                            allow_incompatible=config.get('allow_incompatible', False),
+                            deliver=(
+                                lambda cells, terminal, generation=generation, cancel=cancel: (
+                                    self.delivery.post(
+                                        CellDelivery(
+                                            generation, cancel, self.fast, cells, terminal=terminal
+                                        )
+                                    )
+                                )
+                            )
+                            if not self.fast
+                            else None,
                             **config['policy'],
                         )
                     _check_cancel(cancelled)
-                    if not self.fast:
-                        with self.shared['lock']:
+                    with self.shared['lock']:
+                        self.shared['catalog'] = engine.catalog
+                        if not self.fast:
                             self.shared['cache'] = OrderedDict(engine.results)
                 except CancelledError:
                     continue
                 except Exception as exc:
                     error = str(exc)
                 if not cancelled():
-                    self.delivery.finished.emit((generation, cancel, self.fast, results, error))
+                    self.delivery.post(CellDelivery(generation, cancel, self.fast, results, error))
         finally:
             if source:
                 source.close()
@@ -102,7 +168,7 @@ class CorrelogramService(QObject):
     """One coalesced generation, bounded queues/cache; no worker touches widgets.
 
     Trusted original/cache cells arrive independently of grouped demand work.
-    Demand completion is grouped, not per-cell progressive.
+    Disjoint indexed root cohorts publish independently after authentication.
     """
 
     changed = pyqtSignal()
@@ -114,11 +180,24 @@ class CorrelogramService(QObject):
         self._closed, self._generation = False, 0
         self._token = self._payload = self._cancel = None
         self._started_generation = None
-        self._demand_done = False
+        self.state = 'planned'
+        self._cell_priorities = {}
         self._workers = []
         self._delivery = _Delivery()
-        self._delivery.finished.connect(self._completed, Qt.QueuedConnection)
+        self._delivery.finished.connect(self._completed)
         self._shared = {'lock': Lock(), 'cache': OrderedDict()}
+        self.prepared_grid = None
+        from .correlogram_store import read_prepared_grid
+
+        try:
+            hint = read_prepared_grid(controller.dir_path, with_catalog=True, hint_only=True)
+            if hint:
+                self.prepared_grid, self._shared['catalog'] = hint
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # The worker reports invalid optional evidence; sampling stays usable.
+        self._notification = QTimer(self)
+        self._notification.setSingleShot(True)
+        self._notification.timeout.connect(self.changed.emit)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._start)
@@ -134,6 +213,7 @@ class CorrelogramService(QObject):
         exclusion_ms=0.3,
         exclude_auto=False,
         exclude_cross=False,
+        allow_incompatible=False,
     ):
         if self._closed:
             return
@@ -143,6 +223,7 @@ class CorrelogramService(QObject):
             'bin_size': bin_size,
             'window_size': window_size,
             'dedup': dedup,
+            'allow_incompatible': bool(allow_incompatible),
             'policy': {
                 'exclusion_ms': exclusion_ms,
                 'exclude_auto': exclude_auto,
@@ -158,7 +239,8 @@ class CorrelogramService(QObject):
             return
         self._token = token
         self._generation += 1
-        self._demand_done = False
+        self.state = 'planned'
+        self._cell_priorities.clear()
         if self._cancel:
             self._cancel.set()
         self.results = {}
@@ -185,19 +267,29 @@ class CorrelogramService(QObject):
                 for fast in (True, False)
             ]
         self._cancel = Event()
+        self.state = 'running'
         expressions, config = self._payload
         job = self._generation, expressions, config, self._cancel
         for worker in self._workers:
             worker.submit(job)
 
     def _completed(self, delivery):
-        generation, cancel, fast, results, error = delivery
+        if isinstance(delivery, tuple):
+            delivery = CellDelivery(*delivery)
+        generation, cancel, fast, results, error = (
+            delivery.generation,
+            delivery.cancel,
+            delivery.fast,
+            delivery.results,
+            delivery.error,
+        )
         if (
             self._closed
             or generation != self._generation
             or cancel is not self._cancel
             or cancel.is_set()
-            or (fast and self._demand_done)
+            or self.state == 'failed'
+            or (fast and self.state == 'complete')
         ):
             return
         expressions, config = self._payload
@@ -209,25 +301,43 @@ class CorrelogramService(QObject):
                 dedup=config['dedup'],
                 bin_size=config['bin_size'],
                 window_size=config['window_size'],
+                allow_incompatible=config.get('allow_incompatible', False),
             )
             return
         # Late fast deliveries must never replace a newer demand cell.
         for pair, result in results.items():
-            if pair not in self.results or not fast:
+            priority = 1 if fast else 2
+            if priority >= self._cell_priorities.get(pair, 0):
                 self.results[pair] = result
-        self._demand_done |= not fast
-        if error and not fast:
+                self._cell_priorities[pair] = priority
+        if error:
             # Integrity failures invalidate even a preceding fast-lane delivery.
             self.results.clear()
+            self.state = 'failed'
+        elif (not fast and delivery.terminal) or len(self.results) == len(expressions) * (
+            len(expressions) + 1
+        ) // 2:
+            self.state = 'complete'
+        reasons = sorted({r.get('message', '') for r in self.results.values() if r.get('message')})
         self.message = (
             f'sampled / full unavailable: {error}'
             if error
-            else ('sampled / computing full' if not self._demand_done else '')
+            else (
+                '; '.join(reasons)
+                if reasons
+                else ('sampled / computing full' if self.state != 'complete' else '')
+            )
         )
-        self.changed.emit()
+        if delivery.terminal and not fast:
+            self._notification.stop()
+            self.changed.emit()
+        elif not self._notification.isActive():
+            self._notification.start(40)
 
     def close(self):
         self._closed = True
+        self.state = 'cancelled'
+        self._notification.stop()
         self._timer.stop()
         if self._cancel:
             self._cancel.set()
@@ -237,3 +347,4 @@ class CorrelogramService(QObject):
         self._payload = None
         with self._shared['lock']:
             self._shared['cache'].clear()
+            self._shared['catalog'] = None

@@ -248,7 +248,7 @@ def _ccg(config, receive_task, emit):
     auto_counts = np.zeros((len(units), grid.n_bins), dtype=np.int64)
     fused = (
         _native is not None
-        and hasattr(_native, '_prepare')
+        and hasattr(_native, '_prepare_near')
         and np.array_equal(np.unique(config['pairs']), units)
     )
     raw_class = _PreparedPairAccumulator if fused else PairAccumulator
@@ -258,8 +258,10 @@ def _ccg(config, receive_task, emit):
         batch_size=config['batch_size'],
         max_tail=config['tail_rows'],
         max_bytes=config['memory_bytes'],
-        **({'auto_counts': auto_counts} if fused else {}),
+        **({'auto_counts': auto_counts, 'near': True} if fused else {}),
     )
+    if not fused:
+        raw._enable_near()
     # One cumulative dedup table; unit accumulators are views into its rows.
     # Grouping avoids comparing kept spikes from unrelated original units.
     autos = {
@@ -383,8 +385,8 @@ def _ccg(config, receive_task, emit):
         raise ValueError('Certified bitmap changed during counting.')
     path = Path(config['directory']) / f'ccg-{config["worker"]}.bin'
     with path.open('wb') as stream:
-        histogram_bytes = raw.counts.nbytes + auto_counts.nbytes
-        for counts in (raw.counts, auto_counts):
+        histogram_bytes = raw.counts.nbytes + auto_counts.nbytes + raw.near_counts.nbytes
+        for counts in (raw.counts, auto_counts, raw.near_counts):
             for block in histogram_blocks(counts, histogram_bytes):
                 if np.any(block < 0):
                     raise ValueError('Negative CCG counts before publication.')

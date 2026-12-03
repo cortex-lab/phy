@@ -223,8 +223,14 @@ def test_worker_native_and_numpy_same_literal(tmp_path, monkeypatch, compiled):
     emitted = []
     _ccg(config, lambda: next(tasks), emitted.append)
     raw, auto, _ = literal(ticks, labels, keep, pairs, grid)
-    actual = np.fromfile(tmp_path / 'ccg-0.bin', dtype='<i8').reshape(5, grid.n_bins)
+    payload = np.fromfile(tmp_path / 'ccg-0.bin', dtype='<i8')
+    actual = payload[: 5 * grid.n_bins].reshape(5, grid.n_bins)
     np.testing.assert_array_equal(actual, np.vstack((raw, auto)))
+    near_grid = CorrelogramGrid(grid.sample_rate, grid.bin_size, 0.0006)
+    expected_near = literal(ticks, labels, keep, pairs, near_grid)[0]
+    np.testing.assert_array_equal(
+        payload[5 * grid.n_bins :].reshape(3, grid.near_bins), expected_near
+    )
     assert emitted[-1][4]['fused'] == compiled
 
 
