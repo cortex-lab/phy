@@ -472,8 +472,15 @@ class CorrelogramEngine:
         """
         store = None
         try:
-            if summary_store_reference(self.source.path) is not None:
-                store = SummaryStore(self.source)
+            try:
+                if summary_store_reference(self.source.path) is not None:
+                    store = SummaryStore(self.source)
+            except (OSError, ValueError, KeyError, TypeError):
+                # No timestamp bytes have contributed to a result yet. An absent
+                # or invalid optional snapshot can use independently authenticated
+                # original source. Failures after cohort publication still revoke
+                # the generation and never restart a partially consumed scan.
+                store = None
             expressions = {hash_json(e): e for c in cells.values() for e in c[:2]}
             required = set().union(*(self.source._required(e) for e in expressions.values()))
             from .parent_history import TOKENS

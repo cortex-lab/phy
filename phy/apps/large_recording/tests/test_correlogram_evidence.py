@@ -334,3 +334,30 @@ def test_native_near_overflow_checks_all_buffers_before_increment():
         )
     assert not autos.any() and not acc.counts.any()
     np.testing.assert_array_equal(acc.near_counts, before)
+
+
+@pytest.mark.parametrize('failure', ['missing', 'corrupt'])
+def test_invalid_optional_timestamp_store_uses_authenticated_source(tmp_path, failure):
+    from phy.apps.large_recording.summary_store import build_summary_store
+
+    source, package = make_package(tmp_path)
+    store = build_summary_store(package, tmp_path / 'timestamps', timestamps=True, batch_size=2)
+    if failure == 'missing':
+        store.rename(tmp_path / 'offline-timestamps')
+    else:
+        (store / 'index.json').write_text('{}')
+    with LiveSummaryEngine(package, batch_size=2) as reader:
+        engine = CorrelogramEngine(reader)
+        deliveries = []
+        expression = {0: {'kind': 'source', 'unit': 0}}
+        result = engine.resolve(
+            expression, dedup=False, deliver=lambda batch, terminal: deliveries.append(batch)
+        )
+        assert result[0, 0]['status'] == 'full'
+        assert engine.last_path == 'source'
+        ticks = np.load(source / 'spike_times.npy')
+        labels = np.load(source / 'spike_clusters.npy')
+        direct = PairAccumulator(CorrelogramGrid(30000), [(0, 0)])
+        direct.feed(ticks[labels == 0], labels[labels == 0].astype(np.int64))
+        np.testing.assert_array_equal(result[0, 0]['counts'], direct.pair(0, 0))
+        assert deliveries[-1][0, 0]['status'] == 'full'

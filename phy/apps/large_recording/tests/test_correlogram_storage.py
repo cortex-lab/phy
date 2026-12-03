@@ -184,8 +184,14 @@ def test_hash_tamper_and_warm_timestamp_cache(tmp_path, target):
         raw = path.read_bytes()
         path.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
         # A warm result cannot survive a changed payload/catalog stamp.
+        # Failure opening optional metadata may use newly authenticated source;
+        # failure during timestamp consumption must never publish partial counts.
         result = engine.resolve(expression)
-        assert result[0, 0]['status'] == 'unavailable'
+        if target == 'index.json':
+            assert result[0, 0]['status'] == 'full'
+            assert engine.last_path == 'source'
+        else:
+            assert result[0, 0]['status'] == 'unavailable'
 
 
 def test_prepared_record_tampering_rejected_offline(tmp_path):

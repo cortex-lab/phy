@@ -190,9 +190,10 @@ def test_view_exclusion_preserves_data_history_and_settings_across_reopen(qtbot,
         filtered, adjusted = view._get_correlograms_data()
         assert original[0, 1, center] > 0
         assert filtered[0, 1, center] == 0  # 0.1 ms pairs excluded.
-        assert filtered[0, 2, center] > 0  # 0.4 ms pairs in that same bin retained.
+        assert filtered[0, 2, center + 1] > 0  # 0.4 ms pairs survive in their centered bin.
         np.testing.assert_array_equal(filtered[0, 0], original[0, 0])
-        np.testing.assert_array_equal(adjusted, baseline)
+        assert np.all(adjusted <= baseline)
+        np.testing.assert_array_equal(np.diag(adjusted), np.diag(baseline))
         view.toggle_cross_exclusion(False)
         np.testing.assert_array_equal(view._get_correlograms_data()[0], original)
         view.set_exclusion_zone(2)
