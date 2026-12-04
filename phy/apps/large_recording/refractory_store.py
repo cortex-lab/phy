@@ -370,6 +370,14 @@ def _chronological(store, source, roots, cancel):
         raise RefractoryUnavailable('RP ancestor streams exceed memory budget.')
     batch_size = min(source.batch_size, max(1, available // (512 * max(1, len(roots)))))
     streams = [_unit_batches(store, source, r, batch_size, cancel) for r in roots]
+    # Array prefixes eliminate per-row Python work for ordinary selected roots.
+    # Tiny chunks and large root sets can make repeated watermark searches more
+    # expensive than the heap; keep the measured safe fallback for those cases.
+    if batch_size >= 256 and len(roots) <= 64:
+        from .chronological_merge import merge_chunks
+
+        yield from merge_chunks(streams, batch_size, cancel)
+        return
     active, positions, heap = {}, {}, []
 
     def push(i):

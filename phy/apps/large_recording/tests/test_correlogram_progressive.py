@@ -81,8 +81,9 @@ def _track_roots(monkeypatch, *, failure=None):
 
 @pytest.mark.parametrize('generic', [False, True])
 @pytest.mark.parametrize('dedup', [False, True])
+@pytest.mark.parametrize('batch_size', [2, 4096])
 def test_connected_cells_publish_after_their_roots_before_late_root(
-    recording, monkeypatch, generic, dedup
+    recording, monkeypatch, generic, dedup, batch_size
 ):
     package, ticks, labels, amplitudes = recording
     if generic:
@@ -103,7 +104,7 @@ def test_connected_cells_publish_after_their_roots_before_late_root(
             deliveries[pair] = frozenset(finished)
             snapshots[pair] = (value['counts'], value['counts'].copy())
 
-    with LiveSummaryEngine(package, batch_size=2) as reader:
+    with LiveSummaryEngine(package, batch_size=batch_size) as reader:
         engine = CorrelogramEngine(reader)
         result = engine.resolve(expressions, dedup=dedup, deliver=deliver)
         assert reads == [0, 1, 2]

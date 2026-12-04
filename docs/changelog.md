@@ -13,6 +13,10 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Merge authenticated timestamp chunks with bounded array sorting for ordinary
+  selections, preserving equal-timestamp source order and keeping the heap path
+  for small chunks or many source roots.
+
 - Retain authenticated raw and near-zero demand correlograms for edited clusters,
   so default exclusion switches reuse the first calculation. Share those products
   with the fast worker, bound the combined cache and count proven disjoint
