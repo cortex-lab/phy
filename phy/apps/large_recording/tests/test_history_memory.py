@@ -325,6 +325,8 @@ def test_manifest_structural_admission_and_available_memory(tmp_path, monkeypatc
 
 
 def test_manifest_rejects_malformed_and_changed_input(tmp_path, monkeypatch):
+    import os
+
     from phy.apps.large_recording.history_memory import read_manifest
 
     path = tmp_path / 'manifest.json'
@@ -332,6 +334,7 @@ def test_manifest_rejects_malformed_and_changed_input(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         read_manifest(path)
     path.write_bytes(b'{"a":1}')
+    original_stat = path.stat()
     original_open = Path.open
 
     class ChangedStream:
@@ -349,6 +352,11 @@ def test_manifest_rejects_malformed_and_changed_input(tmp_path, monkeypatch):
             raw = self.stream.read(size)
             with original_open(path, 'wb') as changed:
                 changed.write(b'{"a":2}')
+            # A same-size write can retain coarse Windows timestamps. Force an
+            # observable epoch change rather than relying on write granularity.
+            os.utime(
+                path, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns + 2_000_000_000)
+            )
             return raw
 
     monkeypatch.setattr(
@@ -427,6 +435,24 @@ def legacy_json_charge(raw):
         b'1234567890' * 10000,
         b'"' + b'x' * 100000 + b'"',
         b'\xff\xfe',
+    ],
+    ids=[
+        'empty',
+        'whitespace',
+        'primitives',
+        'escaped-string',
+        'escaped-unicode',
+        'utf8',
+        'unterminated',
+        'truncated-escape',
+        'invalid-unicode',
+        'malformed-scalars',
+        'malformed-adjacency',
+        'many-escapes',
+        'deep-nesting',
+        'huge-number',
+        'huge-string',
+        'invalid-utf8',
     ],
 )
 def test_fast_scanner_preserves_exact_charge_for_valid_and_malformed_inputs(raw):

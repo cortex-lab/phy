@@ -213,6 +213,9 @@ def test_legacy_without_rp_fills_population_once_without_delaying_full_counts(
         again = engine.resolve(expressions, dedup=True)
         assert again[0, 0]['firing_rate'] == result[0, 0]['firing_rate']
         reader._open = original_open
+        # Simulate an offline source after releasing its mapped/open files.
+        # Keep the same warm engine and evidence cache through the transition.
+        reader.close()
         source.rename(tmp_path / 'offline-source')
         offline = engine.resolve(expressions, dedup=True)
         assert offline[0, 0]['status'] == 'full'

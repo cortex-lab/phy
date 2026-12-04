@@ -286,13 +286,29 @@ def test_combined_rp_and_ccg_reuse_one_decision_pass(tmp_path, monkeypatch, work
 
 
 @pytest.mark.parametrize('wire_megabytes', [3.3, 4.6])
-def test_prepare_large_manifest_atomic_validation(tmp_path, monkeypatch, wire_megabytes):
+@pytest.mark.parametrize('newline', ['\n', '\r\n'], ids=['lf', 'crlf'])
+def test_prepare_large_manifest_atomic_validation(tmp_path, monkeypatch, wire_megabytes, newline):
+    from pathlib import Path
+
     from phy.apps.large_recording import automatic_preparation
     from phy.apps.large_recording.curation import BoundedSession
-    from phy.apps.large_recording.history_memory import read_manifest
+    from phy.apps.large_recording.history_memory import (
+        WORKING_BYTES,
+        json_admission,
+        read_manifest,
+    )
     from phy.apps.large_recording.source import Source
 
     monkeypatch.setattr(automatic_preparation, 'available_resources', lambda: (1, 8 * 1024**3))
+    original_write_text = Path.write_text
+
+    def write_manifest_text(path, data, *args, **kwargs):
+        if path.name == '_phy_curation_manifest.json':
+            kwargs['newline'] = newline
+        return original_write_text(path, data, *args, **kwargs)
+
+    # Exercise both native text wire formats on every test platform.
+    monkeypatch.setattr(Path, 'write_text', write_manifest_text)
     params = make_sorting(tmp_path / 'full')
     row = {'unit': 1, 'label': 'good', 'origin': 'original', 'round': 0, 'detail': 'reviewed'}
     sample = {'metadata_provenance': {'history': [row, row]}}
@@ -317,7 +333,14 @@ def test_prepare_large_manifest_atomic_validation(tmp_path, monkeypatch, wire_me
         bin_seconds=5,
     )
     manifest_path = output / '_phy_curation_manifest.json'
-    assert wire_megabytes * 0.99e6 < manifest_path.stat().st_size < wire_megabytes * 1.03e6
+    raw = manifest_path.read_bytes()
+    # The target fixture dimensions use LF JSON; Windows text output adds CRLF.
+    # Normalize only this approximate size check, never the admitted input.
+    lf_size = len(raw.replace(b'\r\n', b'\n'))
+    assert (b'\r\n' in raw) == (newline == '\r\n')
+    assert wire_megabytes * 0.99e6 < lf_size < wire_megabytes * 1.03e6
+    with pytest.raises(ValueError, match='admission'):
+        json_admission(raw, WORKING_BYTES)
     assert len(read_manifest(manifest_path)['metadata_provenance']['history']) == len(
         lineage['metadata_provenance']['history']
     )

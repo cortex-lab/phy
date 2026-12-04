@@ -100,3 +100,21 @@ Carl's reported B01 baseline remains external evidence: 8.96 billion spikes,
 1,055 units, 1,171 hours, approximately 1h45 total preparation, 57 minutes in CCG
 counting, a 383-MB CCG store, and approximately 4-GB GUI memory. Full B01 timing
 and biological/curation acceptance of this update still require Carl's machine.
+
+## Windows test-fixture follow-up
+
+The first remote Windows run exposed four fixture portability assumptions:
+oversized generated pytest IDs, renaming a directory with open source files,
+same-tick file modifications, and LF-only byte-size expectations for text JSON.
+The follow-up changes three test files only. It gives the same scanner inputs
+short IDs, releases source handles while preserving the warm engine/cache,
+forces an observable modification epoch, and exercises LF and CRLF manifests
+explicitly. Actual wire bytes still undergo admission and must exceed the old
+64-MiB structural budget. Integrity assertions and production guards remain.
+
+All 67 tests in the affected files, plus lint and formatting, pass locally.
+`windows-portability.json` records the changed test hashes and verifies that all
+other frozen runtime/test/native pins remain identical. This is the explicit
+exception to the exact-pin contract above: the original full gate and benchmark
+evidence continue to describe the unchanged runtime; the modified fixture setup
+has its own focused validation, with fresh remote CI checked after publication.
