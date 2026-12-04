@@ -1993,7 +1993,7 @@ class Supervisor:
         elif sender is self.similarity_view:
             self.transfer_to_primary((cluster_id,))
 
-    def _settle_selection(self):
+    def _settle_selection(self, *, require_similarity=False):
         """Deliver table selections before capturing action targets or history."""
         if getattr(self, '_settling_selection', False):
             raise RuntimeError('Cannot mutate curation while selection observers are running.')
@@ -2008,6 +2008,11 @@ class Supervisor:
                 # Primary selection resets invalidate old candidate operations first.
                 for view in views:
                     view.debouncer.flush()
+                if self._similarity_pending and (
+                    require_similarity or self.similarity_view._selection_after_rank is not None
+                ):
+                    self._similarity_worker.finish_active()
+                    continue
                 if not any(view.debouncer.has_pending for view in views):
                     return
             raise RuntimeError('Selection observers did not settle before the curation action.')
@@ -3025,7 +3030,7 @@ class Supervisor:
 
     def add_to_merge(self, cluster_ids, insertion=None, callback=None):
         """Transfer candidate IDs into the Merge workspace."""
-        self._settle_selection()
+        self._settle_selection(require_similarity=True)
         cluster_ids = tuple(cluster_ids)
         candidates = set(self.similarity_view.get_ids())
         if not set(cluster_ids) <= candidates:

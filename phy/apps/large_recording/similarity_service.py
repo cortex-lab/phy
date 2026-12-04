@@ -1,7 +1,7 @@
 """Per-GUI ranking of immutable bounded spike membership snapshots."""
 
 from collections import OrderedDict
-from concurrent.futures import CancelledError, ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor, wait
 from threading import Event
 from weakref import ref
 
@@ -127,6 +127,13 @@ class BoundedSimilarityService(QObject):
                 callback(future)
         finally:
             self._start()
+
+    def finish_active(self):
+        """Deliver a rank synchronously when an explicit curation action needs it."""
+        if self._active is not None:
+            future = self._active[0]
+            wait((future,))
+            self._complete(future)
 
     def rank_for_navigation(self, snapshot, seeds):
         """Resolve compound actions whose next selection depends on table navigation."""

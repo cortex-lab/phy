@@ -321,3 +321,24 @@ def test_merge_cancel_restores_similarity_selection_sort_and_filter(qtbot, tmp_p
     finally:
         gui.close()
         controller.close()
+
+
+def test_immediate_merge_settles_explicit_similarity_selection_before_preflight(qtbot, tmp_path):
+    _, controller = make_controller(tmp_path)
+    gui = controller.create_gui(default_views=[], do_prompt_save=False)
+    supervisor = controller.supervisor
+    try:
+        supervisor.select([0])
+        supervisor.similarity_view.select([2])
+        assert supervisor._similarity_pending
+        assert supervisor.selected == [0]
+
+        result = supervisor.merge(to=100)
+        assert result.added == [100]
+        assert supervisor.session.events[-1]['parents'] == [0, 2]
+        history = supervisor._global_history.current_item.selection_before
+        assert history.cluster_ids == (0,)
+        assert history.similar_ids == (2,)
+    finally:
+        gui.close()
+        controller.close()
