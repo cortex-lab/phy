@@ -176,6 +176,7 @@ def test_prepared_whole_call_admission_and_cancel(native, monkeypatch):
 @pytest.mark.parametrize('compiled', [False, True])
 def test_worker_native_and_numpy_same_literal(tmp_path, monkeypatch, compiled):
     import importlib
+    import os
 
     from phy.apps.large_recording.preparation_worker import _bootstrap, _ccg, signature
 
@@ -195,9 +196,13 @@ def test_worker_native_and_numpy_same_literal(tmp_path, monkeypatch, compiled):
         p = tmp_path / name
         np.save(p, value)
         a = np.load(p, mmap_mode='r')
+        # Match production's separate descriptor/path authorities. Windows can
+        # report different identity fields through fstat() and stat().
+        with p.open('rb', buffering=0) as stream:
+            descriptor_signature = signature(os.fstat(stream.fileno()))
         desc[name] = {
             'path': str(p),
-            'signature': signature(p.stat()),
+            'signature': descriptor_signature,
             'path_signature': signature(p.stat()),
             'dtype': a.dtype.str,
             'offset': a.offset,

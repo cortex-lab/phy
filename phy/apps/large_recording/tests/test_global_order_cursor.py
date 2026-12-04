@@ -149,10 +149,13 @@ def test_invalid_checkpoint_never_completes(tmp_path, damage):
 @pytest.mark.parametrize('replacement', [False, True])
 def test_source_change_and_partial_read_authentication(tmp_path, replacement):
     path = tmp_path / 'order.bin'
-    blocks = encoded_block(path, np.arange(1024, dtype=np.uint64), 'u64')
-    with path.open('rb') as stream:
+    blocks = encoded_block(path, np.arange(8192, dtype=np.uint64), 'u64')
+    with path.open('rb', buffering=128) as stream:
         cursor = global_order.Cursor(stream, blocks)
         cursor.read(0, 1)
+        # Keep the changed suffix outside Python's buffer. A small whole file
+        # can otherwise remain a valid prefetched snapshot on coarse clocks.
+        assert stream.raw.tell() < path.stat().st_size
         if replacement:
             if os.name == 'nt':
                 pytest.skip('Windows does not permit replacing an open file handle.')
@@ -172,6 +175,28 @@ def test_source_change_and_partial_read_authentication(tmp_path, replacement):
     blocks[0]['sha256'] = '0' * 64
     with path.open('rb') as stream, pytest.raises(ValueError, match='checksum'):
         global_order.read(stream, blocks, 0, 1)
+
+
+def test_unread_suffix_checksum_is_independent_of_metadata_ticks(tmp_path, monkeypatch):
+    path = tmp_path / 'order.bin'
+    blocks = encoded_block(path, np.arange(8192, dtype=np.uint64), 'u64')
+    with path.open('rb', buffering=128) as stream:
+        cursor = global_order.Cursor(stream, blocks)
+        try:
+            cursor.read(0, 1)
+            assert stream.raw.tell() < path.stat().st_size
+            # Model metadata with no observable clock tick; payload validation
+            # must independently reject bytes not read before the mutation.
+            monkeypatch.setattr(cursor, '_signature', lambda: cursor.signature)
+            monkeypatch.setattr(cursor, '_path_signature', lambda: cursor.path_signature)
+            with path.open('r+b') as changed:
+                changed.seek(-1, 2)
+                changed.write(b'\xff')
+            with pytest.raises(ValueError, match='checksum'):
+                cursor.finish()
+            assert cursor.read_bytes == path.stat().st_size
+        finally:
+            cursor.close()
 
 
 def timestamp_store(tmp_path, units, per_unit):

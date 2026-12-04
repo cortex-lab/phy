@@ -159,7 +159,16 @@ def test_demand_evidence_invalidates_on_source_change(tmp_path):
         path = source / 'spike_times.npy'
         changed = np.load(path)
         changed[-1] += 1
-        np.save(path, changed)
+        before = path.stat()
+        # Windows disallows truncating a mapped source. Mutate its existing
+        # payload and make the new file version observable on coarse clocks.
+        with path.open('r+b') as stream:
+            stream.seek(-changed.dtype.itemsize, 2)
+            stream.write(changed[-1:].tobytes())
+        import os
+
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
+        np.testing.assert_array_equal(np.load(path), changed)
         with pytest.raises(ValueError, match='source changed'):
             engine.resolve(expressions, dedup=False, exclude_auto=True)
 

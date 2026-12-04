@@ -79,6 +79,9 @@ def test_shortcuts_are_dock_scoped_and_independent(qtbot, tmp_path, auto_key):
         qtbot.waitUntil(gui.isActiveWindow)
         qtbot.mouseClick(view.canvas, Qt.LeftButton, pos=QPoint(20, 20))
         if isinstance(view.canvas, QWidget):
+            # The offscreen compatibility widget does not acquire focus in the
+            # plot mouse handler. Establish the keyboard test's precondition.
+            view.canvas.setFocus(Qt.MouseFocusReason)
             qtbot.waitUntil(view.canvas.hasFocus)
         else:
             # Native child windows can be active while their owner still has
@@ -142,6 +145,8 @@ def test_exclusion_keys_in_full_bounded_gui_change_counts_without_curation(
     try:
         with qtbot.waitExposed(gui):
             gui.show()
+        # Match the standalone fixture: docking can recreate the child surface.
+        qtbot.waitUntil(lambda: not view._set_floating._timer.isActive())
         gui.activateWindow()
         qtbot.waitUntil(gui.isActiveWindow)
         controller.supervisor.select([0, 1, 2])
@@ -151,6 +156,9 @@ def test_exclusion_keys_in_full_bounded_gui_change_counts_without_curation(
         view.dock.raise_()
         qtbot.mouseClick(view.canvas, Qt.LeftButton, pos=QPoint(20, 20))
         if isinstance(view.canvas, QWidget):
+            # The offscreen compatibility widget does not acquire focus in the
+            # plot mouse handler. Establish the keyboard test's precondition.
+            view.canvas.setFocus(Qt.MouseFocusReason)
             qtbot.waitUntil(view.canvas.hasFocus)
         else:
             view.canvas.requestActivate()
