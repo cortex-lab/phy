@@ -17,6 +17,11 @@ behavior they verify rather than listed separately.
   so default exclusion switches reuse the first calculation. Share those products
   with the fast worker, bound the combined cache and count proven disjoint
   memberships together in one native sweep, with an exact NumPy fallback.
+- Deliver authenticated full correlogram cells as their required timestamp roots
+  complete, including within a connected matrix. Keep other cells counting and
+  revoke earlier deliveries if a later integrity check fails.
+- Share repeated history metadata strings to retain large curation catalogs within
+  the existing working-memory admission budget across Python versions.
 - Fix prepared correlogram change detection and temporary counter cleanup on
   Windows without relaxing source or snapshot integrity checks.
 

@@ -19,7 +19,7 @@ from unittest.mock import patch
 import numpy as np
 
 
-def run(package, baseline_revision, output, repeats):
+def run(package, baseline_revision, output, repeats, dedup=False):
     from phy.apps.large_recording import correlogram_engine
     from phy.apps.large_recording.live_summaries import LiveSummaryEngine
 
@@ -32,6 +32,8 @@ def run(package, baseline_revision, output, repeats):
     if source.name == 'params.py':
         source = source.parent
     labels = np.load(source / 'spike_clusters.npy', mmap_mode='r')
+    if len(labels) != manifest['num_spikes']:
+        raise ValueError('Benchmark source differs from the declared finite copy.')
     units, counts = np.unique(labels, return_counts=True)
     selected = units[np.argsort(-counts, kind='stable')[:15]].tolist()
     if len(selected) != 15:
@@ -73,9 +75,20 @@ def run(package, baseline_revision, output, repeats):
                 implementations.reverse()
             for label, module in implementations:
                 streams = []
+                timestamp_streams = []
                 original = module.source_batches
+                original_timestamp = module.timestamp_batches
 
                 def batches(*args, streams=streams, original=original, **kwargs):
+                    streams.append(0)
+                    index = len(streams) - 1
+                    for batch in original(*args, **kwargs):
+                        streams[index] += len(batch['spike_times.npy'])
+                        yield batch
+
+                def timestamps(
+                    *args, streams=timestamp_streams, original=original_timestamp, **kwargs
+                ):
                     streams.append(0)
                     index = len(streams) - 1
                     for batch in original(*args, **kwargs):
@@ -86,6 +99,7 @@ def run(package, baseline_revision, output, repeats):
                 with (
                     LiveSummaryEngine(package, batch_size=4096, cache_bytes=0) as reader,
                     patch.object(module, 'source_batches', batches),
+                    patch.object(module, 'timestamp_batches', timestamps),
                 ):
                     engine = module.CorrelogramEngine(reader)
                     for auto, cross in (
@@ -96,7 +110,7 @@ def run(package, baseline_revision, output, repeats):
                     ):
                         start = perf_counter()
                         values = engine.resolve(
-                            expressions, dedup=False, exclude_auto=auto, exclude_cross=cross
+                            expressions, dedup=dedup, exclude_auto=auto, exclude_cross=cross
                         )
                         elapsed = perf_counter() - start
                         assert len(values) == 136
@@ -117,6 +131,7 @@ def run(package, baseline_revision, output, repeats):
                     'implementation': label,
                     'queries': results,
                     'source_stream_rows': streams,
+                    'timestamp_stream_rows': timestamp_streams,
                 }
                 runs.append(run)
                 print(json.dumps(run), flush=True)
@@ -129,6 +144,7 @@ def run(package, baseline_revision, output, repeats):
     report = {
         'scope': '16 edited memberships, 136 cells; four exclusion policies; counting only, no GUI; finite Carl AIND engineering copy, not full B01',
         'baseline_revision': baseline_revision,
+        'dedup': dedup,
         'source_rows': manifest['num_spikes'],
         'original_units': selected,
         'split_threshold': threshold,
@@ -144,7 +160,8 @@ if __name__ == '__main__':
     parser.add_argument('--baseline-revision', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--repeats', type=int, default=2)
+    parser.add_argument('--dedup', action='store_true')
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error('--repeats must be positive')
-    run(args.package, args.baseline_revision, args.output, args.repeats)
+    run(args.package, args.baseline_revision, args.output, args.repeats, args.dedup)

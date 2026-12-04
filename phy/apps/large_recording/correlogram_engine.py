@@ -258,27 +258,40 @@ def _shared_units(cells):
     return {unit: index for index, unit in enumerate(expressions)}, expressions
 
 
-def timestamp_batches(store, source, roots, cancel):
-    """Reuse the authenticated merge even when a v2 store lacks amplitudes.
+def timestamp_batches(store, source, roots, cancel, finished=None):
+    """Merge authenticated timestamp rows, tracking naturally exhausted roots.
 
-    Missing amplitudes are explicit NaNs for the duplicate filter, which marks
-    dedup unavailable. Raw timestamp counts remain usable. No fabricated field
-    is used for membership predicates or persisted as membership.
+    A finished marker becomes usable only after the caller has counted the next
+    complete merged output batch: the merger may still hold the root's final rows.
+    Legacy stores missing amplitudes retain explicit unavailable dedup semantics.
     """
-    if 'amplitude' in store.dtype.names:
+    if finished is None and 'amplitude' in store.dtype.names:
         yield from _chronological(store, source, roots, cancel)
         return
 
-    class RawRows:
-        def batches(self, root, batch_size, cancel):
-            for rows in store.batches(root, batch_size, cancel):
-                packed = np.empty(len(rows), dtype=rows.dtype.descr + [('amplitude', '<f8')])
-                for name in rows.dtype.names:
-                    packed[name] = rows[name]
-                packed['amplitude'] = np.nan
-                yield packed
+    class TimestampRows:
+        def __getattr__(self, name):
+            return getattr(store, name)
 
-    yield from _chronological(RawRows(), source, roots, cancel)
+        def batches(self, root, batch_size, cancel):
+            batches = store.batches(root, batch_size, cancel)
+            try:
+                for rows in batches:
+                    if 'amplitude' not in rows.dtype.names:
+                        packed = np.empty(
+                            len(rows), dtype=rows.dtype.descr + [('amplitude', '<f8')]
+                        )
+                        for name in rows.dtype.names:
+                            packed[name] = rows[name]
+                        packed['amplitude'] = np.nan
+                        rows = packed
+                    yield rows
+                if finished is not None:
+                    finished.add(root)
+            finally:
+                batches.close()
+
+    yield from _chronological(TimestampRows(), source, roots, cancel)
 
 
 class CorrelogramEngine:
@@ -480,6 +493,10 @@ class CorrelogramEngine:
                 try:
 
                     def publish_cohort(values):
+                        if self.last_path == 'source':
+                            consume_source(
+                                dict(self.source.path_signatures), self.source.metadata_signature
+                            )
                         for pair in values:
                             entry = candidates.get(pair)
                             if entry is not None and entry.path == 'source':
@@ -635,17 +652,17 @@ class CorrelogramEngine:
             for _, cohort in cohorts:
                 _check_cancel(cancel)
                 computed = self._demand_cohort(
-                    cohort, grid, cancel, progress, policy, store, candidates
+                    cohort, grid, cancel, progress, policy, store, candidates, deliver
                 )
-                if deliver:
-                    deliver(computed)
                 results.update(computed)
             return results
         finally:
             if store:
                 store.close()
 
-    def _demand_cohort(self, cells, grid, cancel, progress, policy, store, candidates=None):
+    def _demand_cohort(
+        self, cells, grid, cancel, progress, policy, store, candidates=None, deliver=None
+    ):
         """Read the union of selected roots once; authenticate to exhaustion."""
         expressions = {hash_json(e): e for c in cells.values() for e in c[:2]}
         source = self.source
@@ -670,6 +687,8 @@ class CorrelogramEngine:
             - 1048576
             - (self.catalog.resident_bytes if self.catalog is not None else 0)
             - (store.index_memory_bytes if store is not None else 0)
+            - len(expressions) * len(roots) * 64
+            - len(cells) * 128
         )
         if work_bytes <= 0:
             raise ValueError('Correlogram outputs exceed the request memory budget.')
@@ -718,6 +737,79 @@ class CorrelogramEngine:
                 collect_evidence=collect,
                 **cell_policy,
             )
+        results, pending, finished = {}, dict.fromkeys(cells), set()
+        expression_roots = {key: ancestors(expression) for key, expression in expressions.items()}
+        cell_roots = {
+            pair: (expression_roots[hash_json(left)], expression_roots[hash_json(right)])
+            for pair, (left, right, _) in cells.items()
+        }
+        completed_count = 0
+
+        def finish(selected_pairs):
+            _check_cancel(cancel)
+            values = {}
+            signatures = (
+                tuple(source.path_signatures.items()) if self.last_path == 'source' else ()
+            )
+            metadata = source.metadata_signature if self.last_path == 'source' else None
+            for pair in selected_pairs:
+                _, _, dedup = cells[pair]
+                pending.pop(pair)
+                state = shared_state if shared else states[pair]
+                auto = pair[0] == pair[1]
+                unit = dense[pair[0]] if shared else 0
+                if dedup:
+                    if shared:
+                        dedup_units.discard(unit)
+                    state.filtered(
+                        unit, np.empty(0, dtype=np.int64), np.empty(0), cancel, final=True
+                    )
+                    if unit in state.unavailable:
+                        values[pair] = {
+                            'status': 'unavailable',
+                            'message': state.unavailable[unit],
+                        }
+                        continue
+                    value = state.autos[unit].pair(unit, unit).copy()
+                    product = CellEvidence(value, zero_through=state.filters[unit].radius)
+                else:
+                    value = (
+                        state.raw.pair(dense[pair[0]], dense[pair[1]]).copy()
+                        if shared
+                        else _compose(state.raw.pair, auto, grid.half_bins)
+                    )
+                    correction = None
+                    if collect:
+                        correction = (
+                            state.raw.near_pair(dense[pair[0]], dense[pair[1]]).copy()
+                            if shared
+                            else _compose(state.raw.near_pair, auto, grid.near_center)
+                        )
+                    product = CellEvidence(
+                        value,
+                        correction,
+                        radius=grid.near_radius if collect else None,
+                    )
+                if collect:
+                    if candidates is not None:
+                        candidates[pair] = _EvidenceEntry(
+                            product, self.last_path, signatures, metadata
+                        )
+                    value, _, reason = product.project(
+                        grid,
+                        bool(policy.get('exclude_auto' if auto else 'exclude_cross', False)),
+                        radius,
+                    )
+                    if value is None:
+                        raise ValueError(reason)
+                value.flags.writeable = False
+                values[pair] = {'status': 'full', 'counts': value}
+            results.update(values)
+            _check_cancel(cancel)
+            if values and deliver:
+                deliver(values)
+
+        batches = None
         original_max_bytes = source.max_bytes
         source.max_bytes = source_budget
         try:
@@ -732,7 +824,7 @@ class CorrelogramEngine:
             if timestamp_ok:
                 if 'amplitudes.npy' in required and 'amplitude' not in store.dtype.names:
                     raise ValueError('Amplitude membership requires authenticated raw amplitudes.')
-                batches = timestamp_batches(store, source, roots, cancel)
+                batches = timestamp_batches(store, source, roots, cancel, finished)
                 self.last_path = 'timestamps'
             else:
                 batches = source_batches(source, expressions, cancel, progress, amplitudes=True)
@@ -775,7 +867,8 @@ class CorrelogramEngine:
                             )
                         state.check()
                         continue
-                    for pair, (left, right, dedup) in cells.items():
+                    for pair in pending:
+                        left, right, dedup = cells[pair]
                         state = states[pair]
                         lm = source._mask(left, part, memo)
                         rm = source._mask(right, part, memo)
@@ -798,68 +891,30 @@ class CorrelogramEngine:
                                 cancel,
                             )
                         state.check()
+                if timestamp_ok and len(finished) != completed_count:
+                    completed_count = len(finished)
+                    finish(
+                        [
+                            pair
+                            for pair in pending
+                            if all(ancestors <= finished for ancestors in cell_roots[pair])
+                        ]
+                    )
                 if progress:
                     progress('full correlogram timestamp rows', 0, None)
             # Exhausting _chronological exhausts every per-unit hash iterator.
             if self.last_path == 'source':
                 source._unchanged()
-            results = {}
-            signatures = (
-                tuple(source.path_signatures.items()) if self.last_path == 'source' else ()
-            )
-            metadata = source.metadata_signature if self.last_path == 'source' else None
-            for pair, (_, _, dedup) in cells.items():
-                state = shared_state if shared else states[pair]
-                auto = pair[0] == pair[1]
-                unit = dense[pair[0]] if shared else 0
-                if dedup:
-                    state.filtered(
-                        unit, np.empty(0, dtype=np.int64), np.empty(0), cancel, final=True
-                    )
-                    if unit in state.unavailable:
-                        results[pair] = {
-                            'status': 'unavailable',
-                            'message': state.unavailable[unit],
-                        }
-                        continue
-                    value = state.autos[unit].pair(unit, unit).copy()
-                    product = CellEvidence(value, zero_through=state.filters[unit].radius)
-                else:
-                    value = (
-                        state.raw.pair(dense[pair[0]], dense[pair[1]]).copy()
-                        if shared
-                        else _compose(state.raw.pair, auto, grid.half_bins)
-                    )
-                    correction = None
-                    if collect:
-                        correction = (
-                            state.raw.near_pair(dense[pair[0]], dense[pair[1]]).copy()
-                            if shared
-                            else _compose(state.raw.near_pair, auto, grid.near_center)
-                        )
-                    product = CellEvidence(
-                        value,
-                        correction,
-                        radius=grid.near_radius if collect else None,
-                    )
-                if collect:
-                    if candidates is not None:
-                        candidates[pair] = _EvidenceEntry(
-                            product, self.last_path, signatures, metadata
-                        )
-                    value, _, reason = product.project(
-                        grid,
-                        bool(policy.get('exclude_auto' if auto else 'exclude_cross', False)),
-                        radius,
-                    )
-                    if value is None:
-                        raise ValueError(reason)
-                value.flags.writeable = False
-                results[pair] = {'status': 'full', 'counts': value}
+            finish(list(pending))
             _check_cancel(cancel)
             return results
         finally:
-            source.max_bytes = original_max_bytes
+            try:
+                close = getattr(batches, 'close', None)
+                if close is not None:
+                    close()
+            finally:
+                source.max_bytes = original_max_bytes
 
 
 def _compose(pair, auto, center):
