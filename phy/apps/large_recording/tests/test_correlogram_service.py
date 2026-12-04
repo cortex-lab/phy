@@ -35,6 +35,157 @@ def test_late_fast_delivery_cannot_revive_failed_integrity_check(qtbot, tmp_path
             service.close()
 
 
+def test_progress_delivery_coalesces_without_overriding_terminal(qtbot):
+    delivery = correlogram_service._Delivery()
+    cancel = Event()
+    phase = 'computing full correlograms from timestamp rows; prepared counts unavailable'
+    delivery.post(
+        correlogram_service.CellDelivery(1, cancel, False, {}, terminal=False, phase=phase)
+    )
+    delivery.post(
+        correlogram_service.CellDelivery(
+            1, cancel, False, {(0, 0): {'status': 'full'}}, terminal=False
+        )
+    )
+    packet = delivery.pending[False]
+    assert packet.phase == phase
+    assert packet.results == {(0, 0): {'status': 'full'}}
+    assert not packet.terminal
+
+    delivery.post(correlogram_service.CellDelivery(1, cancel, False, {}, terminal=True))
+    packet = delivery.pending[False]
+    assert packet.terminal
+    assert packet.phase is None
+    delivered = packet
+    delivery.post(
+        correlogram_service.CellDelivery(1, cancel, False, {}, terminal=False, phase=phase)
+    )
+    assert delivery.pending[False] is delivered
+
+
+def test_progress_phase_is_generation_guarded_and_clears_on_terminal(qtbot, tmp_path, monkeypatch):
+    _, package = make_package(tmp_path)
+    workers = []
+
+    class Worker:
+        def __init__(self, *args):
+            self.jobs, self.stopped = Queue(), False
+            workers.append(self)
+
+        def submit(self, job):
+            self.jobs.put_nowait(job)
+
+        def stop(self):
+            self.stopped = True
+
+    monkeypatch.setattr(correlogram_service, '_Worker', Worker)
+    with BoundedSession(package) as session:
+        service = correlogram_service.CorrelogramService(
+            Bunch(dir_path=package, bounded_session=session)
+        )
+        try:
+            config = {'bin_size': 0.0002, 'window_size': 0.1}
+            service.request([0], **config)
+            service._start()
+            old_generation, _, _, old_cancel = workers[0].jobs.get_nowait()
+            service.request([1], **config)
+            service._start()
+            generation, expressions, _, cancel = workers[0].jobs.get_nowait()
+            assert generation != old_generation
+
+            phase = 'computing full correlograms from timestamp rows; prepared counts unavailable'
+            service._completed(
+                correlogram_service.CellDelivery(
+                    old_generation,
+                    old_cancel,
+                    False,
+                    {},
+                    terminal=False,
+                    phase=phase,
+                )
+            )
+            assert service.message == 'sampled / computing full'
+            assert service.state == 'running'
+
+            service._completed(
+                correlogram_service.CellDelivery(
+                    generation, cancel, False, {}, terminal=False, phase=phase
+                )
+            )
+            assert service.message == phase
+            assert service.state == 'running'
+
+            service._completed(
+                correlogram_service.CellDelivery(
+                    generation,
+                    cancel,
+                    False,
+                    {(1, 1): {'status': 'full'}},
+                )
+            )
+            assert service.state == 'complete'
+            assert service.message == ''
+        finally:
+            service.close()
+            assert service.message == ''
+            assert all(worker.stopped for worker in workers)
+
+
+def test_terminal_fast_subset_keeps_pending_demand_phase(qtbot, tmp_path, monkeypatch):
+    _, package = make_package(tmp_path)
+    workers = []
+
+    class Worker:
+        def __init__(self, *args):
+            self.jobs, self.stopped = Queue(), False
+            workers.append(self)
+
+        def submit(self, job):
+            self.jobs.put_nowait(job)
+
+        def stop(self):
+            self.stopped = True
+
+    monkeypatch.setattr(correlogram_service, '_Worker', Worker)
+    with BoundedSession(package) as session:
+        service = correlogram_service.CorrelogramService(
+            Bunch(dir_path=package, bounded_session=session)
+        )
+        try:
+            service.request([0, 1], bin_size=0.0002, window_size=0.1)
+            service._start()
+            generation, _, _, cancel = workers[0].jobs.get_nowait()
+            phase = 'computing full correlograms from timestamp rows; prepared counts unavailable'
+            service._completed(
+                correlogram_service.CellDelivery(
+                    generation, cancel, False, {}, terminal=False, phase=phase
+                )
+            )
+            service._completed(
+                correlogram_service.CellDelivery(
+                    generation, cancel, True, {(0, 0): {'status': 'full'}}
+                )
+            )
+            assert service.message == phase
+            assert service.state == 'running'
+
+            service._completed(
+                correlogram_service.CellDelivery(
+                    generation,
+                    cancel,
+                    True,
+                    {
+                        (0, 1): {'status': 'full'},
+                        (1, 1): {'status': 'full'},
+                    },
+                )
+            )
+            assert service.state == 'complete'
+            assert service.message == ''
+        finally:
+            service.close()
+
+
 def test_stale_config_membership_coalescing_and_close(qtbot, tmp_path, monkeypatch):
     _, package = make_package(tmp_path)
     workers = []

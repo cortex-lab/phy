@@ -25,6 +25,13 @@ class CellDelivery:
     results: dict
     error: str | None = None
     terminal: bool = True
+    phase: str | None = None
+
+
+_DEMAND_PHASES = {
+    'computing full correlograms from timestamp rows; prepared counts unavailable',
+    'computing full correlograms from original source; prepared counts unavailable',
+}
 
 
 class _Delivery(QObject):
@@ -48,14 +55,18 @@ class _Delivery(QObject):
             if old is not None:
                 if old.error:
                     return
+                if old.terminal and not packet.terminal:
+                    return
                 values = {} if packet.error else {**old.results, **packet.results}
+                terminal = old.terminal or packet.terminal
                 packet = CellDelivery(
                     packet.generation,
                     packet.cancel,
                     packet.fast,
                     values,
                     packet.error,
-                    old.terminal or packet.terminal,
+                    terminal,
+                    None if terminal else (packet.phase or old.phase),
                 )
             self.pending[packet.fast] = packet
             if self.scheduled:
@@ -106,6 +117,19 @@ class _Worker:
                 def cancelled(cancel=cancel):
                     return cancel.is_set() or self.stopped.is_set()
 
+                def report_progress(stage, *args, generation=generation, cancel=cancel):
+                    if not self.fast and stage in _DEMAND_PHASES and not cancelled():
+                        self.delivery.post(
+                            CellDelivery(
+                                generation,
+                                cancel,
+                                False,
+                                {},
+                                terminal=False,
+                                phase=stage,
+                            )
+                        )
+
                 try:
                     if source is None:
                         source = LiveSummaryEngine(
@@ -137,6 +161,7 @@ class _Worker:
                             cancel=cancelled,
                             prepared_only=self.fast,
                             allow_incompatible=config.get('allow_incompatible', False),
+                            progress=report_progress if not self.fast else None,
                             deliver=(
                                 lambda cells, terminal, generation=generation, cancel=cancel: (
                                     self.delivery.post(
@@ -182,6 +207,7 @@ class CorrelogramService(QObject):
         super().__init__()
         self.controller = controller
         self.results, self.message = {}, ''
+        self._phase = None
         self._closed, self._generation = False, 0
         self._token = self._payload = self._cancel = None
         self._started_generation = None
@@ -246,6 +272,7 @@ class CorrelogramService(QObject):
         self._generation += 1
         self.state = 'planned'
         self._cell_priorities.clear()
+        self._phase = None
         if self._cancel:
             self._cancel.set()
         self.results = {}
@@ -297,6 +324,10 @@ class CorrelogramService(QObject):
             or (fast and self.state == 'complete')
         ):
             return
+        if error or (delivery.terminal and not fast):
+            self._phase = None
+        elif delivery.phase in _DEMAND_PHASES:
+            self._phase = delivery.phase
         expressions, config = self._payload
         current = self.controller.bounded_session.membership_snapshot(tuple(expressions))
         if hash_json(current) != hash_json(expressions):
@@ -323,14 +354,19 @@ class CorrelogramService(QObject):
             len(expressions) + 1
         ) // 2:
             self.state = 'complete'
+        if self.state == 'complete':
+            self._phase = None
         reasons = sorted({r.get('message', '') for r in self.results.values() if r.get('message')})
         self.message = (
             f'sampled / full unavailable: {error}'
             if error
             else (
-                '; '.join(reasons)
-                if reasons
-                else ('sampled / computing full' if self.state != 'complete' else '')
+                self._phase
+                or (
+                    '; '.join(reasons)
+                    if reasons
+                    else ('sampled / computing full' if self.state != 'complete' else '')
+                )
             )
         )
         if delivery.terminal and not fast:
@@ -349,6 +385,8 @@ class CorrelogramService(QObject):
         for worker in self._workers:
             worker.stop()
         self.results.clear()
+        self._phase = None
+        self.message = ''
         self._payload = None
         with self._shared['lock']:
             self._shared['cache'].clear()
