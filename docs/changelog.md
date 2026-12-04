@@ -16,6 +16,8 @@ behavior they verify rather than listed separately.
 - Open and prepare large valid manifests using a dedicated, resource-aware
   decoding budget, preserving the stricter parent-history expansion limits.
   Reject predictable metadata-budget failures before copying evidence.
+- Reduce cold loading costs for large correlogram catalogs while preserving
+  structural memory admission, checksums and immutable shared metadata.
 
 - Keep demand counting fast with an older installed native extension after a
   source update, using a bounded short-radius native pass when the newer fused

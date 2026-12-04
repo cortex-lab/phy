@@ -7,6 +7,7 @@ including adversarial DAGs whose small wire form expands exponentially.
 
 import json
 import os
+import re
 import sys
 
 WORKING_BYTES = 64 * 1024 * 1024
@@ -132,6 +133,11 @@ def admission(catalog, memory_bytes=WORKING_BYTES, *, reserved=0):
     return fixed + cells * MEMBERSHIP_BYTES
 
 
+# Alternatives have no nested variable repetitions. Unescaped strings and
+# primitive tokens scan in C without building an input-sized token collection.
+_JSON_TOKEN = re.compile(rb'"[^"\\]*"|["\[{:,]|[^\t\n\r \]},:]+')
+
+
 def json_admission(raw, memory_bytes=WORKING_BYTES, *, reserved=0):
     """Admit JSON containers/strings before decoding, without building a second tree.
 
@@ -142,28 +148,39 @@ def json_admission(raw, memory_bytes=WORKING_BYTES, *, reserved=0):
     """
     size = len(raw)
     charge = BASE_BYTES + reserved + size * (2 if raw.isascii() else 5)
+    require(charge, memory_bytes)
     i = 0
     while i < size:
-        char = raw[i]
-        if char == 34:
-            start = i
-            i += 1
-            while i < size and raw[i] != 34:
-                i += 2 if raw[i] == 92 else 1
-            charge += 144 + (i - start) * 4
-        elif char in (91, 123):
-            charge += 144
-        elif char == 58:
-            charge += 192
-        elif char == 44:
-            charge += 16
-        elif char not in (9, 10, 13, 32, 93, 125):
-            start = i
-            while i + 1 < size and raw[i + 1] not in (9, 10, 13, 32, 44, 58, 93, 125):
-                i += 1
-            charge += 80 + (i - start + 1) * 4
-        require(charge, memory_bytes)
-        i += 1
+        for token in _JSON_TOKEN.finditer(raw, i):
+            start, end = token.span()
+            char = raw[start]
+            if char == 34:
+                if end - start > 1:
+                    # No escapes: omit the closing quote exactly as before.
+                    charge += 144 + (end - start - 1) * 4
+                else:
+                    # Restart tokenization after the bounded escape scanner.
+                    # Regex repetitions of escaped units could allocate match
+                    # scratch proportional to every escape before admission.
+                    i = end
+                    while i < size and raw[i] != 34:
+                        i += 2 if raw[i] == 92 else 1
+                    charge += 144 + (i - start) * 4
+                    i += 1
+                    require(charge, memory_bytes)
+                    break
+            elif char in (91, 123):
+                charge += 144
+            elif char == 58:
+                charge += 192
+            elif char == 44:
+                charge += 16
+            else:
+                charge += 80 + (end - start) * 4
+            if charge > memory_bytes:
+                require(charge, memory_bytes)
+        else:
+            break
     return charge
 
 

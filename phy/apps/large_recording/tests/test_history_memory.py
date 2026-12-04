@@ -379,3 +379,86 @@ def test_manifest_descriptor_and_path_epochs_can_differ(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(history_memory.os, 'fstat', lambda fd: descriptor)
     assert history_memory.read_manifest(path) == {'a': 1}
+
+
+def legacy_json_charge(raw):
+    """Independent frozen pre-optimization scanner, including malformed tokens."""
+    charge = BASE_BYTES + len(raw) * (2 if raw.isascii() else 5)
+    i = 0
+    while i < len(raw):
+        char = raw[i]
+        if char == 34:
+            start = i
+            i += 1
+            while i < len(raw) and raw[i] != 34:
+                i += 2 if raw[i] == 92 else 1
+            charge += 144 + (i - start) * 4
+        elif char in (91, 123):
+            charge += 144
+        elif char == 58:
+            charge += 192
+        elif char == 44:
+            charge += 16
+        elif char not in (9, 10, 13, 32, 93, 125):
+            start = i
+            while i + 1 < len(raw) and raw[i + 1] not in (9, 10, 13, 32, 44, 58, 93, 125):
+                i += 1
+            charge += 80 + (i - start + 1) * 4
+        i += 1
+    return charge
+
+
+@pytest.mark.parametrize(
+    'raw',
+    [
+        b'',
+        b' \t\r\n',
+        b'{"a": [1, -2.35e+120, null, true, false]}',
+        b'"escape\\\\text\\"tail"',
+        b'"\\uD83D\\uDE00\\u0000"',
+        '"λ本U0001f600"'.encode(),
+        b'"unterminated',
+        b'"trailing\\',
+        b'"bad\\u00"',
+        b'[01, +Infinity, NaN, 1e, ]garbage',
+        b'abc"next"[{}:]',
+        b'"' + b'\\u0000' * 10000 + b'"',
+        b'[' * 2048 + b'0' + b']' * 2048,
+        b'1234567890' * 10000,
+        b'"' + b'x' * 100000 + b'"',
+        b'\xff\xfe',
+    ],
+)
+def test_fast_scanner_preserves_exact_charge_for_valid_and_malformed_inputs(raw):
+    from phy.apps.large_recording.history_memory import json_admission
+
+    expected = legacy_json_charge(raw)
+    assert json_admission(raw, expected) == expected
+    assert json_admission(raw, expected + 123, reserved=123) == expected + 123
+    with pytest.raises(ValueError, match='admission'):
+        json_admission(raw, expected - 1)
+
+
+def test_scanner_random_malformed_bytes_preserve_admission():
+    import random
+
+    from phy.apps.large_recording.history_memory import json_admission
+
+    rng = random.Random(1249)
+    alphabet = b'{}[],:"\\0129eE+-.truefalsn \t\r\n\xff'
+    for _ in range(500):
+        raw = bytes(rng.choice(alphabet) for _ in range(rng.randrange(1, 200)))
+        assert json_admission(raw, WORKING_BYTES) == legacy_json_charge(raw)
+
+
+def test_fast_scanner_never_decodes_before_structural_admission(monkeypatch):
+    from phy.apps.large_recording.history_memory import decode_json
+
+    raw = b'[' + b'{"a":1},' * 10000 + b'{}]'
+
+    def no_decode(*args, **kwargs):
+        pytest.fail('decoder ran before structural admission')
+
+    monkeypatch.setattr(json, 'loads', no_decode)
+    with pytest.raises(ValueError, match='admission'):
+        decode_json(raw, legacy_json_charge(raw) - 1)

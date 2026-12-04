@@ -3,6 +3,8 @@
 import sys
 from dataclasses import is_dataclass
 
+_SCALARS = (str, bytes, int, float, bool, type(None))
+
 
 def _readonly(*args, **kwargs):
     raise TypeError('Committed bounded curation records are read-only.')
@@ -56,6 +58,8 @@ def retained_bytes(*values):
             continue
         seen.add(identity)
         total += sys.getsizeof(value)
+        if type(value) in _SCALARS:
+            continue
         if isinstance(value, dict):
             pending.extend(value.keys())
             pending.extend(value.values())
