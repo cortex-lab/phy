@@ -13,6 +13,13 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Keep the previous complete correlogram frame visible during replacement, with
+  coherent labels and disabled stale-cell transfers. Crop narrower prepared
+  windows to complete bins without recounting pairs.
+- Draw configurable, zoom-independent rate references over histograms without
+  flattening their scale. Show full CCGs in white and sampled CCGs in pale blue.
+- Build combined template-similarity lists in the background with bounded,
+  membership-aware reuse, avoiding repeated spike scans for multi-unit selections.
 - Open and prepare large valid manifests using a dedicated, resource-aware
   decoding budget, preserving the stricter parent-history expansion limits.
   Reject predictable metadata-budget failures before copying evidence.

@@ -267,13 +267,16 @@ default until explicitly enabled. Disabling it returns to sampled evidence.
 The view waits for the asynchronous prepared lookup before drawing, so a covered
 selection appears directly as full data. Missing pairs or edited memberships can
 show sampled evidence while their full counts compute in the background. Full
-cells use normal colors and brightness; sampled cells have a pale-blue tint.
+off-diagonal cells are white; sampled CCGs have a pale-blue tint. Diagonal ACGs
+retain their unit colors.
 **Set sampled tint** adjusts the blend from 0 to 100 percent. Unit and
 proposition labels remain; scope labels and the shaded exclusion zone are omitted
 inside cells. The view status reports pending, unavailable and incompatible
 requests, including whether missing prepared counts are being recomputed from
 full timestamps or the original source. A missing prepared pair is never
-interpreted as zero.
+interpreted as zero. While a replacement is pending, the previous complete plot
+and its labels stay visible together. The status identifies it as the previous
+frame, and cell-transfer clicks are disabled until the current frame appears.
 
 New preparation and the sampled provider use centered 0.2 ms bins over ±50 ms by
 default, with outward half-bin ties and inclusive integer-clock endpoints. The
@@ -283,10 +286,15 @@ deliberate custom choices survive reopening. **Use prepared grid** restores the
 attached grid. Coarser bins and narrower windows reuse prepared counts when each
 target integer-lag interval consists of complete stored intervals. With centered
 bins, an integral width ratio alone does not establish this: at 30 kHz, changing
-0.2 ms bins to 0.4 ms or cutting the counting window to +/-25 ms splits stored
-bins. Such changes require one exact background calculation, then reuse its
-cached result. Changing 0.2 ms to 1 ms over the original +/-50 ms window is
-compatible. The standalone builder
+0.2 ms bins to 0.4 ms splits stored bins and requires one exact background
+calculation, then reuses its cached result. For a narrower window, the view crops
+inward to complete bins, within one target bin of the requested edge. For example,
+a requested +/-25 ms window on the 30 kHz, 0.2 ms grid ends at sample lag 746
+instead of 750. The status reports the effective window and the requested width;
+sampled and full cells use the same effective grid. Compatible cropping reads
+existing counts without counting new pairs. Changing 0.2 ms to 1 ms over the
+original +/-50 ms window is compatible. Wider windows and incompatible bins
+retain the explicit exact-computation path. The standalone builder
 accepts `--bin-size` and `--window-size` in seconds.
 
 Drawing compensates for unequal sample-lattice occupancy using floating-point
@@ -298,6 +306,15 @@ splits use their current full populations; deduplicated ACGs use retained-spike
 counts. Pair exclusion does not change the population counts. This conventional
 off-center reference is not an exact finite-sample prediction for the folded
 ACG center or a lag-dependent model of recording gaps. Counts remain unchanged.
+The reference is drawn over the bars at a fixed screen width. **Set rate line
+width** sets its width in pixels (default 2). Histogram peaks alone determine the
+y range; a reference above that range appears at the top in light grey.
+
+For the built-in template metric, the combined similar list is computed from
+immutable bounded membership snapshots in a background worker. Small template
+sets are reused while memberships are unchanged; edits and history navigation
+invalidate affected entries. Newly selected plots do not wait for that list.
+Custom similarity providers retain their existing GUI-thread contract.
 
 New preparations retain deduplicated population counts. Older CCG stores can
 use authenticated refractory-period metadata; if that metadata is absent, the
