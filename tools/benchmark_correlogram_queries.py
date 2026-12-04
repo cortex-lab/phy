@@ -16,7 +16,7 @@ import numpy as np
 
 
 def render(selected, results, grid):
-    """Time complete 16x16 native-GL redraws separately from worker queries."""
+    """Time complete native-GL redraws separately from worker queries."""
     import tempfile
 
     from phylib.utils import Bunch
@@ -61,11 +61,11 @@ def render(selected, results, grid):
             QApplication.processEvents()
     return {
         'seconds': times,
-        'scope': 'plot + Qt event processing + framebuffer readback; six complete 16x16 redraws; first is cold',
+        'scope': f'plot + Qt event processing + framebuffer readback; six complete {len(selected)}x{len(selected)} redraws; first is cold',
     }
 
 
-def run(package, output, repeats=5, native_render=False):
+def run(package, output, repeats=5, native_render=False, selected_count=16):
     from phy.apps.large_recording import correlogram_engine
     from phy.apps.large_recording.correlogram_store import read_prepared_grid
     from phy.apps.large_recording.correlograms import CorrelogramGrid
@@ -74,6 +74,12 @@ def run(package, output, repeats=5, native_render=False):
 
     if output.exists():
         raise ValueError('Use a fresh report path.')
+    files = sorted(Path('phy/apps/large_recording').glob('correlogram*.py')) + [
+        Path(__file__),
+        Path('phy/apps/large_recording/views.py'),
+        Path('phy/plot/visuals.py'),
+    ]
+    pins = {str(p): hash_file(p) for p in files}
     started = perf_counter()
     hint, catalog = read_prepared_grid(package, with_catalog=True)
     cold = perf_counter() - started
@@ -87,10 +93,10 @@ def run(package, output, repeats=5, native_render=False):
     for unit in units:
         if all((min(unit, other), max(unit, other)) in edges for other in selected):
             selected.append(unit)
-        if len(selected) == 16:
+        if len(selected) == selected_count:
             break
-    if len(selected) < 16:
-        raise ValueError('Fixture lacks a 16-unit covered clique.')
+    if len(selected) < selected_count:
+        raise ValueError(f'Greedy covered selection has fewer than {selected_count} units.')
     expressions = {u: {'kind': 'source', 'unit': u} for u in selected}
     grid = CorrelogramGrid(**{k: hint[k] for k in ('sample_rate', 'bin_size', 'window_size')})
     reads = {'spike_inputs': 0, 'catalog': 0, 'records': 0}
@@ -114,6 +120,7 @@ def run(package, output, repeats=5, native_render=False):
         return original_record(*args, **kwargs)
 
     trials = []
+    render_values = None
     with (
         LiveSummaryEngine(package) as source,
         patch.object(Path, 'read_bytes', read),
@@ -142,9 +149,11 @@ def run(package, output, repeats=5, native_render=False):
                         ),
                     )
                     elapsed = perf_counter() - start
-                    assert len(result) == 136 and all(
+                    assert len(result) == selected_count * (selected_count + 1) // 2 and all(
                         v['status'] == 'full' for v in result.values()
                     )
+                    if trial == 0 and not dedup and not auto and not cross:
+                        render_values = result
                     h = hashlib.sha256()
                     for pair in sorted(result):
                         h.update(result[pair]['counts'].tobytes())
@@ -172,14 +181,13 @@ def run(package, output, repeats=5, native_render=False):
         'reads': reads,
         'retained_bytes': retained,
         'trials': trials,
-        'code_sha256': {
-            str(p): hash_file(p)
-            for p in sorted(Path('phy/apps/large_recording').glob('correlogram*.py'))
-        },
-        'scope': '16 covered units / 136 cells; query only, no sampling or rendering; warm OS cache',
+        'code_sha256': pins,
+        'scope': f'{selected_count} covered units / {selected_count * (selected_count + 1) // 2} cells; worker queries; optional GUI measured separately; warm OS cache',
     }
     if native_render:
-        report['render'] = render(selected, result, grid)
+        report['render'] = render(selected, render_values, grid)
+    assert pins == {str(p): hash_file(p) for p in files}, 'Source changed during benchmark'
+    report['pins_unchanged'] = True
     output.write_text(json.dumps(report, indent=2) + '\n')
     warm = [t['seconds'] for t in trials if t['trial'] > 0]
     print(
@@ -200,5 +208,6 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--repeats', type=int, default=5)
     parser.add_argument('--native-render', action='store_true')
+    parser.add_argument('--units', type=int, choices=(16, 32), default=16)
     args = parser.parse_args()
-    run(args.package, args.output, args.repeats, args.native_render)
+    run(args.package, args.output, args.repeats, args.native_render, args.units)
