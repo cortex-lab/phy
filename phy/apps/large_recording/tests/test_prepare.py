@@ -283,3 +283,59 @@ def test_combined_rp_and_ccg_reuse_one_decision_pass(tmp_path, monkeypatch, work
     assert (output / '.phy' / 'correlogram-store' / 'index.json').is_file()
     assert not calls[0][0].workers
     assert calls[0][0].directory is None
+
+
+@pytest.mark.parametrize('wire_megabytes', [3.3, 4.6])
+def test_prepare_large_manifest_atomic_validation(tmp_path, monkeypatch, wire_megabytes):
+    from phy.apps.large_recording import automatic_preparation
+    from phy.apps.large_recording.curation import BoundedSession
+    from phy.apps.large_recording.history_memory import read_manifest
+    from phy.apps.large_recording.source import Source
+
+    monkeypatch.setattr(automatic_preparation, 'available_resources', lambda: (1, 8 * 1024**3))
+    params = make_sorting(tmp_path / 'full')
+    row = {'unit': 1, 'label': 'good', 'origin': 'original', 'round': 0, 'detail': 'reviewed'}
+    sample = {'metadata_provenance': {'history': [row, row]}}
+    single = {'metadata_provenance': {'history': [row]}}
+    row_bytes = len(json.dumps(sample, indent=2)) - len(json.dumps(single, indent=2))
+    lineage = {
+        'format': 'phy_curation_lineage',
+        'format_version': 1,
+        'metadata_provenance': {'history': [row] * int(wire_megabytes * 1000000 / row_bytes)},
+    }
+    source = Source(params)
+    lineage['coordinate_identity'] = source.identity
+    lineage['revision'] = source.revision
+    source.close()
+    (params.parent / '_phy_curation_lineage.json').write_text(json.dumps(lineage))
+    output = prepare_large(
+        params,
+        tmp_path / 'bounded',
+        max_spikes=8,
+        window_seconds=3,
+        stratum_seconds=20,
+        bin_seconds=5,
+    )
+    manifest_path = output / '_phy_curation_manifest.json'
+    assert wire_megabytes * 0.99e6 < manifest_path.stat().st_size < wire_megabytes * 1.03e6
+    assert len(read_manifest(manifest_path)['metadata_provenance']['history']) == len(
+        lineage['metadata_provenance']['history']
+    )
+    session = BoundedSession(output)
+    session.close()
+
+
+def test_prepare_manifest_preflight_precedes_evidence_work(tmp_path, monkeypatch):
+    import phy.apps.large_recording.prepare as prepare
+
+    params = make_sorting(tmp_path / 'full')
+    monkeypatch.setenv('PHY_MANIFEST_MEMORY_BYTES', '1')
+
+    def no_work(*args, **kwargs):
+        pytest.fail('evidence preparation began before manifest admission')
+
+    monkeypatch.setattr(prepare, 'build_summaries', no_work)
+    output = tmp_path / 'bounded'
+    with pytest.raises(ValueError, match='admission'):
+        prepare_large(params, output, max_spikes=8, window_seconds=3, stratum_seconds=20)
+    assert not output.exists()

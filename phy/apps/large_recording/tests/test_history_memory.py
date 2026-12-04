@@ -205,6 +205,7 @@ def test_huge_gather_slice_refused_before_index_allocation(monkeypatch):
 
 
 def test_catalog_and_selected_manifest_refuse_before_json_decode(tmp_path, monkeypatch):
+    monkeypatch.setenv('PHY_MANIFEST_MEMORY_BYTES', str(WORKING_BYTES))
     from phy.apps.large_recording.curation import MANIFEST, BoundedSession
     from phy.apps.large_recording.parent_history import load_full
 
@@ -285,3 +286,96 @@ def test_frames_coalesce_across_input_batches(tmp_path, feed_rows):
     }
     with HistoryReader(tmp_path, catalog) as reader:
         np.testing.assert_array_equal(reader.read(0, rows), values)
+
+
+def test_manifest_structural_admission_and_available_memory(tmp_path, monkeypatch):
+    from phy.apps.large_recording import automatic_preparation
+    from phy.apps.large_recording.history_memory import (
+        MANIFEST_MEMORY_BYTES,
+        manifest_admission,
+        manifest_memory_budget,
+        read_manifest,
+    )
+
+    monkeypatch.delenv('PHY_MANIFEST_MEMORY_BYTES', raising=False)
+    monkeypatch.setattr(automatic_preparation, 'available_resources', lambda: (1, 8 * 1024**3))
+    assert manifest_memory_budget() == MANIFEST_MEMORY_BYTES
+    assert WORKING_BYTES == 64 * 1024**2
+    sparse = json.dumps({'text': 'a' * 200000}).encode()
+    dense = b'[' + b'{},' * 50000 + b'{}]'
+    assert len(dense) < len(sparse)
+    assert manifest_admission(dense) > manifest_admission(sparse)
+    required = manifest_admission(dense)
+    path = tmp_path / 'manifest.json'
+    path.write_bytes(dense)
+    assert len(read_manifest(path, required)) == 50001
+    with pytest.raises(ValueError, match='admission'):
+        read_manifest(path, required - 1)
+    with pytest.raises(ValueError, match='metadata input'):
+        read_manifest(path, required * 2, metadata_bytes=len(dense) - 1)
+    monkeypatch.setattr(automatic_preparation, 'available_resources', lambda: (1, required * 2))
+    with pytest.raises(ValueError, match='admission'):
+        read_manifest(path, required * 10)
+    monkeypatch.setattr(automatic_preparation, 'available_resources', lambda: (1, None))
+    monkeypatch.setenv('PHY_MANIFEST_MEMORY_BYTES', str(required))
+    assert manifest_memory_budget() == required
+    monkeypatch.setenv('PHY_MANIFEST_MEMORY_BYTES', 'invalid')
+    with pytest.raises(ValueError, match='positive byte limit'):
+        read_manifest(path)
+
+
+def test_manifest_rejects_malformed_and_changed_input(tmp_path, monkeypatch):
+    from phy.apps.large_recording.history_memory import read_manifest
+
+    path = tmp_path / 'manifest.json'
+    path.write_bytes(b'{"a":}')
+    with pytest.raises(ValueError):
+        read_manifest(path)
+    path.write_bytes(b'{"a":1}')
+    original_open = Path.open
+
+    class ChangedStream:
+        def __enter__(self):
+            self.stream = original_open(path, 'rb')
+            return self
+
+        def __exit__(self, *args):
+            self.stream.close()
+
+        def fileno(self):
+            return self.stream.fileno()
+
+        def read(self, size):
+            raw = self.stream.read(size)
+            with original_open(path, 'wb') as changed:
+                changed.write(b'{"a":2}')
+            return raw
+
+    monkeypatch.setattr(
+        Path,
+        'open',
+        lambda target, *args, **kwargs: (
+            ChangedStream() if target == path else original_open(target, *args, **kwargs)
+        ),
+    )
+    with pytest.raises(ValueError, match='changed during input admission'):
+        read_manifest(path)
+
+
+def test_manifest_descriptor_and_path_epochs_can_differ(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from phy.apps.large_recording import history_memory
+
+    path = tmp_path / 'manifest.json'
+    path.write_text('{"a": 1}')
+    actual = path.stat()
+    descriptor = SimpleNamespace(
+        st_dev=actual.st_dev,
+        st_ino=actual.st_ino + 1,
+        st_size=actual.st_size,
+        st_mtime_ns=actual.st_mtime_ns,
+        st_ctime_ns=actual.st_ctime_ns + 1,
+    )
+    monkeypatch.setattr(history_memory.os, 'fstat', lambda fd: descriptor)
+    assert history_memory.read_manifest(path) == {'a': 1}

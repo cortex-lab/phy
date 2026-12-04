@@ -17,6 +17,7 @@ from threading import Lock
 import numpy as np
 
 from .curation import evaluate_predicate, validate_predicate
+from .history_memory import read_manifest
 from .metadata import read_metadata
 from .source import close_array, hash_file, hash_json
 
@@ -228,7 +229,7 @@ class LiveSummaryEngine:
         cache_bytes=268435456,
     ):
         self.path = Path(package_path)
-        self.manifest = json.loads((self.path / '_phy_curation_manifest.json').read_text())
+        self.manifest = read_manifest(self.path / '_phy_curation_manifest.json')
         if 'parent_history' in self.manifest:
             from .parent_history import validate_catalog
 

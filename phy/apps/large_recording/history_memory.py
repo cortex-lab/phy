@@ -6,6 +6,7 @@ including adversarial DAGs whose small wire form expands exponentially.
 """
 
 import json
+import os
 import sys
 
 WORKING_BYTES = 64 * 1024 * 1024
@@ -131,7 +132,7 @@ def admission(catalog, memory_bytes=WORKING_BYTES, *, reserved=0):
     return fixed + cells * MEMBERSHIP_BYTES
 
 
-def decode_json(raw, memory_bytes=WORKING_BYTES, *, reserved=0):
+def json_admission(raw, memory_bytes=WORKING_BYTES, *, reserved=0):
     """Admit JSON containers/strings before decoding, without building a second tree.
 
     Container and dictionary-entry charges exceed CPython's allocation sizes.
@@ -163,17 +164,83 @@ def decode_json(raw, memory_bytes=WORKING_BYTES, *, reserved=0):
             charge += 80 + (i - start + 1) * 4
         require(charge, memory_bytes)
         i += 1
+    return charge
+
+
+def decode_json(raw, memory_bytes=WORKING_BYTES, *, reserved=0):
+    json_admission(raw, memory_bytes, reserved=reserved)
     return json.loads(raw)
 
 
 def read_json(path, memory_bytes=WORKING_BYTES, *, metadata_bytes=16 * 1024**2, reserved=0):
     """Bound the byte read before decoding a catalog or selected manifest."""
-    size = path.stat().st_size
+    before = path.stat()
+    size = before.st_size
     if size > metadata_bytes:
         raise ValueError('History metadata input admission budget exceeded.')
     require(BASE_BYTES + size + reserved, memory_bytes)
     with path.open('rb') as stream:
+        opened = os.fstat(stream.fileno())
         raw = stream.read(size + 1)
-    if len(raw) != size:
+        after = os.fstat(stream.fileno())
+
+    # Windows path-stat and descriptor-stat identities/times can differ. Each
+    # authority must remain stable within its own before/after epoch.
+    def signature(stat):
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+    if (
+        len(raw) != size
+        or opened.st_size != size
+        or signature(opened) != signature(after)
+        or signature(before) != signature(path.stat())
+    ):
         raise ValueError('History metadata changed during input admission.')
     return decode_json(raw, memory_bytes, reserved=reserved)
+
+
+MANIFEST_WIRE_BYTES = 16 * 1024**2
+MANIFEST_MEMORY_BYTES = 512 * 1024**2
+MANIFEST_MEMORY_ENV = 'PHY_MANIFEST_MEMORY_BYTES'
+
+
+def manifest_memory_budget(memory_bytes=None):
+    """Bound manifest decoding separately from history DAG expansion.
+
+    Defaults reserve at most one eighth of available memory (including cgroups),
+    capped at 512 MiB; unknown availability uses 128 MiB. An explicit byte limit,
+    or PHY_MANIFEST_MEMORY_BYTES, replaces that default, but never spends more
+    than one quarter of known available memory. The structural decoder charge,
+    rather than a universal wire multiplier, determines whether an input fits.
+    """
+    from .automatic_preparation import available_resources
+
+    _, available = available_resources()
+    if memory_bytes is None:
+        override = os.environ.get(MANIFEST_MEMORY_ENV)
+        if override is not None:
+            try:
+                memory_bytes = int(override)
+            except ValueError:
+                raise ValueError(f'{MANIFEST_MEMORY_ENV} must be a positive byte limit.') from None
+        else:
+            memory_bytes = (
+                min(MANIFEST_MEMORY_BYTES, available // 8)
+                if available is not None
+                else 128 * 1024**2
+            )
+    if isinstance(memory_bytes, bool) or not isinstance(memory_bytes, int) or memory_bytes <= 0:
+        raise ValueError('Manifest memory admission requires a positive byte limit.')
+    return min(memory_bytes, max(1, available // 4)) if available is not None else memory_bytes
+
+
+def manifest_admission(raw, memory_bytes=None, *, metadata_bytes=MANIFEST_WIRE_BYTES):
+    """Preflight serialized metadata without decoding or changing history caps."""
+    if len(raw) > metadata_bytes:
+        raise ValueError('Manifest metadata input admission budget exceeded.')
+    return json_admission(raw, manifest_memory_budget(memory_bytes))
+
+
+def read_manifest(path, memory_bytes=None, *, metadata_bytes=MANIFEST_WIRE_BYTES):
+    """Read a bounded manifest with structural allocation and file-change guards."""
+    return read_json(path, manifest_memory_budget(memory_bytes), metadata_bytes=metadata_bytes)

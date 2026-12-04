@@ -13,6 +13,10 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Open and prepare large valid manifests using a dedicated, resource-aware
+  decoding budget, preserving the stricter parent-history expansion limits.
+  Reject predictable metadata-budget failures before copying evidence.
+
 - Keep demand counting fast with an older installed native extension after a
   source update, using a bounded short-radius native pass when the newer fused
   binding is unavailable. The NumPy fallback remains exact.

@@ -259,7 +259,9 @@ class Source:
         recording = {}
         info = {}
         if upstream.exists():
-            info = json.loads(upstream.read_text(encoding='utf-8'))
+            from .history_memory import read_manifest
+
+            info = read_manifest(upstream)
             if info.get('format') != 'phy_spikes_subset' or info.get('format_version') != 1:
                 raise ValueError('Unsupported waveform manifest format or version.')
             recording = info.get('recording', {})

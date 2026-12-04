@@ -726,9 +726,9 @@ class BoundedSession:
         # The selected history catalog is embedded in this JSON. Admit its wire
         # container before json.load can materialize it (including validation and
         # immutable/runtime copies); output/selected-array caps stay separate.
-        from .history_memory import read_json
+        from .history_memory import read_manifest
 
-        self.manifest = read_json(self.path / MANIFEST)
+        self.manifest = read_manifest(self.path / MANIFEST)
         manifest = self.manifest
         required = {
             'source',

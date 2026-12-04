@@ -12,6 +12,7 @@ from phy.cluster.similarity import (
     template_similarity_scores,
 )
 
+from .history_memory import read_manifest
 from .live_summaries import _check_cancel, _signature
 from .source import hash_file
 
@@ -27,7 +28,7 @@ def build_pair_graph(package, neighbors=50, max_pairs=100000, cancel=None, progr
     if neighbors < 0 or max_pairs <= 0:
         raise ValueError('Nonnegative neighbor count and positive pair budget required.')
     manifest_path = package / '_phy_curation_manifest.json'
-    manifest = json.loads(manifest_path.read_text())
+    manifest = read_manifest(manifest_path)
     units = sorted(manifest['unit_ids'])
     pairs = {(unit, unit) for unit in units}
     if len(pairs) > max_pairs:

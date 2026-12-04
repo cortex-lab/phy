@@ -79,7 +79,9 @@ def _producer_windows(source):
         ):
             raise ValueError(f'Producer window_{label} must be an aligned integer vector.')
     manifest_path = source.path / (stem + 'manifest.json')
-    info = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    from .history_memory import read_manifest
+
+    info = read_manifest(manifest_path) if manifest_path.exists() else {}
     coordinates = info.get('recording', {}).get('window_bounds_coordinates')
     clock = getattr(source, 'time_base', None)
     kind = clock['kind'] if clock else 'acquisition_samples'
@@ -451,6 +453,24 @@ def _prepare_source(
         len(str(value).encode('utf-8')) + 64
         for values in source.metadata.values()
         for value in values.values()
+    )
+    # These immutable sections must appear in every final manifest. Reject a
+    # predictable metadata admission failure before evidence scans and copying.
+    from .history_memory import manifest_admission
+
+    manifest_admission(
+        json.dumps(
+            {
+                'metadata': source.metadata,
+                'base_metadata': source.metadata,
+                'metadata_schema': source.metadata_schema,
+                'metadata_provenance': source.metadata_provenance,
+                'unit_ids': source.unit_ids.tolist(),
+                'counts': source.counts.tolist(),
+            },
+            indent=2,
+            sort_keys=True,
+        ).encode('utf8')
     )
     overhead = 32768 + metadata_bytes + 1024 * len(source.arrays)
     fixed_bytes += overhead

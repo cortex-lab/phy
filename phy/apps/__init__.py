@@ -299,7 +299,9 @@ def cli_prepare_large(params_path, output_dir, valid_intervals=None, **kwargs):
     except (ValueError, OSError) as error:
         raise click.ClickException(str(error)) from error
     click.echo(f'Prepared bounded evidence: {output}')
-    manifest = json.loads((output / '_phy_curation_manifest.json').read_text(encoding='utf-8'))
+    from .large_recording.history_memory import read_manifest
+
+    manifest = read_manifest(output / '_phy_curation_manifest.json')
     coverage = manifest['waveform_coverage']
     click.echo(
         f'Stored waveforms: {coverage["retained_rows"]:,} retained / '

@@ -88,11 +88,11 @@ def defaults(path, *, workers=None, memory_bytes=None, temp_bytes=None, rows=Non
 
 
 def for_package(path, **kwargs):
-    from .history_memory import read_json
+    from .history_memory import read_manifest
 
     manifest_path = Path(path) / '_phy_curation_manifest.json'
     # A missing package is diagnosed by the builder, as before.
-    rows = read_json(manifest_path).get('num_spikes') if manifest_path.exists() else None
+    rows = read_manifest(manifest_path).get('num_spikes') if manifest_path.exists() else None
     return defaults(path, rows=rows, **kwargs)
 
 

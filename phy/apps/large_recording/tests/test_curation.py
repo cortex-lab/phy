@@ -456,3 +456,41 @@ def test_predicate_capability_requires_an_available_scalar_source_attribute(tmp_
     np.save(session.path / 'amplitudes.npy', np.column_stack([values, values]))
     with pytest.raises(ValueError, match='source scalar'):
         BoundedSession(session.path)
+
+
+@pytest.mark.parametrize('wire_megabytes', [3.3, 4.6])
+def test_multimegabyte_structured_manifest_reopen(tmp_path, monkeypatch, wire_megabytes):
+    from phy.apps.large_recording import automatic_preparation
+    from phy.apps.large_recording.history_memory import WORKING_BYTES, json_admission
+
+    monkeypatch.setattr(automatic_preparation, 'available_resources', lambda: (1, 8 * 1024**3))
+    source, session = make_session(tmp_path)
+    package = session.path
+    session.close()
+    path = package / '_phy_curation_manifest.json'
+    manifest = json.loads(path.read_text())
+    # Carl-scale metadata dimensions with a tiny spike fixture. Many short
+    # fields exercise decoder object overhead, unlike one padded long string.
+    row = {'unit': 1, 'label': 'good', 'origin': 'original', 'round': 0, 'detail': 'reviewed'}
+    row_bytes = len(json.dumps(row)) + 2
+    manifest['metadata_provenance'] = {
+        'history': [row] * int(wire_megabytes * 1000000 / row_bytes)
+    }
+    raw = json.dumps(manifest).encode()
+    assert wire_megabytes * 0.99e6 < len(raw) < wire_megabytes * 1.01e6
+    with pytest.raises(ValueError, match='admission'):
+        json_admission(raw, WORKING_BYTES)
+    path.write_bytes(raw)
+    with_session = BoundedSession(package)
+    try:
+        assert len(with_session.manifest['metadata_provenance']['history']) == len(
+            manifest['metadata_provenance']['history']
+        )
+        assert with_session.manifest['source']['revision'] == source.revision
+        # Publication and reopen exercise the later-round/checkpoint reader.
+        with_session.save()
+    finally:
+        with_session.close()
+        source.close()
+    reopened = BoundedSession(package)
+    reopened.close()

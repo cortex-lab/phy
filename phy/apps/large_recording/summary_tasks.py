@@ -1,11 +1,11 @@
 """Immutable adapters between summary snapshots and generic GUI tasks."""
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
 from phy.gui.tasks import TaskProgress
 
+from .history_memory import read_manifest
 from .live_summaries import LiveSummaryEngine
 from .summary_store import (
     ReferenceStamp,
@@ -52,7 +52,7 @@ class StoreArtifact:
 def _check_binding(request, context):
     context.check_cancel()
     if request.dataset_id:
-        manifest = json.loads((Path(request.package) / '_phy_curation_manifest.json').read_text())
+        manifest = read_manifest(Path(request.package) / '_phy_curation_manifest.json')
         if manifest.get('preparation_identity', '') != request.dataset_id:
             raise ValueError('The prepared dataset changed; reopen it before starting this task.')
 
