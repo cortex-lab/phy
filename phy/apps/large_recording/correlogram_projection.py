@@ -1,8 +1,54 @@
 """Exact histogram projection proved on inclusive integer sample-lag intervals."""
 
+from fractions import Fraction
+
 import numpy as np
 
 from .correlograms import MAX_INT
+
+
+def resolve_correlogram_crop(stored_grid, requested_grid):
+    """Return a stored-grid projection target cropped inward near the request.
+
+    The returned grid is either the exact request, or has the same sample rate
+    and bin width with a window ending on a complete requested-bin boundary.
+    ``None`` means that exact-demand computation is still required. Candidate
+    enumeration is bounded by the requested bin count, never by sample lags.
+    """
+    if HistogramProjection.compatible(stored_grid, requested_grid) is not None:
+        return requested_grid
+    if stored_grid.sample_rate != requested_grid.sample_rate:
+        return None
+    ratio = Fraction(str(requested_grid.bin_size)) / Fraction(str(stored_grid.bin_size))
+    if ratio.denominator != 1 or ratio.numerator % 2 == 0:
+        return None
+    _, high = requested_grid.positive_intervals()
+    requested_radius = requested_grid.max_lag
+    target_width = Fraction(str(requested_grid.sample_rate)) * Fraction(
+        str(requested_grid.bin_size)
+    )
+    target_bin_samples = -(-target_width.numerator // target_width.denominator)
+    # Outer intervals can be partial at the requested window edge. Try their
+    # inward complete boundaries, from nearest to farthest.
+    for k in range(requested_grid.half_bins, -1, -1):
+        radius = min(requested_radius, int(high[k]))
+        if radius <= 0 or radius >= stored_grid.max_lag:
+            continue
+        # A quarter-sample margin makes floor(clock * window / 2) exactly
+        # ``radius`` even when the clock is fractional or float conversion lands
+        # on the neighboring integer.
+        window = float(
+            Fraction(4 * radius + 1, 2) / Fraction(str(requested_grid.sample_rate))
+        )
+        candidate = type(requested_grid)(
+            requested_grid.sample_rate, requested_grid.bin_size, window
+        )
+        if candidate.max_lag > requested_radius:
+            continue
+        if HistogramProjection.compatible(stored_grid, candidate) is not None:
+            if requested_radius - candidate.max_lag <= target_bin_samples:
+                return candidate
+    return None
 
 
 def _groups(source, target, radius=None):
