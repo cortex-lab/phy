@@ -74,9 +74,9 @@ def test_prefetch_star_planning_and_foreground_preemption(qtbot, tmp_path, monke
         service.request([100], bin_size=0.0002, window_size=0.1, dedup=False)
         service._timer.stop()
         assert token.is_set()
-        assert service._prefetch_payload is pending
+        assert service._prefetch_payload == pending
         service._prefetch_finished((token, None))
-        assert service._prefetch_payload is pending
+        assert service._prefetch_payload == pending
         service.state = 'complete'
         service._start_prefetch()
         assert len(jobs) == 2
@@ -166,5 +166,49 @@ def test_quota_and_stale_background_notifications(qtbot, tmp_path):
         service.close()
         service._prefetch_finished((token, 'late close'))
         assert service.message == ''
+    finally:
+        service.close()
+
+
+def test_resume_discards_units_merged_while_full_mode_was_off(qtbot, tmp_path, monkeypatch):
+    jobs = []
+
+    class Worker:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def submit(self, job):
+            jobs.append(job)
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(module, '_Worker', Worker)
+    expressions = {u: {'kind': 'source', 'unit': u} for u in range(3)}
+    session = Bunch(
+        membership_snapshot=lambda ids=None: {
+            u: e for u, e in expressions.items() if ids is None or u in ids
+        }
+    )
+    service = CorrelogramService(controller(tmp_path, session))
+    try:
+        service.request([0], bin_size=0.0002, window_size=0.1)
+        service._timer.stop()
+        expressions[100] = {'kind': 'union', 'parts': [expressions.pop(0), expressions.pop(1)]}
+        service.memberships_changed()
+        service.state = 'complete'
+        service._start_prefetch()
+        assert len(jobs) == 1
+        service.request([100], bin_size=0.0002, window_size=0.1, enabled=False)
+        service._timer.stop()
+        expressions[101] = {'kind': 'union', 'parts': [expressions.pop(100), expressions.pop(2)]}
+        service.memberships_changed()
+        assert not service._pending_anchors
+        service.request([101], bin_size=0.0002, window_size=0.1)
+        service._timer.stop()
+        service.state = 'complete'
+        service._start_prefetch()
+        assert len(jobs) == 1
+        assert service._prefetch_payload is None
     finally:
         service.close()

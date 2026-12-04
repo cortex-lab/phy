@@ -290,7 +290,7 @@ class CorrelogramService(QObject):
             self._prefetch_cancel.set()
         self._plan_prefetch(current, self._payload[1])
 
-    def _plan_prefetch(self, current, selected_config):
+    def _plan_prefetch(self, current, selected_config, *, schedule=True):
         ranking = self.controller.similarity_functions[self.controller.similarity]
         pairs, anchors = set(), []
         for unit, expression in self._pending_anchors.items():
@@ -326,7 +326,8 @@ class CorrelogramService(QObject):
             'policy': {'exclude_auto': False, 'exclude_cross': False, 'exclusion_ms': 0.3},
         }
         self._prefetch_payload = {u: current[u] for u in ids}, config
-        self._prefetch_timer.start(0)
+        if schedule:
+            self._prefetch_timer.start(0)
 
     def _start_prefetch(self):
         if (
@@ -338,6 +339,13 @@ class CorrelogramService(QObject):
             return
         if self._shared['session_cache'].full:
             self._prefetch_payload = None
+            return
+        current = self.controller.bounded_session.membership_snapshot()
+        self._pending_anchors = {
+            u: e for u, e in self._pending_anchors.items() if current.get(u) == e
+        }
+        self._plan_prefetch(current, self._prefetch_payload[1], schedule=False)
+        if self._prefetch_payload is None:
             return
         if self._prefetch_worker is None:
             summary = getattr(self.controller, '_live_summaries', None)

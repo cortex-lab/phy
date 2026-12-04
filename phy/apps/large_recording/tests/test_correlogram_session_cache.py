@@ -71,7 +71,7 @@ def test_roundtrip_fields_orientation_and_immutable_counts(tmp_path):
     assert tmp_path.exists()  # Cleanup owns only the temporary child directory.
 
 
-@pytest.mark.parametrize('code', [errno.ENOSPC, errno.EDQUOT])
+@pytest.mark.parametrize('code', [errno.ENOSPC, getattr(errno, 'EDQUOT', errno.ENOSPC)])
 def test_full_temporary_filesystem_pauses_optional_retention(tmp_path, monkeypatch, code):
     cache = SessionEvidenceCache(tmp_path)
     try:

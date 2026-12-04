@@ -270,7 +270,7 @@ class SessionEvidenceCache:
                     self._used_bytes >= self.max_bytes or len(self._entries) >= self.max_entries
                 )
             except OSError as error:
-                if error.errno not in (errno.ENOSPC, errno.EDQUOT):
+                if error.errno not in (errno.ENOSPC, getattr(errno, 'EDQUOT', errno.ENOSPC)):
                     raise
                 # Optional retention must not invalidate a verified foreground
                 # histogram when the temporary filesystem runs out of space.
