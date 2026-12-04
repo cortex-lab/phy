@@ -269,7 +269,9 @@ background. Sampled cells remain at 100% brightness until verified full cells
 replace them at 95%; **Set full brightness** changes this preference. Unit and
 proposition labels remain; scope labels and the shaded exclusion zone are omitted
 inside cells. The view status reports pending, unavailable and incompatible
-requests. A missing prepared pair is never interpreted as zero.
+requests, including whether missing prepared counts are being recomputed from
+full timestamps or the original source. A missing prepared pair is never
+interpreted as zero.
 
 New preparation and the sampled provider use centered 0.2 ms bins over ±50 ms by
 default, with outward half-bin ties and inclusive integer-clock endpoints. The
@@ -291,6 +293,19 @@ ACGs have a certified zero correction. Other radii or legacy attachments lacking
 corrections report their limitation while retaining sampled evidence. Explicit
 custom grids can require demand computation. Rebuild into a fresh bounded package
 to add these capabilities; existing attachments are immutable.
+
+The first exact calculation for a missing or edited membership also retains raw
+counts and the compact default-radius correction in a bounded shared cache.
+While those products remain cached, default auto/cross exclusion switches do not
+reread recording rows. Membership changes, changed source evidence and cache
+eviction can require another calculation. Proven disjoint memberships count
+together; overlapping memberships retain exact separate accounting.
+
+With an indexed timestamp store, each cell can appear after its own required
+source-unit streams have authenticated and all their rows have been counted.
+Other cells keep computing. Units ending at similar times can still finish
+together. Original-source fallback requires its complete authenticated sweep.
+A later integrity failure revokes any earlier results from that request.
 
 **Toggle full acg duplicates** starts enabled and removes spikes within 0.3 ms
 by descending absolute source amplitude, using complete chained components and
@@ -1058,8 +1073,9 @@ the original source again alone does not transfer those saved edits.
 
 ## Interpreting evidence
 
-Full counts, exposure-based rates and cells labeled `F` describe the complete
-sorting. Window plots,
+Full counts, exposure-based rates and verified full correlogram cells describe
+the complete sorting. Correlogram scope is shown in the view status and brightness.
+Window plots,
 waveforms, feature scatterplots, and other bounded measurements describe only
 the retained evidence. Survey and rescue selection can overrepresent some
 periods or units, and waveform availability can vary across units and time.

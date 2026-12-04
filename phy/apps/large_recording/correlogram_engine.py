@@ -608,9 +608,9 @@ class CorrelogramEngine:
     def _demand(self, cells, grid, cancel, progress, policy, deliver=None, candidates=None):
         """Independent indexed root cohorts; a single sweep for source fallback.
 
-        Cells sharing any source root belong to one connected component. Exhaust
-        all roots in a component before publishing it; never scan a root twice.
-        A dense matrix usually connects everything and therefore completes at EOF.
+        Cells sharing source roots use one chronological merge. Publish each cell
+        after its required roots authenticate and their final rows are counted;
+        never scan a root twice. Source fallback publishes after its one sweep.
         """
         store = None
         try:
@@ -829,6 +829,13 @@ class CorrelogramEngine:
             else:
                 batches = source_batches(source, expressions, cancel, progress, amplitudes=True)
                 self.last_path = 'source'
+            if progress:
+                origin = 'timestamp rows' if timestamp_ok else 'original source'
+                progress(
+                    f'computing full correlograms from {origin}; prepared counts unavailable',
+                    0,
+                    None,
+                )
             for batch in batches:
                 _check_cancel(cancel)
                 ticks = batch['spike_times.npy']
