@@ -13,12 +13,16 @@ def resolve_correlogram_crop(stored_grid, requested_grid):
     The returned grid is either the exact request, or has the same sample rate
     and bin width with a window ending on a complete requested-bin boundary.
     ``None`` means that exact-demand computation is still required. Candidate
-    enumeration is bounded by the requested bin count, never by sample lags.
+    enumeration is bounded by the requested bin count, never by sample lags;
+    only distinct endpoints within one target bin receive projection checks.
     """
+    if (
+        stored_grid.sample_rate != requested_grid.sample_rate
+        or requested_grid.max_lag > stored_grid.max_lag
+    ):
+        return None
     if HistogramProjection.compatible(stored_grid, requested_grid) is not None:
         return requested_grid
-    if stored_grid.sample_rate != requested_grid.sample_rate:
-        return None
     ratio = Fraction(str(requested_grid.bin_size)) / Fraction(str(stored_grid.bin_size))
     if ratio.denominator != 1 or ratio.numerator % 2 == 0:
         return None
@@ -30,24 +34,28 @@ def resolve_correlogram_crop(stored_grid, requested_grid):
     target_bin_samples = -(-target_width.numerator // target_width.denominator)
     # Outer intervals can be partial at the requested window edge. Try their
     # inward complete boundaries, from nearest to farthest.
+    previous_radius = None
     for k in range(requested_grid.half_bins, -1, -1):
         radius = min(requested_radius, int(high[k]))
+        if requested_radius - radius > target_bin_samples:
+            break
+        if radius == previous_radius:
+            continue
+        previous_radius = radius
         if radius <= 0 or radius >= stored_grid.max_lag:
             continue
-        # A quarter-sample margin makes floor(clock * window / 2) exactly
-        # ``radius`` even when the clock is fractional or float conversion lands
-        # on the neighboring integer.
-        window = float(
-            Fraction(4 * radius + 1, 2) / Fraction(str(requested_grid.sample_rate))
-        )
+        # A quarter-sample margin protects ordinary float conversion. Verify
+        # the endpoint explicitly because huge coordinates can lose that margin.
+        window = float(Fraction(4 * radius + 1, 2) / Fraction(str(requested_grid.sample_rate)))
+        if window > requested_grid.window_size:
+            continue
         candidate = type(requested_grid)(
             requested_grid.sample_rate, requested_grid.bin_size, window
         )
-        if candidate.max_lag > requested_radius:
+        if candidate.max_lag != radius:
             continue
         if HistogramProjection.compatible(stored_grid, candidate) is not None:
-            if requested_radius - candidate.max_lag <= target_bin_samples:
-                return candidate
+            return candidate
     return None
 
 

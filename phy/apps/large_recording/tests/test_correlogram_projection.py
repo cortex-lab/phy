@@ -212,6 +212,36 @@ def test_crop_resolver_preserves_exact_request_and_declines_unsupported_width():
     assert resolve_correlogram_crop(source, unsupported) is None
 
 
+def test_crop_resolver_never_shrinks_a_larger_request(monkeypatch):
+    source = CorrelogramGrid(30000, 0.0002, 0.1)
+    requested = CorrelogramGrid(30000, 0.0002, 0.1002)
+    monkeypatch.setattr(
+        HistogramProjection,
+        'compatible',
+        lambda *args: pytest.fail('A larger request must be rejected before projection'),
+    )
+    assert resolve_correlogram_crop(source, requested) is None
+
+
+@pytest.mark.parametrize('width,window', [(0.0002, 20), (0.0000002, 0.01), (0.00000002, 0.002)])
+def test_crop_resolver_bounds_failed_projection_attempts(monkeypatch, width, window):
+    source = CorrelogramGrid(1000, width, 2 * window)
+    requested = CorrelogramGrid(1000, width, window)
+    attempts = []
+
+    def incompatible(source, target):
+        attempts.append(target.max_lag)
+        return None
+
+    monkeypatch.setattr(HistogramProjection, 'compatible', incompatible)
+    assert resolve_correlogram_crop(source, requested) is None
+    # One initial check plus at most two distinct nearby integer endpoints,
+    # even with many empty bins or a large requested bin count.
+    assert len(attempts) <= 3
+    assert len(attempts[1:]) == len(set(attempts[1:]))
+    assert all(requested.max_lag - radius <= 1 for radius in attempts)
+
+
 def test_prepared_merged_auto_projects_before_target_center_fold(tmp_path):
     full, package = make_package(tmp_path)
     ticks = np.load(full / 'spike_times.npy').reshape(-1)
