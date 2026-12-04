@@ -182,16 +182,15 @@ def test_integer_clock_compatibility_can_admit_even_ratio_with_empty_bins():
     assert HistogramProjection.compatible(source, CorrelogramGrid(2000, 0.0004, 0.01)) is None
 
 
-@pytest.mark.parametrize('width', [0.0002, 0.0006, 0.001])
+@pytest.mark.parametrize('width', [0.0002, 0.0006, 0.001, 0.0014])
 def test_crop_resolver_uses_only_complete_intervals_and_matches_brute_counts(width):
     source = CorrelogramGrid(30000, 0.0002, 0.1)
     requested = CorrelogramGrid(30000, width, 0.05)
     effective = resolve_correlogram_crop(source, requested)
     assert effective is not None
     assert effective is not requested
-    assert requested.max_lag - effective.max_lag <= int(
-        requested.positive_intervals()[1][-1] - requested.positive_intervals()[0][-1] + 1
-    )
+    assert effective.max_lag == 746  # Same stored edge for every supported odd rebin.
+    assert requested.max_lag - effective.max_lag <= 6
     projection = HistogramProjection.compatible(source, effective)
     assert projection is not None
     ticks = np.array([0, 1, 745, 746, 747, 750, 752, 760, 1500], dtype=np.int64)
@@ -200,6 +199,15 @@ def test_crop_resolver_uses_only_complete_intervals_and_matches_brute_counts(wid
     np.testing.assert_array_equal(
         projection.project(source_counts), oracle(ticks, labels, effective)
     )
+    # Check folded autos and near corrections at the same cropped endpoint.
+    for auto in (False, True):
+        for near in (False, True):
+            np.testing.assert_array_equal(
+                projection.project(
+                    oracle(ticks, labels, source, auto, near), auto=auto, near=near
+                ),
+                oracle(ticks, labels, effective, auto, near),
+            )
     assert effective.max_lag <= requested.max_lag <= source.max_lag
     assert effective.window_size < requested.window_size
 

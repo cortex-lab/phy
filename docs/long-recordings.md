@@ -288,7 +288,7 @@ target integer-lag interval consists of complete stored intervals. With centered
 bins, an integral width ratio alone does not establish this: at 30 kHz, changing
 0.2 ms bins to 0.4 ms splits stored bins and requires one exact background
 calculation, then reuses its cached result. For a narrower window, the view crops
-inward to complete bins, within one target bin of the requested edge. For example,
+inward to complete bins, within one stored bin of the requested edge. For example,
 a requested +/-25 ms window on the 30 kHz, 0.2 ms grid ends at sample lag 746
 instead of 750. The status reports the effective window and the requested width;
 sampled and full cells use the same effective grid. Compatible cropping reads

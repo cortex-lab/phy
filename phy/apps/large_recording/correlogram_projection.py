@@ -11,10 +11,10 @@ def resolve_correlogram_crop(stored_grid, requested_grid):
     """Return a stored-grid projection target cropped inward near the request.
 
     The returned grid is either the exact request, or has the same sample rate
-    and bin width with a window ending on a complete requested-bin boundary.
+    and bin width with a window ending on a complete stored-bin boundary.
     ``None`` means that exact-demand computation is still required. Candidate
-    enumeration is bounded by the requested bin count, never by sample lags;
-    only distinct endpoints within one target bin receive projection checks.
+    enumeration is bounded by the stored bin count, never by sample lags;
+    only distinct endpoints within one stored bin receive projection checks.
     """
     if (
         stored_grid.sample_rate != requested_grid.sample_rate
@@ -26,18 +26,18 @@ def resolve_correlogram_crop(stored_grid, requested_grid):
     ratio = Fraction(str(requested_grid.bin_size)) / Fraction(str(stored_grid.bin_size))
     if ratio.denominator != 1 or ratio.numerator % 2 == 0:
         return None
-    _, high = requested_grid.positive_intervals()
+    _, high = stored_grid.positive_intervals()
     requested_radius = requested_grid.max_lag
-    target_width = Fraction(str(requested_grid.sample_rate)) * Fraction(
-        str(requested_grid.bin_size)
-    )
-    target_bin_samples = -(-target_width.numerator // target_width.denominator)
-    # Outer intervals can be partial at the requested window edge. Try their
-    # inward complete boundaries, from nearest to farthest.
+    source_width = Fraction(str(stored_grid.sample_rate)) * Fraction(str(stored_grid.bin_size))
+    source_bin_samples = -(-source_width.numerator // source_width.denominator)
+    # A coarse target edge may combine only part of its nominal bin, provided
+    # every stored interval is complete. Projection and display weighting retain
+    # its exact count and actual lattice occupancy.
     previous_radius = None
-    for k in range(requested_grid.half_bins, -1, -1):
+    start = min(stored_grid.half_bins, int(np.searchsorted(high, requested_radius)))
+    for k in range(start, -1, -1):
         radius = min(requested_radius, int(high[k]))
-        if requested_radius - radius > target_bin_samples:
+        if requested_radius - radius > source_bin_samples:
             break
         if radius == previous_radius:
             continue
