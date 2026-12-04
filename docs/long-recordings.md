@@ -325,7 +325,9 @@ together; overlapping memberships retain exact separate accounting.
 After merge/split, background prefetch requests each edited unit's ACG and CCGs
 with up to 50 currently similar units. These are sparse stars, not all pairs
 among the neighbors. Rapid edits retain pending active units and discard obsolete
-memberships. Visible requests interrupt background work, which resumes afterward.
+memberships. Visible tasks, including stability and refractory-period work, get
+priority at the shared recording-I/O permit. Interrupted prefetch requests retry
+after visible work finishes; only complete authenticated products are retained.
 Session storage retains admitted products until the view closes, within 512 MiB
 of serialized data and 100,000 records (filesystem allocation can be larger).
 A full quota or temporary filesystem pauses proactive prefetch and reports that state;

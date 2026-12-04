@@ -1,6 +1,8 @@
 """Task publication boundaries, bounded delivery, ETA and cancellation."""
 
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from dataclasses import dataclass
+from queue import Queue
 from threading import Event, get_ident
 
 import pytest
@@ -111,6 +113,165 @@ def test_heavy_io_is_shared_and_waiting_task_can_cancel(qtbot):
         qtbot.waitUntil(lambda: bool(outcomes))
     assert outcomes[0].state == 'cancelled'
     assert not entered.is_set()
+
+
+def test_global_foreground_preempts_background_and_allows_later_retry():
+    foreground_entered, release_foreground = Event(), Event()
+    retry_waiting, retry_entered = Event(), Event()
+
+    def foreground():
+        with heavy_io(lambda: None) as lease:
+            assert lease is None
+            foreground_entered.set()
+            assert release_foreground.wait(5)
+
+    def retry():
+        with heavy_io(lambda: None, retry_waiting.set, background=True) as lease:
+            retry_entered.set()
+            return lease
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            with heavy_io(lambda: None, background=True) as preempt:
+                first = pool.submit(foreground)
+                assert preempt.wait(5)
+                assert not foreground_entered.is_set()
+            assert foreground_entered.wait(5)
+            resumed = pool.submit(retry)
+            assert retry_waiting.wait(5)
+            assert not retry_entered.is_set()
+            release_foreground.set()
+            first.result(timeout=5)
+            next_lease = resumed.result(timeout=5)
+            assert next_lease is not preempt
+            assert not next_lease.is_set()
+        finally:
+            release_foreground.set()
+
+
+def test_multiple_foreground_waiters_keep_background_ineligible():
+    from phy.gui import tasks
+
+    waiting = [Event(), Event()]
+    releases = [Event(), Event()]
+    entered = Queue()
+    background_waiting, background_entered = Event(), Event()
+
+    def foreground(number):
+        with heavy_io(lambda: None, waiting[number].set):
+            entered.put(number)
+            assert releases[number].wait(5)
+
+    def background():
+        with heavy_io(lambda: None, background_waiting.set, background=True):
+            background_entered.set()
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        try:
+            with heavy_io(lambda: None, background=True) as preempt:
+                foregrounds = [pool.submit(foreground, number) for number in range(2)]
+                assert all(event.wait(5) for event in waiting)
+                assert preempt.is_set()
+                assert tasks._HEAVY_FOREGROUND == 2
+                deferred = pool.submit(background)
+                assert background_waiting.wait(5)
+            first = entered.get(timeout=5)
+            assert not background_entered.is_set()
+            releases[first].set()
+            second = entered.get(timeout=5)
+            assert first != second
+            with tasks._HEAVY_STATE:
+                assert tasks._HEAVY_FOREGROUND == 1
+            assert not background_entered.is_set()
+            releases[second].set()
+            for future in foregrounds:
+                future.result(timeout=5)
+            deferred.result(timeout=5)
+            assert background_entered.is_set()
+        finally:
+            for event in releases:
+                event.set()
+
+
+def test_heavy_io_waiting_callback_runs_once_and_cancel_releases_priority():
+    from phy.gui import tasks
+
+    calls, notifications = [], []
+
+    def check():
+        # Cancellation and waiting callbacks may inspect priority state: neither
+        # may run while the non-reentrant state lock belongs to this context.
+        assert tasks._HEAVY_STATE.acquire(blocking=False)
+        tasks._HEAVY_STATE.release()
+        calls.append(None)
+        if len(calls) == 5:
+            raise CancelledError()
+
+    def waiting():
+        assert tasks._HEAVY_STATE.acquire(blocking=False)
+        tasks._HEAVY_STATE.release()
+        notifications.append(None)
+
+    with heavy_io(lambda: None):
+        with pytest.raises(CancelledError), heavy_io(check, waiting):
+            pytest.fail('A waiting cancelled context acquired the permit')
+        assert notifications == [None]
+        assert tasks._HEAVY_FOREGROUND == 1
+        assert tasks._HEAVY_IO.locked()
+    assert tasks._HEAVY_FOREGROUND == 0
+    with heavy_io(lambda: None, background=True) as lease:
+        assert not lease.is_set()
+
+
+@pytest.mark.parametrize('background', [False, True])
+def test_heavy_io_cancel_after_acquisition_never_leaks_owner(background):
+    from phy.gui import tasks
+
+    def check():
+        if tasks._HEAVY_IO.locked():
+            raise CancelledError()
+
+    with pytest.raises(CancelledError), heavy_io(check, background=background):
+        pytest.fail('Cancellation after acquisition must precede the context body')
+    assert not tasks._HEAVY_IO.locked()
+    assert tasks._HEAVY_FOREGROUND == 0
+    assert tasks._HEAVY_BACKGROUND is None
+
+
+@pytest.mark.parametrize('background', [False, True])
+def test_heavy_io_waiting_callback_failure_cleans_priority(background):
+    from phy.gui import tasks
+
+    def fail():
+        raise RuntimeError('Waiting observer failed')
+
+    with heavy_io(lambda: None):
+        with (
+            pytest.raises(RuntimeError, match='observer'),
+            heavy_io(lambda: None, fail, background=background),
+        ):
+            pytest.fail('Waiting observer failure entered the context')
+        assert tasks._HEAVY_FOREGROUND == 1
+        assert tasks._HEAVY_IO.locked()
+    assert tasks._HEAVY_FOREGROUND == 0
+    assert not tasks._HEAVY_IO.locked()
+
+
+def test_heavy_io_acquisition_failure_cleans_foreground_registration(monkeypatch):
+    from phy.gui import tasks
+
+    class FailedPermit:
+        def acquire(self, **kwargs):
+            raise RuntimeError('Permit acquisition failed')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tasks, '_HEAVY_IO', FailedPermit())
+        with pytest.raises(RuntimeError, match='acquisition'), heavy_io(lambda: None):
+            pytest.fail('Failed acquisition entered the context')
+        assert tasks._HEAVY_FOREGROUND == 0
+        assert tasks._HEAVY_BACKGROUND is None
+    with heavy_io(lambda: None) as lease:
+        assert lease is None
 
 
 def test_errors_and_mutable_requests(qtbot):

@@ -92,15 +92,26 @@ class _Worker:
         self.fast, self.shared = fast, shared
         self.prefetch = prefetch
         self.jobs, self.stopped = Queue(maxsize=1), Event()
+        self._queue_lock = Lock()
         self.thread = Thread(target=self.run, daemon=True)
         self.thread.start()
 
     def submit(self, job):
         # Latest selection wins; queues cannot grow with mouse/keyboard events.
-        with suppress(Empty):
-            self.jobs.get_nowait()
-        with suppress(Full):
-            self.jobs.put_nowait(job)
+        with self._queue_lock:
+            with suppress(Empty):
+                self.jobs.get_nowait()
+            with suppress(Full):
+                self.jobs.put_nowait(job)
+
+    def _retry(self, job):
+        # A foreground lease may interrupt a still-current background job.
+        # Never replace a newer submission, including the stop sentinel.
+        with self._queue_lock:
+            if self.stopped.is_set() or job[3].is_set():
+                return
+            with suppress(Full):
+                self.jobs.put_nowait(job)
 
     def stop(self):
         self.stopped.set()
@@ -115,9 +126,17 @@ class _Worker:
                     break
                 generation, expressions, config, cancel = job
                 results, error = {}, None
+                preempted = None
+                lease_state = {'preempted': None}
 
-                def cancelled(cancel=cancel):
+                def own_cancelled(cancel=cancel):
                     return cancel.is_set() or self.stopped.is_set()
+
+                def cancelled(cancel=cancel, lease_state=lease_state):
+                    interrupted = lease_state['preempted']
+                    return own_cancelled(cancel) or (
+                        self.prefetch and interrupted is not None and interrupted.is_set()
+                    )
 
                 def report_progress(stage, *args, generation=generation, cancel=cancel):
                     if (
@@ -153,9 +172,17 @@ class _Worker:
                         engine.cache_order = OrderedDict(self.shared.get('cache_order', {}))
                         engine.catalog = self.shared.get('catalog')
                     # The fast lane never waits for the recording-I/O lease.
-                    with (
-                        nullcontext() if self.fast else heavy_io(lambda: _check_cancel(cancelled))
-                    ):
+                    lease = (
+                        nullcontext()
+                        if self.fast
+                        else (
+                            heavy_io(lambda: _check_cancel(own_cancelled), background=True)
+                            if self.prefetch
+                            else heavy_io(lambda: _check_cancel(own_cancelled))
+                        )
+                    )
+                    with lease as preempted:
+                        lease_state['preempted'] = preempted
                         _check_cancel(cancelled)
                         grid = CorrelogramGrid(
                             source.manifest['sample_rate'],
@@ -193,6 +220,14 @@ class _Worker:
                             self.shared['evidence'] = OrderedDict(engine.evidence)
                             self.shared['cache_order'] = OrderedDict(engine.cache_order)
                 except CancelledError:
+                    if (
+                        self.prefetch
+                        and not own_cancelled()
+                        and preempted is not None
+                        and preempted.is_set()
+                    ):
+                        self._retry(job)
+                        continue
                     if self.prefetch:
                         self.delivery.prefetch_finished.emit((cancel, None))
                     continue

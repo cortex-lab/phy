@@ -14,6 +14,9 @@ from uuid import uuid4
 from .qt import QObject, QTimer, pyqtSignal, pyqtSlot
 
 _HEAVY_IO = Lock()
+_HEAVY_STATE = Lock()
+_HEAVY_FOREGROUND = 0
+_HEAVY_BACKGROUND = None
 _ACTIVE = set()
 _MANAGERS = {}
 _ACTIVE_LOCK = Lock()
@@ -24,21 +27,55 @@ class TaskCancelledError(Exception):
 
 
 @contextmanager
-def heavy_io(check_cancel, waiting=None):
-    """Share one cancellable full-source I/O permit across task implementations."""
-    notified = False
-    while True:
-        check_cancel()
-        if _HEAVY_IO.acquire(timeout=0.05):
-            break
-        if waiting is not None and not notified:
-            waiting()
-            notified = True
+def heavy_io(check_cancel, waiting=None, *, background=False):
+    """Share one I/O permit, allowing foreground work to preempt background scans.
+
+    Foreground contexts retain priority while waiting and while active, and
+    yield ``None`` as before. Background contexts yield a fresh Event which the
+    caller must include in its cooperative cancellation checks during the scan.
+    The waiting cancellation callback must check only the caller's own lifetime.
+    """
+    global _HEAVY_FOREGROUND, _HEAVY_BACKGROUND
+
+    preempt = Event() if background else None
+    registered = acquired = notified = False
     try:
+        while True:
+            check_cancel()
+            if not background and not registered:
+                with _HEAVY_STATE:
+                    _HEAVY_FOREGROUND += 1
+                    registered = True
+                    if _HEAVY_BACKGROUND is not None:
+                        _HEAVY_BACKGROUND.set()
+            if background:
+                # Claim eligibility and the free permit together. Never block
+                # under the state lock or let a new background owner overtake a
+                # foreground entrant which has already registered its priority.
+                with _HEAVY_STATE:
+                    if _HEAVY_FOREGROUND == 0:
+                        acquired = _HEAVY_IO.acquire(blocking=False)
+                        if acquired:
+                            _HEAVY_BACKGROUND = preempt
+            else:
+                acquired = _HEAVY_IO.acquire(timeout=0.05)
+            if acquired:
+                break
+            if waiting is not None and not notified:
+                waiting()
+                notified = True
+            if background:
+                preempt.wait(0.05)
         check_cancel()
-        yield
+        yield preempt
     finally:
-        _HEAVY_IO.release()
+        with _HEAVY_STATE:
+            if acquired:
+                if background:
+                    _HEAVY_BACKGROUND = None
+                _HEAVY_IO.release()
+            if registered:
+                _HEAVY_FOREGROUND -= 1
 
 
 @dataclass(frozen=True)

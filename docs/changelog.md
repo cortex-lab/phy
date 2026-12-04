@@ -30,6 +30,8 @@ behavior they verify rather than listed separately.
 - Show prepared full correlograms directly and prefetch edited-unit ACGs plus
   50-neighbor CCG stars. Interrupt background work for visible requests, preserve
   pending active edits, and allow prefetch while the full-data dock is hidden.
+- Give visible recording tasks priority over CCG prefetch at the shared I/O
+  permit, so hidden views cannot delay stability or refractory-period queries.
 
 - Keep demand counting fast with an older installed native extension after a
   source update, using a bounded short-radius native pass when the newer fused

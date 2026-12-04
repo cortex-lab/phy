@@ -1,16 +1,19 @@
 """Edit stars stay sparse, yield to selections and survive RAM eviction."""
 
-from threading import Event
+from queue import Queue
+from threading import Event, Lock, Thread, current_thread
 
 import pytest
 from phylib.utils import Bunch
 
+from phy.apps.large_recording import correlogram_engine as engine_module
 from phy.apps.large_recording import correlogram_service as module
 from phy.apps.large_recording.correlogram_engine import CorrelogramEngine
-from phy.apps.large_recording.correlogram_service import CorrelogramService
+from phy.apps.large_recording.correlogram_service import CorrelogramService, _Worker
 from phy.apps.large_recording.curation import BoundedSession
 from phy.apps.large_recording.live_summaries import LiveSummaryEngine
 from phy.apps.large_recording.tests.test_refractory_engine import make_package
+from phy.gui.tasks import heavy_io
 
 
 def controller(package, session):
@@ -24,6 +27,101 @@ def controller(package, session):
             ]
         },
     )
+
+
+def test_retry_cannot_replace_newer_job_during_submission():
+    drained, resume, retried = Event(), Event(), Event()
+
+    class PausedQueue(Queue):
+        def get_nowait(self):
+            value = super().get_nowait()
+            drained.set()
+            assert resume.wait(5)
+            return value
+
+    worker = object.__new__(_Worker)
+    worker.jobs, worker.stopped, worker._queue_lock = PausedQueue(1), Event(), Lock()
+    old, new = (0, {}, {}, Event()), (1, {}, {}, Event())
+    worker.jobs.put_nowait(old)
+    submitter = Thread(target=worker.submit, args=(new,))
+    submitter.start()
+    assert drained.wait(5)
+
+    def retry():
+        worker._retry(old)
+        retried.set()
+
+    retry_thread = Thread(target=retry)
+    retry_thread.start()
+    try:
+        assert not retried.wait(0.05)
+    finally:
+        resume.set()
+        submitter.join(5)
+        retry_thread.join(5)
+    assert not submitter.is_alive() and not retry_thread.is_alive()
+    assert worker.jobs.get_nowait() is new
+    worker.stop()
+    worker._retry(old)
+    assert worker.jobs.get_nowait() is None
+
+
+def test_other_views_foreground_io_preempts_and_resumes_prefetch(qtbot, tmp_path, monkeypatch):
+    _, package = make_package(tmp_path)
+    background_started, foreground_entered, release_foreground = Event(), Event(), Event()
+    passes, errors = [], []
+    original = engine_module.source_batches
+    with BoundedSession(package) as session:
+        service = CorrelogramService(controller(package, session))
+
+        def batches(source, expressions, cancel=None, *args, **kwargs):
+            background = (
+                service._prefetch_worker is not None
+                and current_thread() is service._prefetch_worker.thread
+            )
+            if background:
+                passes.append(1)
+            for batch in original(source, expressions, cancel, *args, **kwargs):
+                if background and len(passes) == 1:
+                    background_started.set()
+                    while not cancel():
+                        release_foreground.wait(0.01)
+                    engine_module._check_cancel(cancel)
+                yield batch
+
+        def foreground():
+            try:
+                # This is the ordinary permit used by stability/RP task workers,
+                # with no request or signal from this CorrelogramService.
+                with heavy_io(lambda: None):
+                    foreground_entered.set()
+                    assert release_foreground.wait(10)
+            except BaseException as error:
+                errors.append(error)
+
+        thread = Thread(target=foreground)
+        monkeypatch.setattr(engine_module, 'source_batches', batches)
+        try:
+            service.request([0], bin_size=0.0002, window_size=0.1, dedup=False)
+            qtbot.waitUntil(lambda: service.state in ('complete', 'failed'), timeout=15000)
+            assert service.state == 'complete', service.message
+            session.record_merge([0, 1], 100)
+            service.memberships_changed()
+            qtbot.waitUntil(background_started.is_set, timeout=15000)
+            thread.start()
+            qtbot.waitUntil(foreground_entered.is_set, timeout=5000)
+            assert len(passes) == 1  # Interrupted work waits, without spinning.
+            release_foreground.set()
+            thread.join(5)
+            qtbot.waitUntil(lambda: service._active_prefetch_payload is None, timeout=15000)
+            assert not errors
+            assert len(passes) == 2
+            assert service._shared['session_cache'].used_bytes > 0
+        finally:
+            release_foreground.set()
+            service.close()
+            if thread.ident is not None:
+                thread.join(5)
 
 
 def test_prefetch_star_planning_and_foreground_preemption(qtbot, tmp_path, monkeypatch):
