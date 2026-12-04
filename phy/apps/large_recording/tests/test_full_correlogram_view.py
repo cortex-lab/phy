@@ -242,6 +242,9 @@ def test_sampled_tint_only_updates_colors_and_preserves_full_cells(
         view.cluster_ids = [7, 9]
         view.plot()
         all_bunches = view._legacy_color_batch + view._centered_batch
+        for bunch in all_bunches:
+            if bunch.pair_index[0] != bunch.pair_index[1]:
+                np.testing.assert_array_equal(bunch.base_color, (1, 1, 1, 1))
         full = next(b for b in all_bunches if b.full)
         np.testing.assert_array_equal(full.color, selected_cluster_color(0, 1))
         scientific = [b.correlogram.copy() for b in all_bunches]
@@ -277,6 +280,59 @@ def test_sampled_tint_only_updates_colors_and_preserves_full_cells(
         view.set_sampled_tint(0)
         for bunch in all_bunches:
             np.testing.assert_array_equal(bunch.color, bunch.base_color)
+    finally:
+        gui.close()
+
+
+@pytest.mark.parametrize('uniform', [False, True])
+@pytest.mark.parametrize('peak', [0, 5])
+def test_rate_overlay_uses_final_histogram_bounds(qtbot, tmp_path, uniform, peak):
+    gui = GUI(config_dir=tmp_path / 'config')
+    qtbot.addWidget(gui)
+    service = Service()
+    service.results = {
+        (a, b): {
+            'status': 'full',
+            'counts': np.full(501, peak, dtype=np.int64),
+            'firing_rate': 1000 if a == b else 0.1,
+        }
+        for a in (7, 9)
+        for b in (7, 9)
+    }
+    view = SampledCorrelogramView(correlograms=sampled, sample_rate=30000, full_service=service)
+    try:
+        view.attach(gui)
+        view.uniform_normalization = uniform
+        view.on_select([7, 9])
+        batches = view._centered_batch
+        maximum = max(float(b.correlogram.max()) for b in batches) or 1
+        assert all(b.data_bounds[3] == maximum for b in batches)
+        assert view.rate_visual.n_vertices > 0
+        assert view.rate_visual.line_width == 2
+        for b, y, color in zip(
+            batches, view.rate_visual._acc.items['y'], view.rate_visual._acc.items['color']
+        ):
+            expected = min(b.firing_rate, b.data_bounds[3])
+            np.testing.assert_array_equal(y, [expected, expected])
+            np.testing.assert_allclose(
+                color, view.RATE_OFF_SCALE_COLOR if b.firing_rate > maximum else view.RATE_COLOR
+            )
+        # A width update only changes the viewport uniform, never counts/geometry.
+        positions = view.full_visual.program['a_position']
+        view.set_rate_line_width(3)
+        assert view.rate_visual.program['u_linewidth'] == 3
+        assert view.full_visual.program['a_position'] is positions
+        view.set_state({'rate_line_width': 4})
+        assert view.rate_visual.line_width == 4
+        assert 'rate_line_width' in view.state_attrs
+        for invalid in (0, -1, np.inf, np.nan, 21):
+            with pytest.raises(ValueError):
+                view.set_rate_line_width(invalid)
+        view._update_display_scale(800, 600)
+        np.testing.assert_allclose(
+            view.rate_visual.program['u_display_scale'],
+            view.full_visual.program['u_display_scale'],
+        )
     finally:
         gui.close()
 

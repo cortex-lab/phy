@@ -8,7 +8,7 @@ from phylib.utils import connect, unconnect
 from phy.cluster._proposition_annotations import project_proposition_labels
 from phy.cluster.views import AmplitudeView, CorrelogramView, ISIView
 from phy.gui.qt import QApplication, QKeySequence, QLabel, Qt, QWidget
-from phy.plot.visuals import PatchVisual
+from phy.plot.visuals import PatchVisual, PlotAggVisual
 
 from .correlograms import CorrelogramGrid
 
@@ -51,6 +51,7 @@ class SampledCorrelogramView(CorrelogramView):
         self._grid_setting_ready = False
         self.grid_mode = 'prepared'
         self.sampled_tint = 85.0
+        self.rate_line_width = 2.0
         self.preference_version = self._preference_version
         self._legacy_color_batch = []
         self._prepared_grid = getattr(full_service, 'prepared_grid', None)
@@ -83,14 +84,19 @@ class SampledCorrelogramView(CorrelogramView):
         self.local_state_attrs += attrs
         self.state_attrs += ('show_full', 'deduplicate_full_acg')
         self.local_state_attrs += ('show_full', 'deduplicate_full_acg')
-        self.state_attrs += ('grid_mode', 'sampled_tint', 'preference_version')
-        self.local_state_attrs += ('grid_mode', 'sampled_tint', 'preference_version')
+        presentation = ('grid_mode', 'sampled_tint', 'rate_line_width', 'preference_version')
+        self.state_attrs += presentation
+        self.local_state_attrs += presentation
         self._grid_setting_ready = True
         if full_service is not None:
             self.zone_visual = PatchVisual(primitive_type='triangles')
             self.full_visual = PatchVisual(primitive_type='triangles')
             self.canvas.add_visual(self.zone_visual)
             self.canvas.add_visual(self.full_visual)
+            # Viewport-space thickness remains constant under pan/zoom. Added
+            # after both histogram visuals so the reference remains visible.
+            self.rate_visual = PlotAggVisual(line_width=self.rate_line_width)
+            self.canvas.add_visual(self.rate_visual)
             full_service.changed.connect(self._full_changed)
 
     def set_state(self, state):
@@ -111,8 +117,14 @@ class SampledCorrelogramView(CorrelogramView):
             tint = 85
         state['sampled_tint'] = tint if np.isfinite(tint) and 0 <= tint <= 100 else 85
         state.pop('full_brightness', None)
+        try:
+            width = float(state.get('rate_line_width', 2))
+        except (TypeError, ValueError):
+            width = 2
+        state['rate_line_width'] = width if np.isfinite(width) and 0 < width <= 20 else 2
         state['preference_version'] = self._preference_version
         super().set_state(state)
+        self.set_rate_line_width(self.rate_line_width)
         if 'grid_mode' not in state:
             matches = (
                 self._prepared_grid
@@ -159,6 +171,8 @@ class SampledCorrelogramView(CorrelogramView):
 
     def _histogram_color(self, bunch):
         color = np.array(bunch.base_color, dtype=float, copy=True)
+        if self.full_service is not None and bunch.pair_index[0] != bunch.pair_index[1]:
+            color[:3] = 1
         if not bunch.full:
             strength = self.sampled_tint / 100
             color[:3] = (1 - strength) * color[:3] + strength * np.asarray(
@@ -186,6 +200,18 @@ class SampledCorrelogramView(CorrelogramView):
             )
             self.full_visual.set_color(colors)
         self.canvas.update()
+
+    def set_rate_line_width(self, pixels):
+        """Set the chance/reference line width in screen pixels (up to 20)."""
+        pixels = float(pixels)
+        if not np.isfinite(pixels) or not 0 < pixels <= 20:
+            raise ValueError('Rate line width must be positive and at most 20 pixels.')
+        self.rate_line_width = pixels
+        if hasattr(self, 'rate_visual'):
+            self.rate_visual.line_width = pixels
+            if self.rate_visual.n_vertices:
+                self.rate_visual.program['u_linewidth'] = pixels
+            self.canvas.update()
 
     def _full_result_signature(self):
         """Only authenticated immutable full receipts can suppress a duplicate draw."""
@@ -292,6 +318,8 @@ class SampledCorrelogramView(CorrelogramView):
                     max(1, float(bunch.correlogram.max()), bunch.firing_rate or 0),
                 )
             bunch.base_color = bunch.color
+            if self.full_service is not None and i != j:
+                bunch.base_color = (1.0, 1.0, 1.0, bunch.color[3])
             bunch.color = self._histogram_color(bunch)
             bunch.scope = (
                 ('F dedup' if i == j and self.deduplicate_full_acg else 'F raw')
@@ -299,36 +327,55 @@ class SampledCorrelogramView(CorrelogramView):
                 else ('S sampled / ' + state if state != 'sampled' else 'S sampled')
             )
             self._cell_states[a, b] = bunch.scope
+            # Histogram-only bounds, after lattice weighting; the reference
+            # never flattens the bars, even when every count is zero.
+            peak = float(np.max(bunch.correlogram)) if len(bunch.correlogram) else 0.0
+            top = peak if peak > 0 else 1.0
+            bunch.data_bounds = (*bunch.data_bounds[:3], top)
         if self.uniform_normalization and bunches:
             maximum = max(b.data_bounds[3] for b in bunches)
             for b in bunches:
                 b.data_bounds = (*b.data_bounds[:3], maximum)
         return bunches
 
+    RATE_COLOR = (0.25, 0.25, 0.25, 1.0)
+    RATE_OFF_SCALE_COLOR = (0.7, 0.7, 0.7, 1.0)
+
+    def _rate_line(self, bunch, x0, x1):
+        """Draw one rate line in front of the histograms.
+
+        A rate above the cell's y range is drawn at the top of the cell in light grey.
+        """
+        if bunch.firing_rate is None:
+            return
+        top = bunch.data_bounds[3]
+        off_scale = bunch.firing_rate > top
+        y = top if off_scale else bunch.firing_rate
+        self.rate_visual.add_batch_data(
+            x=np.array([[x0, x1]], dtype=np.float64),
+            y=np.array([[y, y]], dtype=np.float64),
+            color=self.RATE_OFF_SCALE_COLOR if off_scale else self.RATE_COLOR,
+            data_bounds=bunch.data_bounds,
+            box_index=bunch.pair_index,
+        )
+
     def _plot_pair(self, bunch):
         if not getattr(bunch, 'centered', False) or self.full_service is None:
             self._legacy_color_batch.append(bunch)
-            super()._plot_pair(bunch)
+            if self.full_service is None:
+                super()._plot_pair(bunch)
+                return
+            rate, bunch.firing_rate = bunch.firing_rate, None
+            try:
+                super()._plot_pair(bunch)  # histogram and refractory lines, without the rate line
+            finally:
+                bunch.firing_rate = rate
+            self._rate_line(bunch, 0, bunch.data_bounds[2])
         else:
             # Keep cell-sized metadata until one bulk upload; do not expand plot
             # bounds and colors through the generic per-vertex batch accumulator.
             self._centered_batch.append(bunch)
-            if bunch.firing_rate is not None:
-                self.line_visual.add_batch_data(
-                    pos=np.array(
-                        [
-                            [
-                                -self.window_size / 2,
-                                bunch.firing_rate,
-                                self.window_size / 2,
-                                bunch.firing_rate,
-                            ]
-                        ]
-                    ),
-                    color=(0.25, 0.25, 0.25, 1),
-                    data_bounds=bunch.data_bounds,
-                    box_index=bunch.pair_index,
-                )
+            self._rate_line(bunch, -self.window_size / 2, self.window_size / 2)
 
     def _upload_centered(self):
         """Normalize once per bin and upload through the existing patch visual.
@@ -396,6 +443,7 @@ class SampledCorrelogramView(CorrelogramView):
                 self.text_visual,
                 self.zone_visual,
                 self.full_visual,
+                self.rate_visual,
             ):
                 visual.n_vertices = 0
             self._cell_states = {}
@@ -407,6 +455,7 @@ class SampledCorrelogramView(CorrelogramView):
         if self.full_service is not None:
             self.zone_visual.reset_batch()
             self.full_visual.reset_batch()
+            self.rate_visual.reset_batch()
             self._centered_batch = []
         super().plot(**kwargs)
         if self.full_service is not None:
@@ -416,6 +465,10 @@ class SampledCorrelogramView(CorrelogramView):
                 if not visual._acc.items:
                     visual.n_vertices = 0
             self._upload_centered()
+            if self.rate_visual._acc.items.get('y'):
+                self.canvas.update_visual(self.rate_visual)
+            else:
+                self.rate_visual.n_vertices = 0
             self._plotted_full_signature = (
                 self._full_result_signature()
                 if len(self._centered_batch) == len(self.cluster_ids) ** 2
@@ -427,7 +480,7 @@ class SampledCorrelogramView(CorrelogramView):
     def _update_display_scale(self, *args, **kwargs):
         scale = super()._update_display_scale(*args, **kwargs)
         if hasattr(self, 'zone_visual'):
-            for visual in (self.zone_visual, self.full_visual):
+            for visual in (self.zone_visual, self.full_visual, self.rate_visual):
                 visual.program['u_display_scale'] = scale
         return scale
 
@@ -711,6 +764,11 @@ class SampledCorrelogramView(CorrelogramView):
             )
             self.actions.add(self.use_prepared_grid)
             self.actions.add(self.set_sampled_tint, prompt=True)
+            self.actions.add(
+                self.set_rate_line_width,
+                prompt=True,
+                prompt_default=lambda: self.rate_line_width,
+            )
             self.dock.visibilityChanged.connect(self._full_visibility)
             connect(self._close_full, event='close_view', sender=self)
             connect(self._close_full, event='closed', sender=gui)
