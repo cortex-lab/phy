@@ -11,6 +11,7 @@ from phy.apps.large_recording.correlogram_store import build_correlogram_store
 from phy.apps.large_recording.correlograms import CorrelogramGrid
 from phy.apps.large_recording.curation import BoundedSession, project_assignments
 from phy.apps.large_recording.live_summaries import LiveSummaryEngine
+from phy.apps.large_recording.prepare import prepare_large
 from phy.apps.large_recording.refractory_store import build_refractory_summaries
 from phy.apps.large_recording.source import hash_json
 from phy.apps.large_recording.tests.test_refractory import brute
@@ -25,6 +26,29 @@ def test_large_population_reference_avoids_integer_overflow():
     assert evidence.rate(grid, 0) is None
     with pytest.raises(ValueError, match='populations'):
         CellEvidence(populations=(-1, 2))
+
+
+@pytest.mark.parametrize('prepared', [False, True])
+def test_full_reference_uses_valid_exposure_through_curation(tmp_path, prepared):
+    source, _ = make_package(tmp_path)
+    package = prepare_large(
+        source / 'params.py',
+        tmp_path / 'gapped',
+        max_spikes=8,
+        valid_intervals=[[0, 7], [10, 20]],
+        window_seconds=0.0001,
+        stratum_seconds=0.0002,
+        bin_seconds=0.0002,
+    )
+    if prepared:
+        build_correlogram_store(package, neighbors=0, batch_size=3)
+    with BoundedSession(package) as session, LiveSummaryEngine(package, batch_size=3) as reader:
+        engine = CorrelogramEngine(reader)
+        result = engine.resolve(session.membership_snapshot([0]), dedup=False)
+        assert result[0, 0]['firing_rate'] == pytest.approx(4 * 4 * 6 / 17)
+        session.record_merge([0, 1], 100)
+        result = engine.resolve(session.membership_snapshot([100]), dedup=False)
+        assert result[100, 100]['firing_rate'] == pytest.approx(7 * 7 * 6 / 17)
 
 
 @pytest.mark.parametrize('prepared', [False, True])

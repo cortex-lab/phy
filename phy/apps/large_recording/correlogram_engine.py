@@ -305,6 +305,11 @@ class CorrelogramEngine:
         self, source, memory_bytes=536870912, result_bytes=8388608, max_cells=1024, held_rows=None
     ):
         self.source = source
+        # Exposure is immutable for this source binding, independent of curation
+        # and grid. Do not traverse a long interval list for every visible cell.
+        self._valid_samples = sum(
+            int(end) - int(start) for start, end in source.manifest['valid_intervals']
+        )
         self.memory_bytes, self.result_bytes = memory_bytes, result_bytes
         self.max_cells, self.held_rows = max_cells, held_rows
         self.results = OrderedDict()
@@ -535,13 +540,7 @@ class CorrelogramEngine:
                     ready[a, b] = {'status': 'full', 'counts': value, **result_metadata}
                     if population is not None:
                         ready[a, b]['populations'] = population[::-1] if ev_reverse else population
-                        ready[a, b]['firing_rate'] = entry.product.rate(
-                            grid,
-                            sum(
-                                int(end) - int(start)
-                                for start, end in self.source.manifest['valid_intervals']
-                            ),
-                        )
+                        ready[a, b]['firing_rate'] = entry.product.rate(grid, self._valid_samples)
                     elif use_dedup:
                         # Old standalone CCG stores may predate retained-spike
                         # metadata and have no RP attachment. Display their
@@ -967,13 +966,7 @@ class CorrelogramEngine:
                     'status': 'full',
                     'counts': value,
                     'populations': product.populations,
-                    'firing_rate': product.rate(
-                        grid,
-                        sum(
-                            int(end) - int(start)
-                            for start, end in source.manifest['valid_intervals']
-                        ),
-                    ),
+                    'firing_rate': product.rate(grid, self._valid_samples),
                 }
             results.update(values)
             _check_cancel(cancel)
