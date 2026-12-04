@@ -1,0 +1,97 @@
+{
+  "scope": "16 edited memberships, 136 cells; four exclusion policies; counting only, no GUI; finite Carl AIND engineering copy, not full B01",
+  "baseline_revision": "b3c08696",
+  "dedup": true,
+  "source_rows": 5000000,
+  "original_units": [
+    525,
+    575,
+    577,
+    531,
+    576,
+    550,
+    455,
+    462,
+    549,
+    83,
+    29,
+    30,
+    84,
+    548,
+    117
+  ],
+  "split_threshold": -231.9337615966797,
+  "runs": [
+    {
+      "trial": 0,
+      "implementation": "baseline",
+      "queries": [
+        {
+          "auto": false,
+          "cross": false,
+          "seconds": 23.603798046009615,
+          "counts_sha256": "f5a66b0ad6be8d373d472161a9314bdd889717f27ce9fe1d5918eabaf62ed720"
+        },
+        {
+          "auto": true,
+          "cross": false,
+          "seconds": 3.431946474011056,
+          "counts_sha256": "f5a66b0ad6be8d373d472161a9314bdd889717f27ce9fe1d5918eabaf62ed720"
+        },
+        {
+          "auto": false,
+          "cross": true,
+          "seconds": 16.35169123101514,
+          "counts_sha256": "b3e6619ba0120dc2ccf9fdd96185bdb97881784aa71ef5611718fa0e12a697a6"
+        },
+        {
+          "auto": true,
+          "cross": true,
+          "seconds": 0.02842511096969247,
+          "counts_sha256": "b3e6619ba0120dc2ccf9fdd96185bdb97881784aa71ef5611718fa0e12a697a6"
+        }
+      ],
+      "source_stream_rows": [
+        5000000,
+        5000000,
+        5000000
+      ],
+      "timestamp_stream_rows": []
+    },
+    {
+      "trial": 0,
+      "implementation": "current",
+      "queries": [
+        {
+          "auto": false,
+          "cross": false,
+          "seconds": 2.9418612989829853,
+          "counts_sha256": "f5a66b0ad6be8d373d472161a9314bdd889717f27ce9fe1d5918eabaf62ed720"
+        },
+        {
+          "auto": true,
+          "cross": false,
+          "seconds": 0.008122146013192832,
+          "counts_sha256": "f5a66b0ad6be8d373d472161a9314bdd889717f27ce9fe1d5918eabaf62ed720"
+        },
+        {
+          "auto": false,
+          "cross": true,
+          "seconds": 0.010433523915708065,
+          "counts_sha256": "b3e6619ba0120dc2ccf9fdd96185bdb97881784aa71ef5611718fa0e12a697a6"
+        },
+        {
+          "auto": true,
+          "cross": true,
+          "seconds": 0.010410915012471378,
+          "counts_sha256": "b3e6619ba0120dc2ccf9fdd96185bdb97881784aa71ef5611718fa0e12a697a6"
+        }
+      ],
+      "source_stream_rows": [
+        5000000
+      ],
+      "timestamp_stream_rows": []
+    }
+  ],
+  "manifest_sha256": "77de6d749cad32b8cd6f575429874ee6ad412a344e9d0390271cf64ba90bcbb3"
+}

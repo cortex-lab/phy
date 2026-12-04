@@ -34,3 +34,13 @@ with no known relevant failing gate. Review the final commits and evidence
 before any push. The unavailable B01_1171 dataset and native Windows/macOS
 execution remain external acceptance limits; never claim their performance or
 platform results from Linux simulations.
+
+
+## Completion
+
+Runtime implementation is committed through `9957fe8f`. The final full gate,
+Python 3.10, native Qt, compiler-free wheel, build and documentation checks pass.
+The high Sol 6.1 audit reports no outstanding implementation blocker. Detailed
+scope, timing boundaries and reproducible receipts are in
+`design/carl-completion/README.md` and `validation.json` there. Publication follows
+this final local readiness review; the PR remains a draft and unmerged.
