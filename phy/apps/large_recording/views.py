@@ -62,11 +62,18 @@ class SampledCorrelogramView(CorrelogramView):
         self._centered_batch = []
         self._centered_layout = None
         self._plotted_full_signature = None
+        self._frame_pending = False
+        self._building_frame = False
+        self.displayed_cluster_ids = ()
+        self._displayed_annotations = None
+        self._displayed_status = ''
+        self.requested_window_size = self.window_size
         if full_service is not None and full_default:
             self.bin_size, self.window_size = 0.0002, 0.1
             if self._prepared_grid:
                 self.bin_size = self._prepared_grid['bin_size']
                 self.window_size = self._prepared_grid['window_size']
+        self.requested_window_size = self.window_size
         self.exclusion_ms = 0.3
         self.exclude_auto = False
         self.exclude_cross = False
@@ -84,7 +91,13 @@ class SampledCorrelogramView(CorrelogramView):
         self.local_state_attrs += attrs
         self.state_attrs += ('show_full', 'deduplicate_full_acg')
         self.local_state_attrs += ('show_full', 'deduplicate_full_acg')
-        presentation = ('grid_mode', 'sampled_tint', 'rate_line_width', 'preference_version')
+        presentation = (
+            'grid_mode',
+            'sampled_tint',
+            'rate_line_width',
+            'preference_version',
+            'requested_window_size',
+        )
         self.state_attrs += presentation
         self.local_state_attrs += presentation
         self._grid_setting_ready = True
@@ -137,11 +150,33 @@ class SampledCorrelogramView(CorrelogramView):
                 bin_size=self._prepared_grid['bin_size'],
                 window_size=self._prepared_grid['window_size'],
             )
+            self.requested_window_size = self.window_size
+        else:
+            self._resolve_crop(state.get('requested_window_size', self.window_size))
 
     def _set_bin_window(self, bin_size=None, window_size=None):
         if self._grid_setting_ready:
             self.grid_mode = 'custom'
-        return super()._set_bin_window(bin_size, window_size)
+            window_size = self.requested_window_size if window_size is None else window_size
+        super()._set_bin_window(bin_size, window_size)
+        if self._grid_setting_ready:
+            self._resolve_crop(self.window_size)
+
+    def _resolve_crop(self, requested_window):
+        """Use one effective grid for lookup, sampled fallback and rendering."""
+        from .correlogram_projection import resolve_correlogram_crop
+
+        self.requested_window_size = requested_window
+        self.window_size = requested_window
+        if self._prepared_grid:
+            stored = CorrelogramGrid(
+                **{k: self._prepared_grid[k] for k in ('sample_rate', 'bin_size', 'window_size')}
+            )
+            requested = CorrelogramGrid(self.sample_rate, self.bin_size, requested_window)
+            effective = resolve_correlogram_crop(stored, requested)
+            if effective is not None:
+                self.window_size = effective.window_size
+        self.update_status()
 
     def set_bin(self, bin_size):
         """Set bin width in decimal milliseconds."""
@@ -166,6 +201,7 @@ class SampledCorrelogramView(CorrelogramView):
                 bin_size=self._prepared_grid['bin_size'],
                 window_size=self._prepared_grid['window_size'],
             )
+            self.requested_window_size = self.window_size
             if self.cluster_ids:
                 self.plot()
 
@@ -432,32 +468,56 @@ class SampledCorrelogramView(CorrelogramView):
             and self._full_enabled
             and getattr(self.full_service, 'fast_pending', False)
         ):
-            # First let the worker distinguish prepared hits from real demand.
-            # Clear previous geometry/labels together: old membership counts must
-            # never be displayed beneath the new selection's identifiers.
-            self._legacy_color_batch = []
-            self._centered_batch = []
-            for visual in (
-                self.correlogram_visual,
-                self.line_visual,
-                self.text_visual,
-                self.zone_visual,
-                self.full_visual,
-                self.rate_visual,
-            ):
-                visual.n_vertices = 0
-            self._cell_states = {}
-            self._plotted_full_signature = None
-            self.canvas.update()
+            # Keep the entire committed frame, including its labels and grid.
+            # Requested IDs/policies may change while this frame remains visible.
+            self._frame_pending = True
             self.update_status()
             return
+        # Fetch both scientific data and labels before mutating visible layout.
+        # Failure keeps the old frame noninteractive and honestly labelled.
+        self._frame_pending = True
+        old_states = self._cell_states
+        try:
+            bunches = self.get_clusters_data()
+            states = self._cell_states
+            self._refresh_proposition_annotations(update_legend=False)
+        except Exception:
+            self._cell_states = old_states
+            self.update_status()
+            raise
+        self._cell_states = old_states
+        self._building_frame = True
+        try:
+            self._commit_frame(bunches)
+        finally:
+            self._building_frame = False
+        self._cell_states = states
+        self._frame_pending = False
+        self.displayed_cluster_ids = tuple(self.cluster_ids)
+        self._displayed_annotations = self._proposition_labels
+        self._displayed_status = self.status
+        self._proposition_labels_pending = False
+        self._update_proposition_legend()
+        self.canvas.update()
+        self.update_status()
+
+    def _commit_frame(self, bunches):
+        """Upload a validated frame on the GUI thread without yielding."""
         self._legacy_color_batch = []
         if self.full_service is not None:
             self.zone_visual.reset_batch()
             self.full_visual.reset_batch()
             self.rate_visual.reset_batch()
             self._centered_batch = []
-        super().plot(**kwargs)
+        self._update_display_scale()
+        self.canvas.grid.shape = (len(self.cluster_ids), len(self.cluster_ids))
+        for visual in (self.correlogram_visual, self.line_visual, self.text_visual):
+            visual.reset_batch()
+        for bunch in bunches:
+            self._plot_pair(bunch)
+        self._plot_labels(refresh=False)
+        for visual in (self.correlogram_visual, self.line_visual, self.text_visual):
+            self.canvas.update_visual(visual)
         if self.full_service is not None:
             # An empty batch otherwise leaves a previous sampled chance line or
             # legacy histogram visible over the new full/centered frame.
@@ -475,7 +535,43 @@ class SampledCorrelogramView(CorrelogramView):
                 and all(b.full for b in self._centered_batch)
                 else None
             )
-            self.update_status()
+
+    def on_select(self, cluster_ids=None, **kwargs):
+        if cluster_ids:
+            return super().on_select(cluster_ids, **kwargs)
+        # An explicit empty selection must not retain an interactive old frame.
+        self.cluster_ids = []
+        self._request_full()
+        visuals = [self.correlogram_visual, self.line_visual, self.text_visual]
+        if self.full_service is not None:
+            visuals += [self.zone_visual, self.full_visual, self.rate_visual]
+        for visual in visuals:
+            visual.n_vertices = 0
+        self._legacy_color_batch = []
+        self._centered_batch = []
+        self.displayed_cluster_ids = ()
+        self._frame_pending = False
+        self._displayed_annotations = None
+        self._cell_states = {}
+        self._plotted_full_signature = None
+        self.canvas.update()
+        self.update_status()
+
+    def on_select_threaded(self, sender, cluster_ids, gui=None, **kwargs):
+        if (
+            not cluster_ids
+            and self.auto_update
+            and not self._closed
+            and sender.__class__.__name__ not in ('ClusterView', 'SimilarityView')
+        ):
+            self._pending_selection = None
+            return self.on_select([])
+        return super().on_select_threaded(sender, cluster_ids, gui=gui, **kwargs)
+
+    def on_mouse_release(self, e):
+        # An old visible cell must never transfer a newly requested unit.
+        if not self._frame_pending:
+            return super().on_mouse_release(e)
 
     def _update_display_scale(self, *args, **kwargs):
         scale = super()._update_display_scale(*args, **kwargs)
@@ -504,22 +600,24 @@ class SampledCorrelogramView(CorrelogramView):
                 action.trigger()
                 return
 
-    def _refresh_proposition_annotations(self):
+    def _refresh_proposition_annotations(self, update_legend=True):
         catalog, active_keys, visible_keys = (
             self.proposition_context()
             if self.proposition_context is not None
             else (None, (), None)
         )
         workspace = tuple(active_keys)
-        if workspace != self._proposition_workspace:
-            self._proposition_color_keys = ()
-            self._proposition_workspace = workspace
-        self._proposition_labels = project_proposition_labels(
-            catalog, self.cluster_ids, workspace, self._proposition_color_keys
+        color_keys = (
+            self._proposition_color_keys if workspace == self._proposition_workspace else ()
         )
-        self._proposition_color_keys = self._proposition_labels.color_keys
-        self._proposition_visible_keys = None if visible_keys is None else set(visible_keys)
-        self._update_proposition_legend()
+        labels = project_proposition_labels(catalog, self.cluster_ids, workspace, color_keys)
+        visible = None if visible_keys is None else set(visible_keys)
+        self._proposition_workspace = workspace
+        self._proposition_labels = labels
+        self._proposition_color_keys = labels.color_keys
+        self._proposition_visible_keys = visible
+        if update_legend:
+            self._update_proposition_legend()
 
     def _update_proposition_legend(self):
         legend = self.proposition_legend
@@ -570,8 +668,9 @@ class SampledCorrelogramView(CorrelogramView):
         legend.setToolTip('\n'.join(details))
         legend.setVisible(bool(groups))
 
-    def _plot_labels(self):
-        self._refresh_proposition_annotations()
+    def _plot_labels(self, refresh=True):
+        if refresh:
+            self._refresh_proposition_annotations()
         self._update_display_scale()
         n = len(self.cluster_ids)
         for k, cluster_id in enumerate(self.cluster_ids):
@@ -590,9 +689,19 @@ class SampledCorrelogramView(CorrelogramView):
                 )
 
     def _display_scale_for_size(self, width, height):
-        sx, sy = super()._display_scale_for_size(width, height)
-        annotations = self._proposition_labels.annotations
-        max_chars = max((len(str(unit)) for unit in self.cluster_ids), default=1)
+        displayed = bool(self.displayed_cluster_ids) and not self._building_frame
+        ids = self.displayed_cluster_ids if displayed else self.cluster_ids
+        requested = self.cluster_ids
+        # The base method sizes its gutter from cluster_ids. During a pending
+        # replacement, resize must still respect the labels actually on screen.
+        try:
+            self.cluster_ids = ids
+            sx, sy = super()._display_scale_for_size(width, height)
+        finally:
+            self.cluster_ids = requested
+        labels = self._displayed_annotations if displayed else self._proposition_labels
+        annotations = labels.annotations
+        max_chars = max((len(str(unit)) for unit in ids), default=1)
         label_chars = max((len(item.text) for item in annotations.values()), default=max_chars)
         glyph_width = self.text_visual._tex.shape[1] // 16 * self.text_visual.font_size / 12
         return max(0.5, sx - 2 * max(0, label_chars - max_chars) * glyph_width / max(width, 1)), sy
@@ -601,14 +710,22 @@ class SampledCorrelogramView(CorrelogramView):
         """Refresh only label buffers after catalog/review changes, never pair counts."""
         if self._closed:
             return
+        if self._frame_pending:
+            self._proposition_labels_pending = True
+            return
         self._refresh_proposition_annotations()
         if not self.cluster_ids or not self._dock_visible:
             self._proposition_labels_pending = bool(self.cluster_ids)
             return
         self._proposition_labels_pending = False
         self.text_visual.reset_batch()
-        self._plot_labels()
+        self._building_frame = True
+        try:
+            self._plot_labels(refresh=False)
+        finally:
+            self._building_frame = False
         self.canvas.update_visual(self.text_visual)
+        self._displayed_annotations = self._proposition_labels
         self.canvas.update()
 
     def _on_proposition_visibility_changed(self, visible):
@@ -641,7 +758,11 @@ class SampledCorrelogramView(CorrelogramView):
 
     @property
     def status(self):
+        if self._frame_pending and self.displayed_cluster_ids:
+            return 'Updating; showing previous frame | ' + self._displayed_status
         status = super().status
+        if self.window_size != self.requested_window_size:
+            status += f'; cropped from requested {1000 * self.requested_window_size:g} ms'
         if self.full_service is not None:
             full = sum(s.startswith('F') for s in self._cell_states.values())
             status = (

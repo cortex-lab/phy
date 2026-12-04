@@ -83,7 +83,8 @@ jobs:
           -k 'real_gl_controlled_faults or scene_ or xcb_glx_requires_matching'
         uv run --no-sync pytest -o addopts= \
           phy/apps/large_recording/tests/test_ccg_exclusion_view.py \
-          -k 'shortcuts or full_bounded_gui'
+          phy/apps/large_recording/tests/test_correlogram_display_native.py \
+          -k 'shortcuts or full_bounded_gui or rate_overlay'
       env:
         DISPLAY: ':98.0'
         QT_QPA_PLATFORM: xcb

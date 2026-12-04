@@ -53,7 +53,7 @@ def test_all_full_cells_skip_sampled_computation(qtbot, tmp_path):
         gui.close()
 
 
-def test_prepared_first_barrier_never_draws_sampled_or_old_selection(qtbot, tmp_path):
+def test_prepared_first_barrier_retains_complete_old_frame(qtbot, tmp_path, monkeypatch):
     gui = GUI(config_dir=tmp_path / 'config')
     qtbot.addWidget(gui)
     service = Service()
@@ -68,20 +68,161 @@ def test_prepared_first_barrier_never_draws_sampled_or_old_selection(qtbot, tmp_
         gui.add_view(view)
         view.on_select([1])
         assert view.full_visual.n_vertices > 0
+        old_count = view.full_visual.n_vertices
+        old_position = view.full_visual.program['a_position']
+        old_labels = list(view.text_visual._acc.text)
+        old_scale = view._display_scale_for_size(800, 600)
         service.fast_pending = True
         service.results.clear()
-        view.on_select([2])
-        assert view.full_visual.n_vertices == 0
+        view.on_select([200000, 300000])
+        assert view.full_visual.n_vertices == old_count
+        assert view.full_visual.program['a_position'] is old_position
         assert view.correlogram_visual.n_vertices == 0
-        assert view.text_visual.n_vertices == 0
+        assert list(view.text_visual._acc.text) == old_labels
+        assert view.canvas.grid.shape == (1, 1)
+        assert view.displayed_cluster_ids == (1,)
+        assert view._cell_states == {(1, 1): 'F raw'}
+        assert 'showing previous frame' in view.status
+        assert view._display_scale_for_size(800, 600) == old_scale
+        view.refresh_proposition_labels()
+        assert list(view.text_visual._acc.text) == old_labels
         view.set_sampled_tint(60)
-        assert view.full_visual.n_vertices == 0
+        view.toggle_auto_exclusion(True)
+        view.toggle_cross_exclusion(True)
+        view.toggle_normalization(True)
+        assert view.full_visual.n_vertices == old_count
+        assert view.full_visual.program['a_position'] is old_position
+        # Old-cell interactions cannot be interpreted with the new requested IDs.
+        from phy.cluster.views import CorrelogramView
+
+        monkeypatch.setattr(
+            CorrelogramView,
+            'on_mouse_release',
+            lambda *a: pytest.fail('A pending frame must not transfer a requested unit'),
+        )
+        view.on_mouse_release(None)
+        # A newer request supersedes the first replacement; its late notification
+        # cannot change the complete old frame while the latest lookup is pending.
+        view.on_select([2])
+        service.changed.emit()
+        assert view.displayed_cluster_ids == (1,)
         service.results = {(2, 2): {'status': 'full', 'counts': np.ones(501, dtype=np.int64)}}
         service.fast_pending = False
         service.changed.emit()
         assert view.full_visual.n_vertices > 0
         assert view.cluster_ids == [2]
         assert view._cell_states == {(2, 2): 'F raw'}
+        assert view.displayed_cluster_ids == (2,)
+        assert 'previous frame' not in view.status
+        from phylib.utils import Bunch
+
+        view.on_select_threaded(Bunch(), [], gui=gui)
+        assert view.displayed_cluster_ids == ()
+        assert view.full_visual.n_vertices == view.text_visual.n_vertices == 0
+    finally:
+        gui.close()
+
+
+@pytest.mark.parametrize('failure', ['data', 'labels'])
+def test_failed_replacement_keeps_old_geometry_and_layout(qtbot, tmp_path, failure, monkeypatch):
+    gui = GUI(config_dir=tmp_path / 'config')
+    qtbot.addWidget(gui)
+    service = Service()
+    service.results = {(1, 1): {'status': 'full', 'counts': np.ones(501, dtype=np.int64)}}
+
+    unavailable = False
+
+    def failed(*args):
+        if failure == 'data' and unavailable:
+            raise ValueError('Replacement unavailable')
+        return sampled(*args)
+
+    def context():
+        if failure == 'labels' and unavailable:
+            raise ValueError('Replacement unavailable')
+        return None, (), None
+
+    view = SampledCorrelogramView(
+        correlograms=failed,
+        sample_rate=30000,
+        full_service=service,
+        proposition_context=context,
+    )
+    try:
+        gui.add_view(view)
+        view.on_select([1])
+        old = view.full_visual.program['a_position']
+        labels = list(view.text_visual._acc.text)
+        old_scale = view._display_scale_for_size(800, 600)
+        unavailable = True
+        service.results.clear()
+        with pytest.raises(ValueError, match='Replacement unavailable'):
+            view.on_select([2, 3])
+        assert view.full_visual.program['a_position'] is old
+        assert view.canvas.grid.shape == (1, 1)
+        assert list(view.text_visual._acc.text) == labels
+        assert view.displayed_cluster_ids == (1,)
+        assert view._cell_states == {(1, 1): 'F raw'}
+        assert view._frame_pending and not view._building_frame
+        assert 'previous frame' in view.status
+        assert view._display_scale_for_size(800, 600) == old_scale
+        view.refresh_proposition_labels()
+        assert list(view.text_visual._acc.text) == labels
+        from phy.cluster.views import CorrelogramView
+
+        monkeypatch.setattr(
+            CorrelogramView,
+            'on_mouse_release',
+            lambda *a: pytest.fail('A failed replacement cannot transfer a requested unit'),
+        )
+        view.on_mouse_release(None)
+    finally:
+        gui.close()
+
+
+def test_prepared_window_crop_uses_one_effective_grid_and_survives_reopen(qtbot, tmp_path):
+    from phy.apps.large_recording.correlogram_projection import HistogramProjection
+    from phy.apps.large_recording.correlograms import CorrelogramGrid
+
+    gui = GUI(config_dir=tmp_path / 'config')
+    qtbot.addWidget(gui)
+    service = Service()
+    stored = CorrelogramGrid(30000, 0.0002, 0.1)
+    service.prepared_grid = stored.binding
+    requests = []
+
+    def provider(ids, width, window):
+        requests.append((width, window))
+        grid = CorrelogramGrid(30000, width, window)
+        return np.ones((len(ids), len(ids), grid.n_bins), dtype=np.int64), None
+
+    view = SampledCorrelogramView(correlograms=provider, sample_rate=30000, full_service=service)
+    try:
+        gui.add_view(view)
+        view.on_select([7])
+        view.set_window(50)
+        effective = CorrelogramGrid(30000, view.bin_size, view.window_size)
+        assert effective.max_lag == 746
+        assert view.requested_window_size == 0.05
+        assert HistogramProjection.compatible(stored, effective) is not None
+        assert requests[-1] == (view.bin_size, view.window_size)
+        assert service.requests[-1][1]['window_size'] == view.window_size
+        assert 'cropped from requested 50 ms' in view.status
+        saved = dict(view.state)
+        view.use_prepared_grid()
+        view.set_state(saved)
+        assert view.window_size == effective.window_size
+        view.set_bin(1)
+        assert view.requested_window_size == 0.05
+        assert (
+            HistogramProjection.compatible(
+                stored, CorrelogramGrid(30000, view.bin_size, view.window_size)
+            )
+            is not None
+        )
+        view.set_bin(0.4)  # Unsupported split bins retain the explicit demand path.
+        assert view.window_size == 0.05
+        assert service.requests[-1][1]['allow_incompatible']
     finally:
         gui.close()
 
@@ -315,7 +456,7 @@ def test_rate_overlay_uses_final_histogram_bounds(qtbot, tmp_path, uniform, peak
             expected = min(b.firing_rate, b.data_bounds[3])
             np.testing.assert_array_equal(y, [expected, expected])
             np.testing.assert_allclose(
-                color, view.RATE_OFF_SCALE_COLOR if b.firing_rate > maximum else view.RATE_COLOR
+                color, [view.RATE_OFF_SCALE_COLOR if b.firing_rate > maximum else view.RATE_COLOR]
             )
         # A width update only changes the viewport uniform, never counts/geometry.
         positions = view.full_visual.program['a_position']
