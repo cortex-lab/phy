@@ -79,26 +79,26 @@ def actual(package, revision, repeats):
     for repeat in range(repeats):
         names = ('heap', 'watermark') if repeat % 2 == 0 else ('watermark', 'heap')
         for name in names:
-            with LiveSummaryEngine(package, batch_size=4096, max_bytes=67108864) as source:
-                with SummaryStore(source) as store:
-                    available = source.max_bytes - store.index_memory_bytes
-                    if store.global_row_order:
-                        available -= len(roots) * CURSOR_BYTES
-                    size = min(source.batch_size, max(1, available // (512 * len(roots))))
-                    readers = [
-                        _unit_batches(store, source, root, size, None) for root in sorted(roots)
-                    ]
-                    iterator = (
-                        heap(store, source, roots, None)
-                        if name == 'heap'
-                        else merge_chunks(readers, size)
-                    )
-                    run = consume(iterator, perf_counter())
-                    run.update(name=name, repeat=repeat, batch_size=size)
-                    runs.append(run)
-                    print(
-                        {key: value for key, value in run.items() if key != 'digests'}, flush=True
-                    )
+            with (
+                LiveSummaryEngine(package, batch_size=4096, max_bytes=67108864) as source,
+                SummaryStore(source) as store,
+            ):
+                available = source.max_bytes - store.index_memory_bytes
+                if store.global_row_order:
+                    available -= len(roots) * CURSOR_BYTES
+                size = min(source.batch_size, max(1, available // (512 * len(roots))))
+                readers = [
+                    _unit_batches(store, source, root, size, None) for root in sorted(roots)
+                ]
+                iterator = (
+                    heap(store, source, roots, None)
+                    if name == 'heap'
+                    else merge_chunks(readers, size)
+                )
+                run = consume(iterator, perf_counter())
+                run.update(name=name, repeat=repeat, batch_size=size)
+                runs.append(run)
+                print({key: value for key, value in run.items() if key != 'digests'}, flush=True)
     assert all(
         run['rows'] == runs[0]['rows']
         and run['digests'] == runs[0]['digests']
@@ -147,7 +147,9 @@ def synthetic(revision, deadline):
                         heap(store, source, range(units), None)
                         if name == 'heap'
                         else merge_chunks(
-                            readers, size, cancel=lambda: perf_counter() - started > deadline
+                            readers,
+                            size,
+                            cancel=lambda started=started: perf_counter() - started > deadline,
                         )
                     )
                     run = consume(iterator, started)
