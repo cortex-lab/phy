@@ -206,6 +206,45 @@ def test_prepared_record_tampering_rejected_offline(tmp_path):
         CorrelogramEngine(reader).resolve({0: {'kind': 'source', 'unit': 0}}, dedup=False)
 
 
+def test_prepared_store_uses_independent_descriptor_and_path_signatures(tmp_path):
+    import os
+
+    from phy.apps.large_recording.correlogram_store import CorrelogramStore
+    from phy.apps.large_recording.summary_store import StoreIntegrityError
+
+    _, package = make_package(tmp_path)
+    path = build_correlogram_store(package, neighbors=0, batch_size=2)
+    with LiveSummaryEngine(package) as reader:
+        store = CorrelogramStore.optional(reader, CorrelogramGrid(30000))
+        assert store is not None
+        try:
+            store.check()
+            # A path metadata change is checked against its own initial stat,
+            # independently from the still-open descriptor's fstat baseline.
+            payload = path / 'data.bin'
+            stat = payload.stat()
+            os.utime(payload, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+            with pytest.raises(StoreIntegrityError, match='changed'):
+                store.check()
+        finally:
+            store.close()
+
+    with LiveSummaryEngine(package) as reader:
+        store = CorrelogramStore.optional(reader, CorrelogramGrid(30000))
+        assert store is not None
+        try:
+            payload = path / 'data.bin'
+            with payload.open('r+b') as changed:
+                changed.seek(-1, os.SEEK_END)
+                last = changed.read(1)
+                changed.seek(-1, os.SEEK_END)
+                changed.write(bytes([last[0] ^ 1]))
+            with pytest.raises(StoreIntegrityError, match='changed'):
+                store.check()
+        finally:
+            store.close()
+
+
 @pytest.mark.parametrize('failure', ['cancel', 'disk', 'memory', 'pairs'])
 def test_atomic_admission_and_cancel_preserve_package(tmp_path, failure):
     _, package = make_package(tmp_path)

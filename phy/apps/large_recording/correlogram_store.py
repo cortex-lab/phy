@@ -431,14 +431,24 @@ class CorrelogramStore:
         if self.signature[2] != index['payload_bytes']:
             self.close()
             raise StoreIntegrityError('Correlogram payload size mismatch.')
-        self.stamp = hash_json({'reference': ref, 'signature': self.signature})
+        # Keep independent baselines for the opened file and its pathname.
+        # Windows does not guarantee that stat(path) and fstat(handle) expose
+        # identical inode/ctime fields, even when they refer to the same file.
+        self.path_signature = _signature((self.path / 'data.bin').stat())
+        self.stamp = hash_json(
+            {
+                'reference': ref,
+                'signature': self.signature,
+                'path_signature': self.path_signature,
+            }
+        )
 
     def check(self):
         if (
             self.reference.read_bytes() != self.reference_bytes
             or _signature((self.path / 'index.json').stat()) != self.catalog.signature
             or _signature(os.fstat(self.stream.fileno())) != self.signature
-            or _signature((self.path / 'data.bin').stat()) != self.signature
+            or _signature((self.path / 'data.bin').stat()) != self.path_signature
         ):
             raise StoreIntegrityError('Correlogram attachment changed before publication.')
 

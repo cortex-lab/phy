@@ -626,20 +626,24 @@ class PreparationContext:
                 raise ValueError('RP buffers released by CCG phase; consume counters first.')
             if digest_file(path, self.cancel) != catalog['sha256']:
                 raise ValueError('RP counters changed before consumption.')
-            with path.open('rb') as stream:
-                for text, record in catalog['records'].items():
-                    check_cancel(self.cancel)
-                    result = {k: v for k, v in record.items() if k not in ('offset', 'processed')}
-                    if record['status'] == 'ready':
+            for text, record in catalog['records'].items():
+                check_cancel(self.cancel)
+                result = {k: v for k, v in record.items() if k not in ('offset', 'processed')}
+                if record['status'] == 'ready':
+                    # Do not suspend this generator while the temporary counter
+                    # file is open. The publisher may fail while serializing the
+                    # yielded arrays and retain its traceback; Windows then keeps
+                    # the file locked and cannot remove the preparation directory.
+                    with path.open('rb') as stream:
                         stream.seek(record['offset'])
                         raw = stream.read(bins * 16)
-                        if len(raw) != bins * 16:
-                            raise ValueError('Truncated RP counters.')
-                        values = np.frombuffer(raw, dtype='<i8').reshape(2, bins)
-                        if np.any(values < 0):
-                            raise ValueError('Negative RP counters.')
-                        result.update(spikes=values[0], violations=values[1])
-                    yield int(text), result
+                    if len(raw) != bins * 16:
+                        raise ValueError('Truncated RP counters.')
+                    values = np.frombuffer(raw, dtype='<i8').reshape(2, bins)
+                    if np.any(values < 0):
+                        raise ValueError('Negative RP counters.')
+                    result.update(spikes=values[0], violations=values[1])
+                yield int(text), result
         self.source._unchanged()
 
     def count(self):
