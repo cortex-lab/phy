@@ -7,10 +7,13 @@ from pathlib import Path
 
 import pytest
 
+from phy.apps.large_recording._immutable import freeze
 from phy.apps.large_recording.history_memory import (
     WORKING_BYTES,
     admission,
+    canonicalize_history_strings,
     encoded_size,
+    object_admission,
     wire_admission,
 )
 from phy.apps.large_recording.history_restore import node_slots
@@ -37,6 +40,30 @@ def test_exact_under_over_admission_boundary():
     with pytest.raises(ValueError, match='admission'):
         admission(c, required - 1)
     assert c == catalog()  # No mutation or loss of ancestry on refusal.
+
+
+def test_history_string_canonicalization_preserves_hash_wire_and_multiplicity():
+    from phy.apps.large_recording.source import hash_json
+
+    value = catalog(width=8, depth=4)
+    repeated = ''.join(('a long repeated history decision string ', 'with metadata'))
+    for atom in value['atoms'].values():
+        atom['description'] = ''.join((repeated, ''))
+    before_hash = hash_json(value)
+    before_wire = encoded_size(value)
+    before = admission(value)
+    before_memberships = before - object_admission(value)
+
+    canonicalize_history_strings(value)
+
+    assert hash_json(value) == before_hash
+    assert encoded_size(value) == before_wire
+    assert admission(value) - object_admission(value) == before_memberships
+    descriptions = [atom['description'] for atom in value['atoms'].values()]
+    assert all(text is descriptions[0] for text in descriptions)
+    frozen = freeze(value)
+    assert all(atom['description'] is descriptions[0] for atom in frozen['atoms'].values())
+    assert admission(value) < before
 
 
 def test_exponential_dag_refused_before_any_compiled_sets(monkeypatch):

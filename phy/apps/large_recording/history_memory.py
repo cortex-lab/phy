@@ -6,6 +6,7 @@ including adversarial DAGs whose small wire form expands exponentially.
 """
 
 import json
+import sys
 
 WORKING_BYTES = 64 * 1024 * 1024
 # Pre-decode bound for one JSON representation and its input buffers.
@@ -43,6 +44,54 @@ def object_admission(value, memory_bytes=WORKING_BYTES, *, reserved=0, wire_byte
         BASE_BYTES + retained_bytes(value) * 4 + wire_bytes * 3 + reserved,
         memory_bytes,
     )
+
+
+def canonicalize_history_strings(value, memory_bytes=WORKING_BYTES, *, resident=None):
+    """Share equal string values within one decoded history catalog.
+
+    The bounded local pool avoids process-global interning. Its dictionary
+    overhead is admitted against the still-live decoded representation before
+    canonicalization; pre-decode JSON admission remains unchanged.
+    """
+    from ._immutable import retained_bytes
+
+    owner = value if resident is None else resident
+    baseline = retained_bytes(owner)
+    pool = {}
+    require(BASE_BYTES + baseline + 2 * sys.getsizeof(pool) + 256, memory_bytes)
+
+    def visit(item):
+        if isinstance(item, dict):
+            for key, child in item.items():
+                if isinstance(child, str):
+                    canonical = pool.get(child)
+                    if canonical is None:
+                        pool[child] = child
+                        require(
+                            BASE_BYTES + baseline + 2 * sys.getsizeof(pool) + 256,
+                            memory_bytes,
+                        )
+                    elif canonical is not child:
+                        item[key] = canonical
+                elif isinstance(child, (dict, list)):
+                    visit(child)
+        elif isinstance(item, list):
+            for index, child in enumerate(item):
+                if isinstance(child, str):
+                    canonical = pool.get(child)
+                    if canonical is None:
+                        pool[child] = child
+                        require(
+                            BASE_BYTES + baseline + 2 * sys.getsizeof(pool) + 256,
+                            memory_bytes,
+                        )
+                    elif canonical is not child:
+                        item[index] = canonical
+                elif isinstance(child, (dict, list)):
+                    visit(child)
+
+    visit(value)
+    return value
 
 
 def admission(catalog, memory_bytes=WORKING_BYTES, *, reserved=0):

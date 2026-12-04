@@ -420,6 +420,9 @@ def load_full(
         raw_catalog = hydrate(
             path / DIRECTORY, raw_catalog, memory_bytes=memory_bytes, metadata_bytes=metadata_bytes
         )
+    from .history_memory import canonicalize_history_strings
+
+    raw_catalog = canonicalize_history_strings(raw_catalog, memory_bytes)
     catalog = validate_catalog(
         raw_catalog,
         identity,
@@ -619,8 +622,11 @@ def load_selected(package, manifest, global_ids, assignments):
     item = manifest.get('parent_history')
     if item is None:
         return None, None
+    from .history_memory import canonicalize_history_strings
+
+    catalog = canonicalize_history_strings(item['catalog'], resident=manifest)
     catalog = validate_catalog(
-        item['catalog'],
+        catalog,
         manifest['source']['identity'],
         manifest['source']['revision'],
         manifest['num_spikes'],
