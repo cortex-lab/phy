@@ -315,6 +315,8 @@ immutable bounded membership snapshots in a background worker. Small template
 sets are reused while memberships are unchanged; edits and history navigation
 invalidate affected entries. Newly selected plots do not wait for that list.
 Custom similarity providers retain their existing GUI-thread contract.
+Compound actions that must choose the next ranked unit before committing their
+history wait for the worker result; ordinary cluster-list selections do not.
 
 New preparations retain deduplicated population counts. Older CCG stores can
 use authenticated refractory-period metadata; if that metadata is absent, the
