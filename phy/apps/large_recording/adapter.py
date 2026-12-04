@@ -14,10 +14,11 @@ from phy.cluster._propositions import (
     decode_review_mapping,
 )
 
-from ..base import _allocate_spike_counts, _sample_spikes_evenly
+from ..base import TemplateMixin, _allocate_spike_counts, _sample_spikes_evenly
 from ..template.gui import TemplateController
 from .curation import BoundedSession
 from .model import BoundedTemplateModel
+from .similarity_service import BoundedSimilarityService
 from .statistics import window_correlograms, window_isi
 from .supervisor import BoundedSupervisor
 from .views import EvidenceAmplitudeView, SampledCorrelogramView, SampledISIView
@@ -79,7 +80,17 @@ class BoundedTemplateController(TemplateController):
         # Bounded queries are already capped; evaluate them against live state.
         return
 
+    def _set_similarity_functions(self):
+        super()._set_similarity_functions()
+        provider = self.similarity_functions['template']
+        self._builtin_similarity = (provider, getattr(provider, 'score_candidates', None))
+
     def close(self, close_model=True):
+        supervisor = getattr(self, 'supervisor', None)
+        if supervisor is not None:
+            supervisor._close_similarity_worker()
+            if close_model:
+                supervisor._background_similarity = None
         recovery = getattr(self, 'recovery', None)
         if recovery is not None:
             recovery.close()
@@ -174,6 +185,22 @@ class BoundedTemplateController(TemplateController):
             session=session,
             merge_propositions=propositions,
         )
+        provider, scorer = self._builtin_similarity
+        if (
+            scorer is not None
+            and getattr(self.get_template_counts, '__func__', None)
+            is TemplateMixin.get_template_counts
+            and getattr(scorer, '__func__', None) is TemplateController.template_similarity_scores
+        ):
+            self.supervisor._background_similarity = (
+                provider,
+                scorer,
+                partial(
+                    BoundedSimilarityService,
+                    self.model.spike_templates,
+                    self.model.similar_templates,
+                ),
+            )
         self.supervisor._validate_native()
         connect(self._on_curation_saved, event='curation_saved', sender=self.supervisor)
         from .recovery_gui import RecoveryCoordinator

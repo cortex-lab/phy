@@ -371,6 +371,18 @@ class BoundedSupervisor(Supervisor):
                 info[name] = self.cluster_metrics[name](cluster_id)
         return info
 
+    def _similarity_cluster_info(self, cluster_id):
+        # The Cluster View already holds the current built-in measurements for
+        # these rows. Custom metrics keep their per-request GUI-thread calls.
+        if self.cluster_metrics.keys() == self._metadata_independent_metrics.keys() and all(
+            self._metadata_independent_metrics.get(name) is provider
+            for name, provider in self.cluster_metrics.items()
+        ):
+            row = self.cluster_view.get(cluster_id)
+            if row is not None:
+                return row
+        return self.get_cluster_info(cluster_id)
+
     def _select_after_merge(self, *args, **kwargs):
         if self.gui is not None:
             return super()._select_after_merge(*args, **kwargs)

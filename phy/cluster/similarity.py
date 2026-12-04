@@ -78,6 +78,33 @@ def ranked_template_similarity(similar_templates, template_ids, live_ids, seed):
     return sorted(pairs, key=lambda pair: pair[1], reverse=True)[:100]
 
 
+def rank_template_selection(similar_templates, template_ids, seeds, check_cancel):
+    """Rank cached nonempty template sets without a seeds-by-clusters score matrix."""
+    if not seeds:
+        return []
+    check_cancel()
+    live_ids = tuple(template_ids)
+    positions = {unit: i for i, unit in enumerate(live_ids)}
+    offsets = np.concatenate(([0], np.cumsum([len(ids) for ids in template_ids.values()])))
+    flat_ids = np.concatenate(tuple(template_ids.values()))
+
+    def scores(seed):
+        check_cancel()
+        best_by_template = np.max(similar_templates[template_ids[seed], :], axis=0)
+        return np.maximum.reduceat(best_by_template[flat_ids], offsets[:-1])
+
+    def discover(seed):
+        pairs = zip(live_ids, scores(seed).tolist())
+        return sorted(pairs, key=lambda pair: pair[1], reverse=True)[:100]
+
+    def rescore(seed, candidates):
+        values = scores(seed)
+        for unit in candidates:
+            yield unit, values[positions[unit]]
+
+    return combined_similarity(seeds, discover, live_ids=live_ids, score_candidates=rescore)
+
+
 class SimilarityRows(list):
     """Scalar default response carrying its optional exact union scorer."""
 
