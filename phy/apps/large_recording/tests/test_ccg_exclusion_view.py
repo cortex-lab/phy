@@ -17,6 +17,66 @@ def _provider(ids, bin_size, window_size, **kwargs):
     return np.zeros((len(ids), len(ids), 5), dtype=np.int64), np.zeros((len(ids), len(ids)))
 
 
+def _widget_focus_state(view):
+    canvas = view.canvas
+    window = canvas.window()
+
+    def name(widget):
+        return None if widget is None else (type(widget).__name__, widget.objectName())
+
+    return {
+        'active': name(QApplication.activeWindow()),
+        'focus': name(QApplication.focusWidget()),
+        'window': name(window),
+        'stored_focus': name(window.focusWidget()),
+        'visible': canvas.isVisible(),
+        'enabled': canvas.isEnabled(),
+        'empty_region': canvas.visibleRegion().isEmpty(),
+        'geometry': canvas.geometry().getRect(),
+        'policy': int(canvas.focusPolicy()),
+        'proxy': name(canvas.focusProxy()),
+        'floating': view.dock.isFloating(),
+        'modal': name(QApplication.activeModalWidget()),
+        'popup': name(QApplication.activePopupWidget()),
+    }
+
+
+def _focus_canvas(qtbot, view):
+    # Selection, plotting and docking can change activation after gui.show().
+    qtbot.waitUntil(lambda: not view._set_floating._timer.isActive())
+    view.dock.show()
+    view.dock.raise_()
+    if isinstance(view.canvas, QWidget):
+
+        def available():
+            assert (
+                view.canvas.isVisible()
+                and view.canvas.isEnabled()
+                and not view.canvas.visibleRegion().isEmpty()
+            ), _widget_focus_state(view)
+
+        qtbot.waitUntil(available)
+        window = view.canvas.window()
+        window.activateWindow()
+        QApplication.setActiveWindow(window)
+        qtbot.mouseClick(view.canvas, Qt.LeftButton, pos=QPoint(20, 20))
+        view.canvas.setFocus(Qt.MouseFocusReason)
+
+        def focused():
+            assert (
+                QApplication.activeWindow() is window
+                and QApplication.focusWidget() is view.canvas
+                and view.canvas.hasFocus()
+            ), _widget_focus_state(view)
+
+        qtbot.waitUntil(focused)
+    else:
+        qtbot.mouseClick(view.canvas, Qt.LeftButton, pos=QPoint(20, 20))
+        view.canvas.requestActivate()
+        qtbot.waitUntil(view.canvas.isActive)
+        qtbot.waitUntil(lambda: QApplication.focusWindow() == view.canvas)
+
+
 def test_legacy_provider_and_ordinary_view_keep_their_contract(qtbot, tmp_path):
     calls = []
 
@@ -77,18 +137,7 @@ def test_shortcuts_are_dock_scoped_and_independent(qtbot, tmp_path, auto_key):
         qtbot.waitUntil(lambda: not view._set_floating._timer.isActive())
         gui.activateWindow()
         qtbot.waitUntil(gui.isActiveWindow)
-        qtbot.mouseClick(view.canvas, Qt.LeftButton, pos=QPoint(20, 20))
-        if isinstance(view.canvas, QWidget):
-            # The offscreen compatibility widget does not acquire focus in the
-            # plot mouse handler. Establish the keyboard test's precondition.
-            view.canvas.setFocus(Qt.MouseFocusReason)
-            qtbot.waitUntil(view.canvas.hasFocus)
-        else:
-            # Native child windows can be active while their owner still has
-            # keyboard focus. Establish the same input precondition as the
-            # full-controller test before synthesizing a shortcut key.
-            view.canvas.requestActivate()
-            qtbot.waitUntil(lambda: QApplication.focusWindow() == view.canvas)
+        _focus_canvas(qtbot, view)
         qtbot.keyClick(view.canvas, auto_key)
         qtbot.waitUntil(lambda: view.exclude_auto)
         assert not view.exclude_cross
@@ -153,17 +202,13 @@ def test_exclusion_keys_in_full_bounded_gui_change_counts_without_curation(
         controller.supervisor.block()
         view.set_exclusion_zone(2)
         original, _ = view._get_correlograms_data()
-        view.dock.raise_()
-        qtbot.mouseClick(view.canvas, Qt.LeftButton, pos=QPoint(20, 20))
         if isinstance(view.canvas, QWidget):
-            # The offscreen compatibility widget does not acquire focus in the
-            # plot mouse handler. Establish the keyboard test's precondition.
+            # Reproduce the observed precondition: setFocus on an inactive
+            # top-level stores a focus child but cannot give it keyboard focus.
+            QApplication.setActiveWindow(None)
             view.canvas.setFocus(Qt.MouseFocusReason)
-            qtbot.waitUntil(view.canvas.hasFocus)
-        else:
-            view.canvas.requestActivate()
-            qtbot.waitUntil(view.canvas.isActive)
-            qtbot.waitUntil(lambda: QApplication.focusWindow() == view.canvas)
+            assert not view.canvas.hasFocus()
+        _focus_canvas(qtbot, view)
         qtbot.keyClick(view.canvas, auto_key)
         qtbot.waitUntil(lambda: view.exclude_auto)
         auto, _ = view._get_correlograms_data()
