@@ -1,0 +1,199 @@
+{
+  "catalog_memory_budget_bytes": 536870912,
+  "catalog_object_admission_bytes": 394441292,
+  "catalog_phases_seconds": {
+    "decode_json": 1.006173445028253,
+    "freeze": 0.3461678019957617,
+    "hash_json": 0.37304040999151766,
+    "object_admission": 0.3992695970227942,
+    "retained_bytes": 0.40896290203090757
+  },
+  "catalog_retained_bytes": 103922583,
+  "cold_catalog_seconds": 2.542113870033063,
+  "current_rss_after_catalog_bytes": 413507584,
+  "current_rss_before_catalog_bytes": 253124608,
+  "environment": {
+    "benchmark_sha256": "dc0e8ff73360cb8d369f2693c28bbfd9f39534967e2cc777e99a593bb66cb5c1",
+    "git_head": "c97445bc78fabab7a7d20a91bfee1e9a8132c705",
+    "numpy": "2.4.3",
+    "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]",
+    "source_pins": {
+      "_immutable.py": "2937a142054f81cf38a9c7bf271c4cfc5ec733529f4823c199901380375f8fb9",
+      "correlogram_engine.py": "e9de42b254bcdbb6b9529468fe5dcffb0647cc4da528269380028030f8baded6",
+      "correlogram_evidence.py": "c5a95a4e8c953db77cbe35c6bfb42fea6e6189361cbf291859daab2369eb07f9",
+      "correlogram_projection.py": "170c01e67b34b65d42d8e854546c1ff613ad3845ade80fe732747668f4bbaaad",
+      "correlogram_store.py": "f23b3e33818bbd96828dfa9a02922f8c89d0f2ba61b2eeb5b83c8678e88ed8ee",
+      "history_memory.py": "65c20716f50492453965183ac19d416a4131725f8bc4104332c331e5894c98db",
+      "live_summaries.py": "caf8b53423c88fe33199031bf62d11d3a075e2ca993d8c510b7faad45ac2a8d3",
+      "source.py": "3a96c15e1ad7efc226ddb37aee60836a5a602193d2d868b54359d93071c29b72"
+    }
+  },
+  "exact_source_binding": true,
+  "fixture": {
+    "catalog_wire_bytes": 22297484,
+    "dedup_records": 1055,
+    "grid": {
+      "bin_size": 0.0002,
+      "grid": "centered-outward-ties",
+      "sample_rate": 30000.0,
+      "version": 1,
+      "window_size": 0.1
+    },
+    "near_records": 92147,
+    "payload_allocated_bytes": 0,
+    "payload_logical_bytes": 377239496,
+    "raw_records": 92147,
+    "record_count": 185349,
+    "units": 1055
+  },
+  "fixture_seconds": 1.0299941580742598,
+  "kind": "synthetic-metadata-only",
+  "limitations": [
+    "Sparse zero-count payloads are fabricated, not biological evidence.",
+    "Only metadata dimensions model Carl; source fixture has 12 spikes.",
+    "No B01 data, no 8.96-billion-spike performance claim, no GUI drawing timings.",
+    "Cold means empty process catalog cache; OS storage cache is uncontrolled.",
+    "Peak RSS includes fixture construction and Python/scientific imports."
+  ],
+  "package_unchanged_during_queries": true,
+  "peak_rss_after_catalog_bytes": 447455232,
+  "peak_rss_before_catalog_bytes": 381071360,
+  "peak_rss_bytes": 447455232,
+  "queries": [
+    {
+      "cells": 136,
+      "fingerprint": "6b229448b2466d7de7c32254757f69ece634d8a6b60ec89cf9f040cb845e10c6",
+      "record_bytes_read": 550528,
+      "record_calls": 272,
+      "record_read_seconds": 0.0004638332175090909,
+      "record_sha256_seconds": 0.00047739571891725063,
+      "record_total_seconds": 0.004180205054581165,
+      "repeat": 0,
+      "seconds": 0.033085533999837935,
+      "spike_array_open_attempts": 0,
+      "state": "first-selection",
+      "units": 16
+    },
+    {
+      "cells": 136,
+      "fingerprint": "6b229448b2466d7de7c32254757f69ece634d8a6b60ec89cf9f040cb845e10c6",
+      "record_bytes_read": 0,
+      "record_calls": 0,
+      "record_read_seconds": 0.0,
+      "record_sha256_seconds": 0.0,
+      "record_total_seconds": 0.0,
+      "repeat": 1,
+      "seconds": 0.012314743013121188,
+      "spike_array_open_attempts": 0,
+      "state": "warm",
+      "units": 16
+    },
+    {
+      "cells": 136,
+      "fingerprint": "6b229448b2466d7de7c32254757f69ece634d8a6b60ec89cf9f040cb845e10c6",
+      "record_bytes_read": 0,
+      "record_calls": 0,
+      "record_read_seconds": 0.0,
+      "record_sha256_seconds": 0.0,
+      "record_total_seconds": 0.0,
+      "repeat": 2,
+      "seconds": 0.010552632040344179,
+      "spike_array_open_attempts": 0,
+      "state": "warm",
+      "units": 16
+    },
+    {
+      "cells": 136,
+      "fingerprint": "6b229448b2466d7de7c32254757f69ece634d8a6b60ec89cf9f040cb845e10c6",
+      "record_bytes_read": 0,
+      "record_calls": 0,
+      "record_read_seconds": 0.0,
+      "record_sha256_seconds": 0.0,
+      "record_total_seconds": 0.0,
+      "repeat": 3,
+      "seconds": 0.010708222980611026,
+      "spike_array_open_attempts": 0,
+      "state": "warm",
+      "units": 16
+    },
+    {
+      "cells": 528,
+      "fingerprint": "14fa8130cbfc3d36c121d13d57c366576f05e6e1a4e1513db9e5587b51eb416f",
+      "record_bytes_read": 1586816,
+      "record_calls": 784,
+      "record_read_seconds": 0.0012894986430183053,
+      "record_sha256_seconds": 0.001385250361636281,
+      "record_total_seconds": 0.012139722355641425,
+      "repeat": 0,
+      "seconds": 0.14312049094587564,
+      "spike_array_open_attempts": 0,
+      "state": "first-selection",
+      "units": 32
+    },
+    {
+      "cells": 528,
+      "fingerprint": "14fa8130cbfc3d36c121d13d57c366576f05e6e1a4e1513db9e5587b51eb416f",
+      "record_bytes_read": 0,
+      "record_calls": 0,
+      "record_read_seconds": 0.0,
+      "record_sha256_seconds": 0.0,
+      "record_total_seconds": 0.0,
+      "repeat": 1,
+      "seconds": 0.03656686004251242,
+      "spike_array_open_attempts": 0,
+      "state": "warm",
+      "units": 32
+    },
+    {
+      "cells": 528,
+      "fingerprint": "14fa8130cbfc3d36c121d13d57c366576f05e6e1a4e1513db9e5587b51eb416f",
+      "record_bytes_read": 0,
+      "record_calls": 0,
+      "record_read_seconds": 0.0,
+      "record_sha256_seconds": 0.0,
+      "record_total_seconds": 0.0,
+      "repeat": 2,
+      "seconds": 0.03632484399713576,
+      "spike_array_open_attempts": 0,
+      "state": "warm",
+      "units": 32
+    },
+    {
+      "cells": 528,
+      "fingerprint": "14fa8130cbfc3d36c121d13d57c366576f05e6e1a4e1513db9e5587b51eb416f",
+      "record_bytes_read": 0,
+      "record_calls": 0,
+      "record_read_seconds": 0.0,
+      "record_sha256_seconds": 0.0,
+      "record_total_seconds": 0.0,
+      "repeat": 3,
+      "seconds": 0.03665005904622376,
+      "spike_array_open_attempts": 0,
+      "state": "warm",
+      "units": 32
+    }
+  ],
+  "source_array_open_calls": 0,
+  "source_fingerprint": "434cefdcf257f38161208b6e9dbd63e203e556330fd8c9539c4a9c511e4ca644",
+  "source_pins_unchanged_during_run": true,
+  "source_unchanged": true,
+  "temporary_fixture_removed": true,
+  "total_seconds": 4.9130985860247165,
+  "utc_started": "2026-12-04T13:04:04.297097+00:00",
+  "warm_catalog_lookup": {
+    "max_seconds": 7.36449146643281e-05,
+    "median_seconds": 2.0017032511532307e-05,
+    "repeats": 100
+  },
+  "warm_latency": {
+    "16": {
+      "max_seconds": 0.012314743013121188,
+      "median_seconds": 0.010708222980611026
+    },
+    "32": {
+      "max_seconds": 0.03665005904622376,
+      "median_seconds": 0.03656686004251242
+    }
+  }
+}

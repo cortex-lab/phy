@@ -1,0 +1,177 @@
+{
+  "scope": "16 edited memberships, 136 cells; four exclusion policies; counting only, no GUI; finite Carl AIND engineering copy, not full B01",
+  "baseline_revision": "2a7b9e1",
+  "dedup": true,
+  "source_rows": 5000000,
+  "original_units": [
+    525,
+    575,
+    577,
+    531,
+    576,
+    550,
+    455,
+    462,
+    549,
+    83,
+    29,
+    30,
+    84,
+    548,
+    117
+  ],
+  "split_threshold": -231.9337615966797,
+  "runs": [
+    {
+      "trial": 0,
+      "implementation": "baseline",
+      "queries": [
+        {
+          "auto": false,
+          "cross": false,
+          "seconds": 3.010249232989736,
+          "counts_sha256": "f5a66b0ad6be8d373d472161a9314bdd889717f27ce9fe1d5918eabaf62ed720"
+        },
+        {
+          "auto": true,
+          "cross": false,
+          "seconds": 0.008089115959592164,
+          "counts_sha256": "f5a66b0ad6be8d373d472161a9314bdd889717f27ce9fe1d5918eabaf62ed720"
+        },
+        {
+          "auto": false,
+          "cross": true,
+          "seconds": 0.010437785065732896,
+          "counts_sha256": "b3e6619ba0120dc2ccf9fdd96185bdb97881784aa71ef5611718fa0e12a697a6"
+        },
+        {
+          "auto": true,
+          "cross": true,
+          "seconds": 0.010506083024665713,
+          "counts_sha256": "b3e6619ba0120dc2ccf9fdd96185bdb97881784aa71ef5611718fa0e12a697a6"
+        }
+      ],
+      "source_stream_rows": [
+        5000000
+      ],
+      "timestamp_stream_rows": []
+    },
+    {
+      "trial": 0,
+      "implementation": "current",
+      "queries": [
+        {
+          "auto": false,
+          "cross": false,
+          "seconds": 3.0484793500509113,
+          "counts_sha256": "f5a66b0ad6be8d373d472161a9314bdd889717f27ce9fe1d5918eabaf62ed720"
+        },
+        {
+          "auto": true,
+          "cross": false,
+          "seconds": 0.008538699010387063,
+          "counts_sha256": "f5a66b0ad6be8d373d472161a9314bdd889717f27ce9fe1d5918eabaf62ed720"
+        },
+        {
+          "auto": false,
+          "cross": true,
+          "seconds": 0.01093989796936512,
+          "counts_sha256": "b3e6619ba0120dc2ccf9fdd96185bdb97881784aa71ef5611718fa0e12a697a6"
+        },
+        {
+          "auto": true,
+          "cross": true,
+          "seconds": 0.010944221983663738,
+          "counts_sha256": "b3e6619ba0120dc2ccf9fdd96185bdb97881784aa71ef5611718fa0e12a697a6"
+        }
+      ],
+      "source_stream_rows": [
+        5000000
+      ],
+      "timestamp_stream_rows": []
+    },
+    {
+      "trial": 1,
+      "implementation": "current",
+      "queries": [
+        {
+          "auto": false,
+          "cross": false,
+          "seconds": 3.0315843080170453,
+          "counts_sha256": "f5a66b0ad6be8d373d472161a9314bdd889717f27ce9fe1d5918eabaf62ed720"
+        },
+        {
+          "auto": true,
+          "cross": false,
+          "seconds": 0.008431051042862236,
+          "counts_sha256": "f5a66b0ad6be8d373d472161a9314bdd889717f27ce9fe1d5918eabaf62ed720"
+        },
+        {
+          "auto": false,
+          "cross": true,
+          "seconds": 0.010917754960246384,
+          "counts_sha256": "b3e6619ba0120dc2ccf9fdd96185bdb97881784aa71ef5611718fa0e12a697a6"
+        },
+        {
+          "auto": true,
+          "cross": true,
+          "seconds": 0.010897246887907386,
+          "counts_sha256": "b3e6619ba0120dc2ccf9fdd96185bdb97881784aa71ef5611718fa0e12a697a6"
+        }
+      ],
+      "source_stream_rows": [
+        5000000
+      ],
+      "timestamp_stream_rows": []
+    },
+    {
+      "trial": 1,
+      "implementation": "baseline",
+      "queries": [
+        {
+          "auto": false,
+          "cross": false,
+          "seconds": 3.0001844209618866,
+          "counts_sha256": "f5a66b0ad6be8d373d472161a9314bdd889717f27ce9fe1d5918eabaf62ed720"
+        },
+        {
+          "auto": true,
+          "cross": false,
+          "seconds": 0.008090549963526428,
+          "counts_sha256": "f5a66b0ad6be8d373d472161a9314bdd889717f27ce9fe1d5918eabaf62ed720"
+        },
+        {
+          "auto": false,
+          "cross": true,
+          "seconds": 0.010463643004186451,
+          "counts_sha256": "b3e6619ba0120dc2ccf9fdd96185bdb97881784aa71ef5611718fa0e12a697a6"
+        },
+        {
+          "auto": true,
+          "cross": true,
+          "seconds": 0.010508478037081659,
+          "counts_sha256": "b3e6619ba0120dc2ccf9fdd96185bdb97881784aa71ef5611718fa0e12a697a6"
+        }
+      ],
+      "source_stream_rows": [
+        5000000
+      ],
+      "timestamp_stream_rows": []
+    }
+  ],
+  "manifest_sha256": "77de6d749cad32b8cd6f575429874ee6ad412a344e9d0390271cf64ba90bcbb3",
+  "pins": {
+    "/home/cyrille/GIT/IBL/phy/tools/benchmark_correlogram_demand.py": "5424aa53ecaeb7b2b2a144832a11e0abcc70831bafbf92224722c0ffe5509c3e",
+    "/home/cyrille/GIT/IBL/phy/phy/apps/large_recording/correlogram_engine.py": "e9de42b254bcdbb6b9529468fe5dcffb0647cc4da528269380028030f8baded6",
+    "/home/cyrille/GIT/IBL/phy/phy/apps/large_recording/correlogram_evidence.py": "c5a95a4e8c953db77cbe35c6bfb42fea6e6189361cbf291859daab2369eb07f9",
+    "/home/cyrille/GIT/IBL/phy/phy/apps/large_recording/correlogram_store.py": "f23b3e33818bbd96828dfa9a02922f8c89d0f2ba61b2eeb5b83c8678e88ed8ee",
+    "/home/cyrille/GIT/IBL/phy/phy/apps/large_recording/correlogram_projection.py": "170c01e67b34b65d42d8e854546c1ff613ad3845ade80fe732747668f4bbaaad",
+    "/home/cyrille/GIT/IBL/phy/phy/apps/large_recording/correlograms.py": "b0c43a4cd7208ac0ac24ccf02af1250810fd54d388567a9d12f34a90ae65a6cd",
+    "/home/cyrille/GIT/IBL/phy/phy/apps/large_recording/live_summaries.py": "caf8b53423c88fe33199031bf62d11d3a075e2ca993d8c510b7faad45ac2a8d3",
+    "/home/cyrille/GIT/IBL/phy/phy/apps/large_recording/source.py": "3a96c15e1ad7efc226ddb37aee60836a5a602193d2d868b54359d93071c29b72",
+    "/home/cyrille/GIT/IBL/phy/phy/apps/large_recording/history_memory.py": "65c20716f50492453965183ac19d416a4131725f8bc4104332c331e5894c98db",
+    "/home/cyrille/GIT/IBL/phy/phy/apps/large_recording/_immutable.py": "2937a142054f81cf38a9c7bf271c4cfc5ec733529f4823c199901380375f8fb9",
+    "/home/cyrille/GIT/IBL/phy/phy/apps/large_recording/_correlograms.cpython-312-x86_64-linux-gnu.so": "13c49b369c6e65b43a8b18ab8fd49b176e6bdb178dad028e82c5d24ec2a2233a"
+  },
+  "pins_unchanged": true
+}
