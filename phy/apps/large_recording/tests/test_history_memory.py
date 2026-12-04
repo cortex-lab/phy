@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from phy.apps.large_recording._immutable import freeze
+from phy.apps.large_recording._immutable import freeze, retained_bytes
 from phy.apps.large_recording.history_memory import (
+    BASE_BYTES,
     WORKING_BYTES,
     admission,
     canonicalize_history_strings,
@@ -64,6 +65,22 @@ def test_history_string_canonicalization_preserves_hash_wire_and_multiplicity():
     frozen = freeze(value)
     assert all(atom['description'] is descriptions[0] for atom in frozen['atoms'].values())
     assert admission(value) < before
+
+
+def test_history_string_pool_growth_is_admitted_before_insertion():
+    import sys
+
+    value = catalog(width=2, depth=1)
+    for atom in value['atoms'].values():
+        atom['description'] = ''.join(('distinct', atom['parent'] or 'root'))
+    before = [atom['description'] for atom in value['atoms'].values()]
+    limit = BASE_BYTES + retained_bytes(value) + 4 * sys.getsizeof({}) + 255
+    with pytest.raises(ValueError, match='admission'):
+        canonicalize_history_strings(value, memory_bytes=limit)
+    assert all(
+        atom['description'] is original
+        for atom, original in zip(value['atoms'].values(), before, strict=True)
+    )
 
 
 def test_exponential_dag_refused_before_any_compiled_sets(monkeypatch):

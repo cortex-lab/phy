@@ -58,34 +58,33 @@ def canonicalize_history_strings(value, memory_bytes=WORKING_BYTES, *, resident=
     owner = value if resident is None else resident
     baseline = retained_bytes(owner)
     pool = {}
-    require(BASE_BYTES + baseline + 2 * sys.getsizeof(pool) + 256, memory_bytes)
+    require(BASE_BYTES + baseline + sys.getsizeof(pool) + 128, memory_bytes)
+
+    def intern(text):
+        canonical = pool.get(text)
+        if canonical is not None:
+            return canonical
+        # A dict resize briefly retains old and new tables. Reserving four
+        # times the current table plus slack bounds both growth and that peak
+        # before the insertion allocates either table.
+        require(BASE_BYTES + baseline + 4 * sys.getsizeof(pool) + 256, memory_bytes)
+        pool[text] = text
+        return text
 
     def visit(item):
         if isinstance(item, dict):
             for key, child in item.items():
                 if isinstance(child, str):
-                    canonical = pool.get(child)
-                    if canonical is None:
-                        pool[child] = child
-                        require(
-                            BASE_BYTES + baseline + 2 * sys.getsizeof(pool) + 256,
-                            memory_bytes,
-                        )
-                    elif canonical is not child:
+                    canonical = intern(child)
+                    if canonical is not child:
                         item[key] = canonical
                 elif isinstance(child, (dict, list)):
                     visit(child)
         elif isinstance(item, list):
             for index, child in enumerate(item):
                 if isinstance(child, str):
-                    canonical = pool.get(child)
-                    if canonical is None:
-                        pool[child] = child
-                        require(
-                            BASE_BYTES + baseline + 2 * sys.getsizeof(pool) + 256,
-                            memory_bytes,
-                        )
-                    elif canonical is not child:
+                    canonical = intern(child)
+                    if canonical is not child:
                         item[index] = canonical
                 elif isinstance(child, (dict, list)):
                     visit(child)
