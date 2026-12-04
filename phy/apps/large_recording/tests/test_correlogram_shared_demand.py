@@ -1,5 +1,9 @@
 """One shared sparse sweep only for structurally disjoint memberships."""
 
+import os
+from concurrent.futures import CancelledError
+from threading import Event
+
 import numpy as np
 import pytest
 
@@ -99,6 +103,86 @@ def test_runtime_overlap_refuses_publication(tmp_path, monkeypatch):
         result = engine.resolve(expressions, dedup=False)
         assert all(value['status'] == 'unavailable' for value in result.values())
         assert not engine.results and not engine.evidence
+
+
+def test_sparse_star_does_not_expand_to_neighbor_clique(tmp_path):
+    _, package = make_package(tmp_path)
+    expressions = {u: leaf(u) for u in range(51)}
+    pairs = [(0, u) for u in expressions]
+    with LiveSummaryEngine(package, batch_size=3) as reader:
+        engine = CorrelogramEngine(reader, max_cells=51)
+        with pytest.raises(ValueError, match='cell budget'):
+            engine.resolve(expressions, dedup=False)
+        result = engine.resolve(expressions, dedup=False, pairs=pairs)
+        assert set(result) == set(pairs)
+        assert len(engine.evidence) == 51
+        assert all(r['status'] == 'full' for r in result.values())
+        assert all(not r['counts'].any() for (a, b), r in result.items() if b > 2)
+        with pytest.raises(ValueError, match='Repeated'):
+            engine.resolve(expressions, pairs=[(0, 1), (1, 0)])
+        with pytest.raises(ValueError, match='unknown'):
+            engine.resolve(expressions, pairs=[(0, 52)])
+
+
+def test_cancel_during_spill_rolls_back_disk_and_ram(tmp_path, monkeypatch):
+    from phy.apps.large_recording.correlogram_session_cache import SessionEvidenceCache
+
+    _, package = make_package(tmp_path)
+    cache = SessionEvidenceCache(tmp_path)
+    try:
+        with LiveSummaryEngine(package, batch_size=3) as reader:
+            engine = CorrelogramEngine(reader)
+            engine.session_cache = cache
+            engine.resolve({0: leaf(0)}, dedup=False)
+            old_keys = list(engine.evidence)
+            old_bytes = cache.used_bytes
+            token = Event()
+            calls = []
+            original = cache.put
+
+            def cancel_after_write(key, entry, cancel=None):
+                result = original(key, entry, cancel=cancel)
+                calls.append(key)
+                token.set()
+                return result
+
+            monkeypatch.setattr(cache, 'put', cancel_after_write)
+            with pytest.raises(CancelledError):
+                engine.resolve({u: leaf(u) for u in (0, 1, 2)}, dedup=False, cancel=token.is_set)
+            assert len(calls) == 1
+            assert list(engine.evidence) == old_keys
+            assert not engine.results
+            assert cache.used_bytes == old_bytes
+            assert cache.get(old_keys[0]) is not None
+    finally:
+        cache.close()
+
+
+def test_source_mutation_during_spill_rolls_back_all_admissions(tmp_path, monkeypatch):
+    from phy.apps.large_recording.correlogram_session_cache import SessionEvidenceCache
+
+    source, package = make_package(tmp_path)
+    cache = SessionEvidenceCache(tmp_path)
+    try:
+        with LiveSummaryEngine(package, batch_size=3) as reader:
+            engine = CorrelogramEngine(reader)
+            engine.session_cache = cache
+            original = cache.put
+
+            def mutate_after_write(key, entry, cancel=None):
+                result = original(key, entry, cancel=cancel)
+                path = source / 'spike_times.npy'
+                stat = path.stat()
+                os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+                return result
+
+            monkeypatch.setattr(cache, 'put', mutate_after_write)
+            with pytest.raises(ValueError, match='changed'):
+                engine.resolve({u: leaf(u) for u in (0, 1, 2)}, dedup=False)
+            assert not engine.evidence and not engine.results
+            assert cache.used_bytes == 0
+    finally:
+        cache.close()
 
 
 def test_raw_near_refuses_oversized_flags_before_allocation(monkeypatch):

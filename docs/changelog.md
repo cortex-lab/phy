@@ -18,6 +18,13 @@ behavior they verify rather than listed separately.
   Reject predictable metadata-budget failures before copying evidence.
 - Reduce cold loading costs for large correlogram catalogs while preserving
   structural memory admission, checksums and immutable shared metadata.
+- Restore full-recording rate references from complete current-membership counts,
+  including deduplicated populations. Reuse prepared histograms for exact
+  compatible grids; retain exact background computation for split bin boundaries.
+- Label ordinary source memberships together in bounded demand batches, reducing
+  repeated per-unit hashing and masks while preserving custom reader semantics.
+- Retain authenticated demand products in bounded temporary session storage,
+  preserving source validation and rolling back failed or cancelled admissions.
 
 - Keep demand counting fast with an older installed native extension after a
   source update, using a bounded short-radius native pass when the newer fused

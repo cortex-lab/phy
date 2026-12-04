@@ -1,6 +1,7 @@
 """Bounded worker-only exact correlograms over authenticated raw memberships."""
 
 from collections import OrderedDict
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -13,7 +14,7 @@ from .correlograms import (
     _RawNearAccumulator,
     checked_add,
 )
-from .live_summaries import _check_cancel, _signature
+from .live_summaries import LiveSummaryEngine, _check_cancel, _signature
 from .refractory import RefractoryUnavailable
 from .refractory_engine import ancestors
 from .refractory_store import _chronological
@@ -41,6 +42,7 @@ def _oriented(product, reverse):
         product,
         raw=product.raw[::-1].copy(),
         correction=product.correction[::-1].copy() if product.correction is not None else None,
+        populations=product.populations[::-1] if product.populations is not None else None,
     )
 
 
@@ -131,6 +133,7 @@ class CountState:
         self.memory_bytes, self.batch_size = int(memory_bytes), int(batch_size)
         self.filters, self.autos, self.unavailable = {}, {}, {}
         self.filtered_rows = 0
+        self.populations, self.kept_counts = {}, {}
         units = set(np.asarray(pairs).reshape(-1).tolist())
         fixed = len(pairs) * (grid.n_bins * 8 + 128) + len(units) ** 2 * 8
         fixed += len(dedup_units) * (grid.n_bins * 8 + 2048)
@@ -177,6 +180,7 @@ class CountState:
             if amplitudes is None:
                 raise RefractoryUnavailable('Raw amplitudes unavailable.')
             kept = self.filters[unit].feed(ticks, amplitudes, cancel, final=final)
+            self.kept_counts[unit] = self.kept_counts.get(unit, 0) + len(kept)
             # Include the changed held component before admitting ACG feed scratch.
             after_filter = len(self.filters[unit].ticks) + len(self.autos[unit].tail_ticks)
             self.filtered_rows += after_filter - before
@@ -306,6 +310,7 @@ class CorrelogramEngine:
         self.results = OrderedDict()
         self.evidence = OrderedDict()
         self.catalog = None
+        self.session_cache = None
         self.cache_order = OrderedDict()
         self.last_path = None
 
@@ -360,15 +365,32 @@ class CorrelogramEngine:
         prepared_only=False,
         allow_incompatible=True,
         deliver=None,
+        pairs=None,
         **policy,
     ):
         from .correlogram_store import CorrelogramStore
 
         grid = grid or CorrelogramGrid(self.source.manifest['sample_rate'])
-        if len(expressions) * (len(expressions) + 1) // 2 > self.max_cells:
-            raise ValueError('Selected correlogram grid exceeds cell budget.')
         units = list(expressions)
-        pairs = [(a, b) for i, a in enumerate(units) for b in units[i:]]
+        if pairs is None:
+            if len(units) * (len(units) + 1) // 2 > self.max_cells:
+                raise ValueError('Selected correlogram grid exceeds cell budget.')
+            pairs = [(a, b) for i, a in enumerate(units) for b in units[i:]]
+        else:
+            # Explicit edges permit edited-unit stars without a quadratic clique.
+            # Bound and validate before opening any artifacts or source arrays.
+            selected, seen = [], set()
+            for a, b in pairs:
+                if a not in expressions or b not in expressions:
+                    raise ValueError('Correlogram pair references an unknown membership.')
+                identity = frozenset((a, b))
+                if identity in seen:
+                    raise ValueError('Repeated unordered correlogram pair.')
+                seen.add(identity)
+                selected.append((a, b))
+                if len(selected) > self.max_cells:
+                    raise ValueError('Selected correlogram grid exceeds cell budget.')
+            pairs = selected
         output_bytes = len(pairs) * grid.n_bins * 32
         if output_bytes + self.result_bytes >= self.memory_bytes:
             raise ValueError('Selected correlogram outputs exceed request memory budget.')
@@ -392,6 +414,7 @@ class CorrelogramEngine:
             }
         )
         ready, missing, keys = {}, {}, {}
+        metadata_only = set()
         consumed_source = []
         staged_evidence, staged_results, candidates = {}, {}, {}
 
@@ -433,11 +456,24 @@ class CorrelogramEngine:
                 keys[a, b] = key, reverse
                 cached = self.results.get(key)
                 value = None
+                population = None
+                result_metadata = {}
+                if cached is not None and cached[1] == 'source':
+                    try:
+                        consume_source(cached[2], cached[3])
+                    except FileNotFoundError:
+                        if store is None:
+                            raise
+                        cached = None
                 if cached is not None:
                     # Source fallback cache requires its original handle signatures.
                     if cached[1] == 'source':
                         consume_source(cached[2], cached[3])
                     value = cached[0][::-1] if reverse else cached[0]
+                    if len(cached) > 4:
+                        result_metadata = dict(cached[4])
+                        if reverse and result_metadata.get('populations') is not None:
+                            result_metadata['populations'] = result_metadata['populations'][::-1]
                     self.results.move_to_end(key)
                     self._touch('result', key)
                 else:
@@ -447,9 +483,21 @@ class CorrelogramEngine:
                         left, right, grid, use_dedup, {}, stamp, a == b
                     )
                     entry = self.evidence.get(demand_key)
+                    if entry is None and self.session_cache is not None:
+                        entry = self.session_cache.get(demand_key)
+                        if entry is not None:
+                            staged_evidence[demand_key] = entry
                     ev_key = demand_key
                     if entry is not None and entry.path == 'source':
-                        consume_source(dict(entry.signatures), entry.metadata)
+                        try:
+                            consume_source(dict(entry.signatures), entry.metadata)
+                        except FileNotFoundError:
+                            if store is None:
+                                raise
+                            # Missing optional population inputs must not hide
+                            # an independently authenticated prepared histogram.
+                            entry = None
+                            staged_evidence.pop(demand_key, None)
                     if entry is None and store is not None:
                         ev_key, ev_reverse = self.key(
                             left, right, grid, use_dedup, {}, store.stamp, a == b
@@ -463,6 +511,7 @@ class CorrelogramEngine:
                             if evidence.raw is not None:
                                 staged_evidence[ev_key] = entry
                     if entry is not None:
+                        population = entry.product.populations
                         if ev_key in self.evidence:
                             self._touch('evidence', ev_key)
                         excluded = bool(
@@ -483,7 +532,26 @@ class CorrelogramEngine:
                             ready[a, b] = {'status': 'unavailable', 'message': reason}
                             continue
                 if value is not None:
-                    ready[a, b] = {'status': 'full', 'counts': value}
+                    ready[a, b] = {'status': 'full', 'counts': value, **result_metadata}
+                    if population is not None:
+                        ready[a, b]['populations'] = population[::-1] if ev_reverse else population
+                        ready[a, b]['firing_rate'] = entry.product.rate(
+                            grid,
+                            sum(
+                                int(end) - int(start)
+                                for start, end in self.source.manifest['valid_intervals']
+                            ),
+                        )
+                    elif use_dedup:
+                        # Old standalone CCG stores may predate retained-spike
+                        # metadata and have no RP attachment. Display their
+                        # verified histogram immediately; fill the missing scalar
+                        # once from a complete calculation when inputs exist.
+                        ready[a, b]['message'] = (
+                            'full counts; computing complete spike count for rate reference'
+                        )
+                        missing[a, b] = (left, right, use_dedup)
+                        metadata_only.add((a, b))
                 else:
                     missing[a, b] = (left, right, use_dedup)
             verify()
@@ -502,7 +570,17 @@ class CorrelogramEngine:
                             if entry is not None and entry.path == 'source':
                                 consume_source(dict(entry.signatures), entry.metadata)
                         verify()
-                        deliver(receipt(values), False)
+                        deliver(
+                            receipt(
+                                {
+                                    pair: ready[pair]
+                                    if pair in metadata_only and value['status'] != 'full'
+                                    else value
+                                    for pair, value in values.items()
+                                }
+                            ),
+                            False,
+                        )
 
                     computed = self._demand(
                         missing,
@@ -517,12 +595,27 @@ class CorrelogramEngine:
                         consume_source(
                             dict(self.source.path_signatures), self.source.metadata_signature
                         )
+                    for pair in metadata_only:
+                        if computed[pair]['status'] != 'full':
+                            computed[pair] = {
+                                **ready[pair],
+                                'message': 'full counts; rate reference unavailable: '
+                                + computed[pair].get(
+                                    'message', 'complete spike count unavailable'
+                                ),
+                            }
                     ready.update(computed)
                     for pair, result in computed.items():
                         if result['status'] != 'full':
                             continue
                         key, reverse = keys[pair]
                         entry = candidates.get(pair)
+                        if (
+                            pair in metadata_only
+                            and entry is None
+                            and result.get('firing_rate') is None
+                        ):
+                            continue
                         if entry is not None:
                             left, right, use_dedup = missing[pair]
                             ev_key, ev_reverse = self.key(
@@ -539,6 +632,12 @@ class CorrelogramEngine:
                                 self.last_path,
                                 dict(self.source.path_signatures),
                                 self.source.metadata_signature,
+                                {
+                                    'populations': result['populations'][::-1]
+                                    if reverse and result.get('populations') is not None
+                                    else result.get('populations'),
+                                    'firing_rate': result.get('firing_rate'),
+                                },
                             )
                 except (OSError, ValueError) as error:
                     if deliver and not isinstance(error, FileNotFoundError):
@@ -546,7 +645,17 @@ class CorrelogramEngine:
                     staged_evidence.clear()
                     staged_results.clear()
                     ready.update(
-                        {p: {'status': 'unavailable', 'message': str(error)} for p in missing}
+                        {
+                            p: (
+                                {
+                                    **ready[p],
+                                    'message': f'full counts; rate reference unavailable: {error}',
+                                }
+                                if p in metadata_only
+                                else {'status': 'unavailable', 'message': str(error)}
+                            )
+                            for p in missing
+                        }
                     )
             _check_cancel(cancel)
             if store:
@@ -564,15 +673,32 @@ class CorrelogramEngine:
                     result.update(
                         evidence_key=keys[pair][0], artifact_stamp=stamp, grid=grid.binding
                     )
-            # Commit only after cancellation, consumed inputs and attachments agree.
-            for key, entry in staged_evidence.items():
-                self.evidence[key] = entry
-                self._touch('evidence', key)
-                self._trim()
-            for key, entry in staged_results.items():
-                self.results[key] = entry
-                self._touch('result', key)
-                self._trim()
+            # Disk writes are interruptible; neither partial spill nor RAM
+            # admissions survive cancellation or a failed publication.
+            before = self.evidence.copy(), self.results.copy(), self.cache_order.copy()
+            try:
+                with (
+                    self.session_cache.admission(cancel)
+                    if self.session_cache is not None
+                    else nullcontext()
+                ):
+                    for key, entry in staged_evidence.items():
+                        _check_cancel(cancel)
+                        if self.session_cache is not None and entry.path != 'prepared':
+                            self.session_cache.put(key, entry, cancel=cancel)
+                        _check_cancel(cancel)
+                        self.evidence[key] = entry
+                        self._touch('evidence', key)
+                        self._trim()
+                    for key, entry in staged_results.items():
+                        _check_cancel(cancel)
+                        self.results[key] = entry
+                        self._touch('result', key)
+                        self._trim()
+                    verify()
+            except BaseException:
+                self.evidence, self.results, self.cache_order = before
+                raise
             return ready
         finally:
             if store:
@@ -701,6 +827,29 @@ class CorrelogramEngine:
         feed_rows = min(source.batch_size, 4096, max(1, (per_cell - fixed) // 1024))
         if shared:
             dense, memberships = shared
+            direct, complex_memberships = {}, {}
+            for unit, expression in memberships.items():
+                # Preserve custom/virtual readers' mask semantics. Ordinary
+                # original-leaf memberships can label a bounded batch together,
+                # avoiding repeated JSON hashes and per-unit equality arrays.
+                leaves = (
+                    leaf_units(expression)
+                    if getattr(source._mask, '__func__', None) is LiveSummaryEngine._mask
+                    else None
+                )
+                if leaves is None:
+                    complex_memberships[unit] = expression
+                    continue
+                for root in leaves:
+                    if root in direct:
+                        raise ValueError('Proven disjoint memberships overlap in source rows.')
+                    direct[root] = dense[unit]
+            if len(direct) < 8:
+                # Tiny selections favor a few vector comparisons over search
+                # indices and hit masks; keep that inexpensive original route.
+                direct, complex_memberships = {}, memberships
+            direct_roots = np.asarray(sorted(direct), dtype=np.int64)
+            direct_labels = np.asarray([direct[root] for root in direct_roots], dtype=np.int64)
             dedup_units = {dense[a] for (a, b), (_, _, dedup) in cells.items() if dedup}
             shared_fixed = (
                 len(cells) * ((grid.n_bins + grid.near_bins) * 8 + 128)
@@ -771,7 +920,10 @@ class CorrelogramEngine:
                         }
                         continue
                     value = state.autos[unit].pair(unit, unit).copy()
-                    product = CellEvidence(value, zero_through=state.filters[unit].radius)
+                    n = state.kept_counts.get(unit, 0)
+                    product = CellEvidence(
+                        value, zero_through=state.filters[unit].radius, populations=(n, n)
+                    )
                 else:
                     value = (
                         state.raw.pair(dense[pair[0]], dense[pair[1]]).copy()
@@ -789,6 +941,14 @@ class CorrelogramEngine:
                         value,
                         correction,
                         radius=grid.near_radius if collect else None,
+                        populations=(
+                            (
+                                state.populations.get(dense[pair[0]], 0),
+                                state.populations.get(dense[pair[1]], 0),
+                            )
+                            if shared
+                            else (state.populations.get(0, 0), state.populations.get(1, 0))
+                        ),
                     )
                 if collect:
                     if candidates is not None:
@@ -803,7 +963,18 @@ class CorrelogramEngine:
                     if value is None:
                         raise ValueError(reason)
                 value.flags.writeable = False
-                values[pair] = {'status': 'full', 'counts': value}
+                values[pair] = {
+                    'status': 'full',
+                    'counts': value,
+                    'populations': product.populations,
+                    'firing_rate': product.rate(
+                        grid,
+                        sum(
+                            int(end) - int(start)
+                            for start, end in source.manifest['valid_intervals']
+                        ),
+                    ),
+                }
             results.update(values)
             _check_cancel(cancel)
             if values and deliver:
@@ -852,7 +1023,13 @@ class CorrelogramEngine:
                     if shared:
                         state = shared_state
                         labels = np.full(stop - start, -1, dtype=np.int64)
-                        for unit, expression in memberships.items():
+                        if len(direct_roots):
+                            root_labels = part['spike_clusters.npy']
+                            indices = np.searchsorted(direct_roots, root_labels)
+                            hit = indices < len(direct_roots)
+                            hit[hit] &= direct_roots[indices[hit]] == root_labels[hit]
+                            labels[hit] = direct_labels[indices[hit]]
+                        for unit, expression in complex_memberships.items():
                             mask = source._mask(expression, part, memo)
                             if np.any(labels[mask] >= 0):
                                 raise ValueError(
@@ -861,6 +1038,10 @@ class CorrelogramEngine:
                             labels[mask] = dense[unit]
                         selected = labels >= 0
                         t, selected_labels = part['spike_times.npy'][selected], labels[selected]
+                        for label, count in enumerate(
+                            np.bincount(selected_labels, minlength=len(dense))
+                        ):
+                            state.populations[label] = state.populations.get(label, 0) + int(count)
                         state.check(len(t) * 2)
                         state.raw.feed(t, selected_labels, cancel)
                         for unit in dedup_units:
@@ -879,6 +1060,12 @@ class CorrelogramEngine:
                         state = states[pair]
                         lm = source._mask(left, part, memo)
                         rm = source._mask(right, part, memo)
+                        state.populations[0] = state.populations.get(0, 0) + int(
+                            np.count_nonzero(lm)
+                        )
+                        state.populations[1] = state.populations.get(1, 0) + int(
+                            np.count_nonzero(rm)
+                        )
                         selected = lm | rm
                         t = part['spike_times.npy'][selected]
                         auto = pair[0] == pair[1]

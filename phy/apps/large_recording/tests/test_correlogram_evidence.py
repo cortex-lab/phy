@@ -200,6 +200,10 @@ def test_merge_missing_first_record_stops_immediately():
     store = object.__new__(CorrelogramStore)
     store.matching_grid = True
     store.grid = CorrelogramGrid(30000)
+    store.stored_grid = store.grid
+    from phy.apps.large_recording.correlogram_projection import HistogramProjection
+
+    store.projection = HistogramProjection.compatible(store.grid, store.grid)
     calls = []
     store.record = lambda key, cancel: calls.append(key)
     merged = {'kind': 'union', 'parts': [{'kind': 'source', 'unit': u} for u in range(1000)]}
@@ -264,6 +268,10 @@ def test_merged_composition_retains_only_constant_histogram_scratch():
     store = object.__new__(CorrelogramStore)
     store.matching_grid = True
     store.grid = CorrelogramGrid(30000)
+    store.stored_grid = store.grid
+    from phy.apps.large_recording.correlogram_projection import HistogramProjection
+
+    store.projection = HistogramProjection.compatible(store.grid, store.grid)
     refs, peak = [], [0]
 
     def record(key, cancel):

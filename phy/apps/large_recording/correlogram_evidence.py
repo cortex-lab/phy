@@ -22,8 +22,14 @@ class CellEvidence:
     zero_through: int | None = None
     capability: Capability = Capability.EXACT
     message: str = ''
+    populations: tuple[int, int] | None = None
 
     def __post_init__(self):
+        if self.populations is not None and (
+            len(self.populations) != 2
+            or any(type(n) is not int or n < 0 for n in self.populations)
+        ):
+            raise ValueError('Correlogram populations require two complete nonnegative counts.')
         for value in (self.raw, self.correction):
             if value is not None:
                 if (
@@ -44,6 +50,18 @@ class CellEvidence:
     @property
     def nbytes(self):
         return sum(x.nbytes for x in (self.raw, self.correction) if x is not None)
+
+    def rate(self, grid, valid_samples):
+        """Conventional flat full-population reference, in counts per bin.
+
+        This is an off-center rate reference, not a finite-window/gapped null
+        model or a prediction for the folded auto center. Pair exclusion does
+        not change its populations; spike deduplication does.
+        """
+        if self.populations is None or valid_samples <= 0:
+            return None
+        a, b = self.populations
+        return float(a) * float(b) * grid.bin_size * grid.sample_rate / valid_samples
 
     def project(self, grid, exclude=False, radius=0):
         if self.raw is None:

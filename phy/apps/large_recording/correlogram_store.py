@@ -18,6 +18,7 @@ from ._immutable import freeze, retained_bytes
 from .correlogram_engine import leaf_units
 from .correlogram_evidence import Capability, CellEvidence
 from .correlogram_graph import build_pair_graph
+from .correlogram_projection import HistogramProjection
 from .correlograms import CorrelogramGrid, checked_add
 from .history_memory import decode_json, object_admission
 from .live_summaries import LiveSummaryEngine, _check_cancel, _signature
@@ -310,6 +311,11 @@ def build_correlogram_store(
             ):
                 raise ValueError('Preparation context does not match CCG execution plan.')
             state = context.count()
+            dedup_counts = {
+                str(unit): int(context.statuses[unit]['processed'])
+                - int(context.statuses[unit]['duplicates_removed'])
+                for unit in state.autos
+            }
             source._unchanged()
             staged = Path(tempfile.mkdtemp(prefix='.correlograms-', dir=parent))
             published = False
@@ -348,6 +354,7 @@ def build_correlogram_store(
                     'graph': provenance,
                     'records': records,
                     'unavailable': state.unavailable,
+                    'dedup_counts': dedup_counts,
                     'payload_bytes': (staged / 'data.bin').stat().st_size,
                     'plan': plan,
                     'execution': state.stats,
@@ -418,6 +425,33 @@ class CorrelogramStore:
             raise StoreIntegrityError('Correlogram source/scientific binding mismatch.')
         self.matching_grid = grid.binding == stored_grid.binding
         self.stored_grid = stored_grid
+        self.projection = HistogramProjection.compatible(stored_grid, grid)
+        self._raw_populations = dict(zip(source.manifest['unit_ids'], source.manifest['counts']))
+        self._dedup_populations = index.get('dedup_counts')
+        self._source = source
+        if 'dedup_counts' in index:
+            if not isinstance(self._dedup_populations, dict):
+                raise StoreIntegrityError('Invalid complete deduplicated population mapping.')
+            originals = {str(unit): int(n) for unit, n in self._raw_populations.items()}
+            for unit, count in self._dedup_populations.items():
+                if (
+                    unit not in originals
+                    or type(count) is not int
+                    or not 0 <= count <= originals[unit]
+                ):
+                    raise StoreIntegrityError('Invalid complete deduplicated population.')
+        # Older stores can borrow populations from the independently bound RP
+        # catalog. Pin those dependencies in cache keys AND publication checks,
+        # including warm hits which no longer call populations().
+        self._rp_paths = (
+            (
+                source.path / '.phy' / 'refractory-summaries.json',
+                source.path / '.phy' / 'refractory-summaries' / 'index.json',
+            )
+            if self._dedup_populations is None
+            else ()
+        )
+        self._rp_signatures = self._rp_state()
         self.record_bytes = stored_grid.n_bins * 8
         self.near = index.get('near_zero')
         if self.near is not None and (
@@ -440,6 +474,7 @@ class CorrelogramStore:
                 'reference': ref,
                 'signature': self.signature,
                 'path_signature': self.path_signature,
+                'population_dependencies': self._rp_signatures,
             }
         )
 
@@ -449,8 +484,18 @@ class CorrelogramStore:
             or _signature((self.path / 'index.json').stat()) != self.catalog.signature
             or _signature(os.fstat(self.stream.fileno())) != self.signature
             or _signature((self.path / 'data.bin').stat()) != self.path_signature
+            or self._rp_state() != self._rp_signatures
         ):
             raise StoreIntegrityError('Correlogram attachment changed before publication.')
+
+    def _rp_state(self):
+        result = []
+        for path in self._rp_paths:
+            try:
+                result.append(_signature(path.stat()))
+            except FileNotFoundError:
+                result.append(None)
+        return result
 
     def close(self):
         self.stream.close()
@@ -481,7 +526,7 @@ class CorrelogramStore:
         return value
 
     def _compose(self, left, right, dedup, *, auto=False, cancel=None, prefix='raw'):
-        if not self.matching_grid:
+        if self.projection is None:
             return None
         a, b = leaf_units(left), leaf_units(right)
         if not a or not b:
@@ -494,7 +539,8 @@ class CorrelogramStore:
             )
         if auto:
             result = np.zeros(
-                self.grid.near_bins if prefix == 'near' else self.grid.n_bins, dtype=np.int64
+                self.stored_grid.near_bins if prefix == 'near' else self.stored_grid.n_bins,
+                dtype=np.int64,
             )
             for u in sorted(a):
                 value = self.record(f'{prefix}:{u}:{u}', cancel)
@@ -514,7 +560,8 @@ class CorrelogramStore:
         if a & b:
             return None
         result = np.zeros(
-            self.grid.near_bins if prefix == 'near' else self.grid.n_bins, dtype=np.int64
+            self.stored_grid.near_bins if prefix == 'near' else self.stored_grid.n_bins,
+            dtype=np.int64,
         )
         for u in sorted(a):
             for v in sorted(b):
@@ -525,9 +572,10 @@ class CorrelogramStore:
         return result
 
     def evidence(self, left, right, dedup, *, auto=False, cancel=None):
-        if not self.matching_grid:
+        if self.projection is None:
             return CellEvidence(
-                capability=Capability.GRID, message='prepared grid differs; use prepared grid'
+                capability=Capability.GRID,
+                message='requested grid integer lag intervals require exact demand computation',
             )
         raw = self._compose(left, right, dedup, auto=auto, cancel=cancel)
         if raw is None:
@@ -535,22 +583,82 @@ class CorrelogramStore:
                 capability=Capability.MISSING,
                 message='membership or pair not covered by prepared evidence',
             )
+        populations = self.populations(left, right, dedup and auto)
         if auto and dedup:
-            return CellEvidence(raw=raw, zero_through=round(0.3 * self.grid.sample_rate * 1e-3))
+            return CellEvidence(
+                raw=self.projection.project(raw, auto=True),
+                zero_through=round(0.3 * self.grid.sample_rate * 1e-3),
+                populations=populations,
+            )
         correction = (
             self._compose(left, right, False, auto=auto, cancel=cancel, prefix='near')
             if self.near is not None
             else None
         )
         if correction is not None:
-            k = self.grid.near_center
-            if np.any(correction > raw[self.grid.half_bins - k : self.grid.half_bins + k + 1]):
+            k = self.stored_grid.near_center
+            center = self.stored_grid.half_bins
+            if np.any(correction > raw[center - k : center + k + 1]):
                 raise StoreIntegrityError('Correlogram correction exceeds raw evidence.')
         return CellEvidence(
-            raw=raw,
-            correction=correction,
-            radius=self.near['radius_samples'] if self.near else None,
+            raw=self.projection.project(raw, auto=auto),
+            correction=(
+                self.projection.project(correction, auto=auto, near=True)
+                if correction is not None
+                else None
+            ),
+            radius=self.grid.near_radius if self.near else None,
+            populations=populations,
         )
+
+    def populations(self, left, right, dedup=False):
+        """Complete populations without opening spike rows, including old stores."""
+        if dedup and self._dedup_populations is None:
+            from .refractory_store import REFERENCE as RP_REFERENCE
+            from .refractory_store import refractory_binding
+
+            parent = self._source.path / '.phy'
+            reference = parent / RP_REFERENCE
+            counts = {}
+            if reference.exists():
+                from .history_memory import read_json
+
+                ref = read_json(reference, metadata_bytes=65536)
+                path = parent / 'refractory-summaries' / 'index.json'
+                catalog = read_json(path)
+                if hash_json(catalog) != ref['index_sha256'] or catalog[
+                    'binding'
+                ] != refractory_binding(self._source):
+                    raise StoreIntegrityError('RP population source/scientific binding mismatch.')
+                for unit, item in catalog['units'].items():
+                    if item.get('status') == 'ready':
+                        removed = item.get('duplicates_removed')
+                        original = self._raw_populations.get(int(unit))
+                        if (
+                            type(removed) is not int
+                            or original is None
+                            or not 0 <= removed <= original
+                        ):
+                            raise StoreIntegrityError('Invalid complete deduplicated population.')
+                        counts[unit] = int(original) - removed
+                if read_json(reference, metadata_bytes=65536) != ref:
+                    raise StoreIntegrityError('RP population reference changed while reading.')
+            self._dedup_populations = counts
+        values = []
+        for expression in (left, right):
+            leaves = leaf_units(expression)
+            if leaves is None:
+                return None
+            if dedup:
+                if len(leaves) != 1:
+                    return None
+                value = self._dedup_populations.get(str(next(iter(leaves))))
+                if type(value) is not int or value < 0:
+                    return None
+            else:
+                value = sum(int(self._raw_populations[unit]) for unit in leaves)
+            values.append(value)
+        return tuple(values)
 
     def cell(
         self, left, right, dedup, *, auto=False, cancel=None, exclude=False, exclusion_ms=0.3
