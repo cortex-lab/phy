@@ -227,6 +227,21 @@ def test_prepared_window_crop_uses_one_effective_grid_and_survives_reopen(qtbot,
         gui.close()
 
 
+def test_closed_gui_ignores_global_empty_selection(qtbot, tmp_path, monkeypatch):
+    from phylib.utils import Bunch
+
+    gui = GUI(config_dir=tmp_path / 'config')
+    qtbot.addWidget(gui)
+    view = SampledCorrelogramView(correlograms=sampled, sample_rate=30000)
+    view.attach(gui)
+    view.on_select([1])
+    gui.close()
+    monkeypatch.setattr(
+        view, 'on_select', lambda *a, **k: pytest.fail('A closed GUI cannot clear a dead canvas')
+    )
+    emit('select', Bunch(), [])
+
+
 def test_legacy_package_does_not_start_full_source_work(qtbot, tmp_path):
     gui = GUI(config_dir=tmp_path / 'config')
     qtbot.addWidget(gui)

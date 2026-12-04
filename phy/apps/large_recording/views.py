@@ -558,6 +558,11 @@ class SampledCorrelogramView(CorrelogramView):
         self.update_status()
 
     def on_select_threaded(self, sender, cluster_ids, gui=None, **kwargs):
+        # Base view selection hooks can outlive an accepted GUI close. Its
+        # normal empty-selection path returns early; our clearing path must not
+        # touch a Qt canvas that the closed window has already destroyed.
+        if self._closed or getattr(gui or getattr(self, 'gui', None), '_closed', False):
+            return
         if (
             not cluster_ids
             and self.auto_update
