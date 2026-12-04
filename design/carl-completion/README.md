@@ -2,8 +2,8 @@
 
 This pass starts at `b3c08696` and follows Carl's clarified order: full-recording
 correlograms, computation speed, then defects in existing parent restoration.
-Runtime implementation ends at `9957fe8f`; later evidence-only commits do not
-change its code or tests. No GPU backend or installation project is included.
+Production implementation ends at `9957fe8f`. Subsequent portability follow-up
+changes test-fixture setup only; its separate checks are recorded below. No GPU backend or installation project is included.
 
 ## Resulting behavior
 
@@ -83,10 +83,11 @@ Use fresh report paths and owned copies, never rewrite original sorting inputs.
 
 ## Validation
 
-The final full application gate passes: **2,279 passed / 31 skipped** (767 core
-and 1,512 application tests). `make test-full` includes required lint and format
-checks. `validation.json` pins the runtime/test trees, commands and receipts.
-Earlier interrupted gates are not accepted as final evidence.
+The production implementation's full local gate passed at `9957fe8f`:
+**2,279 passed / 31 skipped** (767 core and 1,512 application tests).
+`make test-full` includes required lint and format checks. `validation.json` pins
+that exact runtime/test tree and the subsequent focused checks. Earlier
+interrupted gates are not accepted as final evidence.
 
 Additional final-source checks:
 
@@ -106,3 +107,28 @@ Additional final-source checks:
 Linux checks do not prove native Windows/macOS behavior. B01_1171 performance and
 Carl's biological/curation acceptance remain external checks. The draft PR stays
 unmerged; publishing this pass must follow final local validation and review.
+
+
+### Cross-platform fixture follow-up
+
+Initial CI on `4e3faaec` passed all three Linux jobs and macOS 3.10/3.11. The
+remaining failures were isolated to test setup, before their intended product
+assertions: offscreen keyboard focus; attempting to truncate a mapped source;
+assuming a small buffered file still had an unread suffix; and constructing a
+worker descriptor with a pathname signature in its descriptor-signature field.
+
+`ffc99c6c` changes only four test files. It establishes actual focus after docking,
+mutates a mapped payload without resizing and with an observable file version,
+proves the changed suffix is unread, and captures descriptor/path signatures
+through their corresponding APIs. A new checksum regression holds metadata
+signatures constant and rejects a genuinely unread mutation. Shortcut, count,
+curation and integrity assertions remain in place; no timeout, retry or new
+platform skip is used.
+
+Focused follow-up checks pass: 55 offscreen and 55 native keyboard/view cases
+(five repeats), 33 Python 3.10 view cases (three repeats), 38 source/cursor cases
+on each Python 3.12 and 3.10, and 17 prepared-counter cases. Lint, formatting and
+a fresh source/wheel build pass. Production source, shaders, packaging settings
+and dependency inputs are unchanged from the fully validated implementation.
+Fresh cross-platform CI on the follow-up commit supplies its complete test-tree
+acceptance; see the draft PR checks for the current result.

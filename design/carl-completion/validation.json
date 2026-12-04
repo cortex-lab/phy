@@ -11,7 +11,7 @@
     "README.md": "3131d7b9aee82239b5f435899b9d0c9a5c9a184b"
   },
   "timestamp_utc": "2026-12-04T01:35:38.876169+00:00",
-  "scope": "Final local runtime and test tree; later evidence-only commits preserve these trees.",
+  "scope": "Exact full local-gate reference plus a test-only portability follow-up, recorded below. Production implementation is unchanged.",
   "full_gate": {
     "command": "QT_QPA_PLATFORM=offscreen QT_OPENGL=software LIBGL_ALWAYS_SOFTWARE=1 QTWEBENGINE_DISABLE_SANDBOX=1 make test-full UV_RUN='uv run --no-sync'",
     "exit_code": 0,
@@ -91,5 +91,57 @@
   "codespell": {
     "exit_code": 0,
     "scope": "Changed implementation, documentation, benchmark tools and completion evidence."
+  },
+  "test_fixture_followup": {
+    "commit": "ffc99c6ca65291d77a3ca34cd56b5764a1b0182f",
+    "changed_files": [
+      "phy/apps/large_recording/tests/test_ccg_exclusion_view.py",
+      "phy/apps/large_recording/tests/test_correlogram_demand_evidence.py",
+      "phy/apps/large_recording/tests/test_global_order_cursor.py",
+      "phy/apps/large_recording/tests/test_prepared_sweep.py"
+    ],
+    "production_source_unchanged": true,
+    "cache_contract": "The original full-gate receipt retains its exact original test tree. This follow-up changes test fixtures only; focused checks cover every changed test module. Full cross-platform CI validates the new test tree.",
+    "offscreen_view": {
+      "passed": 55,
+      "repeats": 5,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-focus-offscreen.log"
+    },
+    "native_view": {
+      "passed": 55,
+      "repeats": 5,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-focus-native.log"
+    },
+    "python310_view": {
+      "passed": 33,
+      "repeats": 3,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-focus-py310.log"
+    },
+    "source_cursor": {
+      "passed": 38,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-portable-tests.log"
+    },
+    "python310_source_cursor": {
+      "passed": 38,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-portable-tests-py310.log"
+    },
+    "prepared_counter": {
+      "passed": 17,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-pinned-descriptor-tests.log"
+    },
+    "lint_format": {
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-portable-final-style.log"
+    },
+    "build": {
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-portability-build.log"
+    }
   }
 }
