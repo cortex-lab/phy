@@ -1,17 +1,47 @@
 """Bounded worker-only exact correlograms over authenticated raw memberships."""
 
 from collections import OrderedDict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 
-from .correlograms import CorrelogramGrid, DuplicateFilter, PairAccumulator, checked_add
+from .correlogram_evidence import CellEvidence
+from .correlograms import (
+    CorrelogramGrid,
+    DuplicateFilter,
+    PairAccumulator,
+    _RawNearAccumulator,
+    checked_add,
+)
 from .live_summaries import _check_cancel, _signature
 from .refractory import RefractoryUnavailable
 from .refractory_engine import ancestors
 from .refractory_store import _chronological
 from .source import hash_json
 from .summary_store import SummaryStore, summary_store_reference
+
+
+@dataclass(frozen=True)
+class _EvidenceEntry:
+    product: CellEvidence
+    path: str
+    signatures: tuple = ()
+    metadata: object = None
+
+    @property
+    def nbytes(self):
+        # Include retained provenance and cache bookkeeping, not only arrays.
+        return self.product.nbytes + 512 + 256 * len(self.signatures)
+
+
+def _oriented(product, reverse):
+    if not reverse or product.raw is None:
+        return product
+    return replace(
+        product,
+        raw=product.raw[::-1].copy(),
+        correction=product.correction[::-1].copy() if product.correction is not None else None,
+    )
 
 
 def source_batches(source, expressions, cancel=None, progress=None, amplitudes=False):
@@ -95,6 +125,7 @@ class CountState:
         batch_size=100000,
         held_rows=None,
         dedup_units=(),
+        collect_evidence=False,
         **policy,
     ):
         self.memory_bytes, self.batch_size = int(memory_bytes), int(batch_size)
@@ -103,10 +134,12 @@ class CountState:
         units = set(np.asarray(pairs).reshape(-1).tolist())
         fixed = len(pairs) * (grid.n_bins * 8 + 128) + len(units) ** 2 * 8
         fixed += len(dedup_units) * (grid.n_bins * 8 + 2048)
+        if collect_evidence:
+            fixed += len(pairs) * grid.near_bins * 8 + len(units) ** 2 * 8
         self.limit = min(held_rows or 1000000, (self.memory_bytes - fixed) // 256 - batch_size)
         if min(batch_size, self.limit) <= 0:
             raise ValueError('Correlogram graph and global scratch exceed memory budget.')
-        self.raw = PairAccumulator(
+        self.raw = (_RawNearAccumulator if collect_evidence else PairAccumulator)(
             grid,
             pairs,
             batch_size=batch_size,
@@ -178,6 +211,53 @@ def leaf_units(expression):
     return result
 
 
+def _disjoint(left, right, memo=None):
+    """Prove structural disjointness; unknown relationships stay on generic path."""
+    memo = {} if memo is None else memo
+    key = (id(left), id(right))
+    if key in memo:
+        return memo[key]
+    memo[key] = False
+    if not (ancestors(left) & ancestors(right)):
+        proof = True
+    elif left['kind'] == 'union':
+        proof = all(_disjoint(part, right, memo) for part in left['parts'])
+    elif right['kind'] == 'union':
+        proof = all(_disjoint(left, part, memo) for part in right['parts'])
+    elif left['kind'] == right['kind'] == 'inherited':
+        proof = left['binding'] == right['binding'] and not (
+            set(left['tokens']) & set(right['tokens'])
+        )
+    elif left['kind'] == right['kind'] == 'split' and (
+        left['parent'] == right['parent']
+        and left['predicate'] == right['predicate']
+        and left['selected'] != right['selected']
+    ):
+        proof = True
+    elif left['kind'] == 'split':
+        proof = _disjoint(left['parent'], right, memo)
+        if not proof and right['kind'] == 'split':
+            proof = _disjoint(left, right['parent'], memo)
+    elif right['kind'] == 'split':
+        proof = _disjoint(left, right['parent'], memo)
+    else:
+        proof = False
+    memo[key] = proof
+    return proof
+
+
+def _shared_units(cells):
+    """Assign dense labels only after every requested membership is proven disjoint."""
+    expressions = {}
+    for (a, b), (left, right, _) in cells.items():
+        expressions[a], expressions[b] = left, right
+    values = list(expressions.values())
+    memo = {}
+    if not all(_disjoint(a, b, memo) for i, a in enumerate(values) for b in values[i + 1 :]):
+        return None
+    return {unit: index for index, unit in enumerate(expressions)}, expressions
+
+
 def timestamp_batches(store, source, roots, cancel):
     """Reuse the authenticated merge even when a v2 store lacks amplitudes.
 
@@ -213,7 +293,24 @@ class CorrelogramEngine:
         self.results = OrderedDict()
         self.evidence = OrderedDict()
         self.catalog = None
+        self.cache_order = OrderedDict()
         self.last_path = None
+
+    def _touch(self, kind, key):
+        self.cache_order.pop((kind, key), None)
+        self.cache_order[kind, key] = None
+
+    def _trim(self):
+        def size():
+            return sum(e.nbytes for e in self.evidence.values()) + sum(
+                v[0].nbytes + 512 for v in self.results.values()
+            )
+
+        while self.cache_order and (
+            len(self.evidence) + len(self.results) > self.max_cells or size() > self.result_bytes
+        ):
+            (kind, key), _ = self.cache_order.popitem(last=False)
+            (self.evidence if kind == 'evidence' else self.results).pop(key, None)
 
     def key(self, left, right, grid, dedup, policy, stamp, auto=False):
         a, b = hash_json(left), hash_json(right)
@@ -283,6 +380,16 @@ class CorrelogramEngine:
         )
         ready, missing, keys = {}, {}, {}
         consumed_source = []
+        staged_evidence, staged_results, candidates = {}, {}, {}
+
+        source_authorities = set()
+
+        def consume_source(signatures, metadata):
+            authority = (tuple(sorted(signatures.items())), hash_json(metadata))
+            if authority not in source_authorities:
+                self.check_source(signatures, metadata)
+                source_authorities.add(authority)
+                consumed_source.append((signatures, metadata))
 
         def verify():
             _check_cancel(cancel)
@@ -316,48 +423,52 @@ class CorrelogramEngine:
                 if cached is not None:
                     # Source fallback cache requires its original handle signatures.
                     if cached[1] == 'source':
-                        self.check_source(cached[2], cached[3])
-                        consumed_source.append((cached[2], cached[3]))
+                        consume_source(cached[2], cached[3])
                     value = cached[0][::-1] if reverse else cached[0]
                     self.results.move_to_end(key)
-                elif store is not None:
+                    self._touch('result', key)
+                else:
                     from .preparation_resources import exclusion_radius
 
-                    evidence_key, ev_reverse = self.key(
-                        left, right, grid, use_dedup, {}, store.stamp, a == b
+                    demand_key, ev_reverse = self.key(
+                        left, right, grid, use_dedup, {}, stamp, a == b
                     )
-                    evidence = self.evidence.get(evidence_key)
-                    if evidence is None:
-                        evidence = store.evidence(
-                            left, right, use_dedup, auto=a == b, cancel=cancel
+                    entry = self.evidence.get(demand_key)
+                    ev_key = demand_key
+                    if entry is not None and entry.path == 'source':
+                        consume_source(dict(entry.signatures), entry.metadata)
+                    if entry is None and store is not None:
+                        ev_key, ev_reverse = self.key(
+                            left, right, grid, use_dedup, {}, store.stamp, a == b
                         )
-                        if evidence.raw is not None:
-                            if ev_reverse:
-                                evidence = replace(
-                                    evidence,
-                                    raw=evidence.raw[::-1].copy(),
-                                    correction=evidence.correction[::-1].copy()
-                                    if evidence.correction is not None
-                                    else None,
-                                )
-                            self.evidence[evidence_key] = evidence
-                    excluded = bool(
-                        policy.get('exclude_auto' if a == b else 'exclude_cross', False)
-                    )
-                    value, capability, reason = evidence.project(
-                        grid,
-                        excluded,
-                        exclusion_radius(policy.get('exclusion_ms', 0.3), grid.sample_rate),
-                    )
-                    if value is not None and ev_reverse:
-                        value = value[::-1]
-                    if (
-                        value is None
-                        and not allow_incompatible
-                        and capability.value in ('grid-mismatch', 'unsupported-policy')
-                    ):
-                        ready[a, b] = {'status': 'unavailable', 'message': reason}
-                        continue
+                        entry = self.evidence.get(ev_key)
+                        if entry is None:
+                            evidence = store.evidence(
+                                left, right, use_dedup, auto=a == b, cancel=cancel
+                            )
+                            entry = _EvidenceEntry(_oriented(evidence, ev_reverse), 'prepared')
+                            if evidence.raw is not None:
+                                staged_evidence[ev_key] = entry
+                    if entry is not None:
+                        if ev_key in self.evidence:
+                            self._touch('evidence', ev_key)
+                        excluded = bool(
+                            policy.get('exclude_auto' if a == b else 'exclude_cross', False)
+                        )
+                        value, capability, reason = entry.product.project(
+                            grid,
+                            excluded,
+                            exclusion_radius(policy.get('exclusion_ms', 0.3), grid.sample_rate),
+                        )
+                        if value is not None and ev_reverse:
+                            value = value[::-1]
+                        if (
+                            value is None
+                            and not allow_incompatible
+                            and capability.value in ('grid-mismatch', 'unsupported-policy')
+                        ):
+                            ready[a, b] = {'status': 'unavailable', 'message': reason}
+                            continue
                 if value is not None:
                     ready[a, b] = {'status': 'full', 'counts': value}
                 else:
@@ -369,6 +480,10 @@ class CorrelogramEngine:
                 try:
 
                     def publish_cohort(values):
+                        for pair in values:
+                            entry = candidates.get(pair)
+                            if entry is not None and entry.path == 'source':
+                                consume_source(dict(entry.signatures), entry.metadata)
                         verify()
                         deliver(receipt(values), False)
 
@@ -379,32 +494,40 @@ class CorrelogramEngine:
                         progress,
                         policy,
                         deliver=publish_cohort if deliver else None,
+                        candidates=candidates,
                     )
                     if self.last_path == 'source':
-                        consumed_source.append(
-                            (dict(self.source.path_signatures), self.source.metadata_signature)
+                        consume_source(
+                            dict(self.source.path_signatures), self.source.metadata_signature
                         )
                     ready.update(computed)
                     for pair, result in computed.items():
                         if result['status'] != 'full':
                             continue
                         key, reverse = keys[pair]
-                        value = result['counts'][::-1].copy() if reverse else result['counts']
-                        value.flags.writeable = False
-                        self.results[key] = (
-                            value,
-                            self.last_path,
-                            dict(self.source.path_signatures),
-                            self.source.metadata_signature,
-                        )
-                    while self.results and (
-                        len(self.results) > self.max_cells
-                        or sum(v[0].nbytes for v in self.results.values()) > self.result_bytes
-                    ):
-                        self.results.popitem(last=False)
+                        entry = candidates.get(pair)
+                        if entry is not None:
+                            left, right, use_dedup = missing[pair]
+                            ev_key, ev_reverse = self.key(
+                                left, right, grid, use_dedup, {}, stamp, pair[0] == pair[1]
+                            )
+                            staged_evidence[ev_key] = replace(
+                                entry, product=_oriented(entry.product, ev_reverse)
+                            )
+                        else:
+                            value = result['counts'][::-1].copy() if reverse else result['counts']
+                            value.flags.writeable = False
+                            staged_results[key] = (
+                                value,
+                                self.last_path,
+                                dict(self.source.path_signatures),
+                                self.source.metadata_signature,
+                            )
                 except (OSError, ValueError) as error:
                     if deliver and not isinstance(error, FileNotFoundError):
                         raise  # Revoke any previously delivered cells on integrity failure.
+                    staged_evidence.clear()
+                    staged_results.clear()
                     ready.update(
                         {p: {'status': 'unavailable', 'message': str(error)} for p in missing}
                     )
@@ -424,13 +547,15 @@ class CorrelogramEngine:
                     result.update(
                         evidence_key=keys[pair][0], artifact_stamp=stamp, grid=grid.binding
                     )
-            while self.evidence and (
-                len(self.evidence) > self.max_cells
-                or sum(e.nbytes for e in self.evidence.values())
-                + sum(v[0].nbytes for v in self.results.values())
-                > self.result_bytes
-            ):
-                self.evidence.popitem(last=False)
+            # Commit only after cancellation, consumed inputs and attachments agree.
+            for key, entry in staged_evidence.items():
+                self.evidence[key] = entry
+                self._touch('evidence', key)
+                self._trim()
+            for key, entry in staged_results.items():
+                self.results[key] = entry
+                self._touch('result', key)
+                self._trim()
             return ready
         finally:
             if store:
@@ -463,7 +588,7 @@ class CorrelogramEngine:
             # timestamp store has gone offline. Missing demand stays unavailable.
             return {'unavailable': str(error)}
 
-    def _demand(self, cells, grid, cancel, progress, policy, deliver=None):
+    def _demand(self, cells, grid, cancel, progress, policy, deliver=None, candidates=None):
         """Independent indexed root cohorts; a single sweep for source fallback.
 
         Cells sharing any source root belong to one connected component. Exhaust
@@ -509,7 +634,9 @@ class CorrelogramEngine:
             results = {}
             for _, cohort in cohorts:
                 _check_cancel(cancel)
-                computed = self._demand_cohort(cohort, grid, cancel, progress, policy, store)
+                computed = self._demand_cohort(
+                    cohort, grid, cancel, progress, policy, store, candidates
+                )
                 if deliver:
                     deliver(computed)
                 results.update(computed)
@@ -518,12 +645,23 @@ class CorrelogramEngine:
             if store:
                 store.close()
 
-    def _demand_cohort(self, cells, grid, cancel, progress, policy, store):
+    def _demand_cohort(self, cells, grid, cancel, progress, policy, store, candidates=None):
         """Read the union of selected roots once; authenticate to exhaustion."""
         expressions = {hash_json(e): e for c in cells.values() for e in c[:2]}
         source = self.source
         roots = set().union(*(ancestors(e) for e in expressions.values()))
+        from .preparation_resources import exclusion_radius
+
+        radius = exclusion_radius(policy.get('exclusion_ms', 0.3), grid.sample_rate)
+        # Custom radii retain the exact policy-specific fallback. Default products
+        # are policy-independent and can serve both switches without another scan.
+        collect = (
+            radius == grid.near_radius
+            or not (policy.get('exclude_auto', False) or policy.get('exclude_cross', False))
+            or radius >= grid.max_lag
+        )
         states = {}
+        shared = _shared_units(cells) if collect else None
         # Reserve result/cache/catalog memory separately from streaming scratch.
         work_bytes = (
             self.memory_bytes
@@ -536,19 +674,39 @@ class CorrelogramEngine:
         if work_bytes <= 0:
             raise ValueError('Correlogram outputs exceed the request memory budget.')
         source_budget = min(source.max_bytes, work_bytes // 4)
-        per_cell = (work_bytes - source_budget) // len(cells)
+        per_cell = (work_bytes - source_budget) // (1 if shared else len(cells))
         # Bound feeds by aggregate admission rather than reserving 4096 rows in
         # every cell regardless of remaining memory. Fixed worst-case includes
         # intersection graph and a deduplicated ACG/filter.
         fixed = 5 * (grid.n_bins * 8 + 2048) + 128
         feed_rows = min(source.batch_size, 4096, max(1, (per_cell - fixed) // 1024))
+        if shared:
+            dense, memberships = shared
+            dedup_units = {dense[a] for (a, b), (_, _, dedup) in cells.items() if dedup}
+            shared_fixed = (
+                len(cells) * ((grid.n_bins + grid.near_bins) * 8 + 128)
+                + len(dense) ** 2 * 16
+                + len(dedup_units) * (grid.n_bins * 8 + 2048)
+            )
+            feed_rows = min(source.batch_size, 4096, max(1, (per_cell - shared_fixed) // 1024))
+            shared_state = CountState(
+                grid,
+                [(dense[a], dense[b]) for a, b in cells],
+                memory_bytes=per_cell,
+                batch_size=feed_rows,
+                held_rows=self.held_rows,
+                dedup_units=dedup_units,
+                collect_evidence=True,
+            )
         # Partition each cross into left-only/right-only/intersection categories.
         # This counts distinct shared-root events without duplicating a self row.
-        for pair, (left, right, dedup) in cells.items():
+        for pair, (left, right, dedup) in () if shared else cells.items():
             auto = pair[0] == pair[1]
             graph = [(0, 0)] if auto else [(0, 1), (0, 2), (1, 2), (2, 2)]
             cell_policy = dict(policy)
-            if not auto:
+            if collect:
+                cell_policy.update(exclude_auto=False, exclude_cross=False)
+            if not auto and not collect:
                 cell_policy['exclude_auto'] = policy.get('exclude_cross', False)
             states[pair] = CountState(
                 grid,
@@ -557,6 +715,7 @@ class CorrelogramEngine:
                 batch_size=feed_rows,
                 held_rows=self.held_rows,
                 dedup_units=(0,) if dedup else (),
+                collect_evidence=collect,
                 **cell_policy,
             )
         original_max_bytes = source.max_bytes
@@ -591,6 +750,31 @@ class CorrelogramEngine:
                     if 'start' in batch:
                         part['start'], part['stop'] = batch['start'] + start, batch['start'] + stop
                     memo = {}
+                    if shared:
+                        state = shared_state
+                        labels = np.full(stop - start, -1, dtype=np.int64)
+                        for unit, expression in memberships.items():
+                            mask = source._mask(expression, part, memo)
+                            if np.any(labels[mask] >= 0):
+                                raise ValueError(
+                                    'Proven disjoint memberships overlap in source rows.'
+                                )
+                            labels[mask] = dense[unit]
+                        selected = labels >= 0
+                        t, selected_labels = part['spike_times.npy'][selected], labels[selected]
+                        state.check(len(t) * 2)
+                        state.raw.feed(t, selected_labels, cancel)
+                        for unit in dedup_units:
+                            mask = labels == unit
+                            amplitudes = part.get('amplitudes.npy')
+                            state.filtered(
+                                unit,
+                                part['spike_times.npy'][mask],
+                                amplitudes[mask] if amplitudes is not None else None,
+                                cancel,
+                            )
+                        state.check()
+                        continue
                     for pair, (left, right, dedup) in cells.items():
                         state = states[pair]
                         lm = source._mask(left, part, memo)
@@ -620,29 +804,75 @@ class CorrelogramEngine:
             if self.last_path == 'source':
                 source._unchanged()
             results = {}
+            signatures = (
+                tuple(source.path_signatures.items()) if self.last_path == 'source' else ()
+            )
+            metadata = source.metadata_signature if self.last_path == 'source' else None
             for pair, (_, _, dedup) in cells.items():
-                state = states[pair]
+                state = shared_state if shared else states[pair]
+                auto = pair[0] == pair[1]
+                unit = dense[pair[0]] if shared else 0
                 if dedup:
-                    state.filtered(0, np.empty(0, dtype=np.int64), np.empty(0), cancel, final=True)
-                    if 0 in state.unavailable:
-                        results[pair] = {'status': 'unavailable', 'message': state.unavailable[0]}
+                    state.filtered(
+                        unit, np.empty(0, dtype=np.int64), np.empty(0), cancel, final=True
+                    )
+                    if unit in state.unavailable:
+                        results[pair] = {
+                            'status': 'unavailable',
+                            'message': state.unavailable[unit],
+                        }
                         continue
-                    value = state.autos[0].pair(0, 0).copy()
-                elif pair[0] == pair[1]:
-                    value = state.raw.pair(0, 0).copy()
+                    value = state.autos[unit].pair(unit, unit).copy()
+                    product = CellEvidence(value, zero_through=state.filters[unit].radius)
                 else:
-                    value = state.raw.pair(0, 1).copy()
-                    for a, b in ((0, 2), (2, 1)):
-                        checked_add(value, state.raw.pair(a, b))
-                    intersection = state.raw.pair(2, 2).copy()
-                    central = int(intersection[grid.half_bins])
-                    if central > np.iinfo(np.int64).max // 2:
-                        raise OverflowError('Central cross counts exceed int64.')
-                    intersection[grid.half_bins] = central * 2
-                    checked_add(value, intersection)
+                    value = (
+                        state.raw.pair(dense[pair[0]], dense[pair[1]]).copy()
+                        if shared
+                        else _compose(state.raw.pair, auto, grid.half_bins)
+                    )
+                    correction = None
+                    if collect:
+                        correction = (
+                            state.raw.near_pair(dense[pair[0]], dense[pair[1]]).copy()
+                            if shared
+                            else _compose(state.raw.near_pair, auto, grid.near_center)
+                        )
+                    product = CellEvidence(
+                        value,
+                        correction,
+                        radius=grid.near_radius if collect else None,
+                    )
+                if collect:
+                    if candidates is not None:
+                        candidates[pair] = _EvidenceEntry(
+                            product, self.last_path, signatures, metadata
+                        )
+                    value, _, reason = product.project(
+                        grid,
+                        bool(policy.get('exclude_auto' if auto else 'exclude_cross', False)),
+                        radius,
+                    )
+                    if value is None:
+                        raise ValueError(reason)
                 value.flags.writeable = False
                 results[pair] = {'status': 'full', 'counts': value}
             _check_cancel(cancel)
             return results
         finally:
             source.max_bytes = original_max_bytes
+
+
+def _compose(pair, auto, center):
+    """Compose overlapping memberships, including both central cross orientations."""
+    if auto:
+        return pair(0, 0).copy()
+    value = pair(0, 1).copy()
+    for a, b in ((0, 2), (2, 1)):
+        checked_add(value, pair(a, b))
+    intersection = pair(2, 2).copy()
+    central = int(intersection[center])
+    if central > np.iinfo(np.int64).max // 2:
+        raise OverflowError('Central cross counts exceed int64.')
+    intersection[center] = central * 2
+    checked_add(value, intersection)
+    return value

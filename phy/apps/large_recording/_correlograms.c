@@ -139,21 +139,24 @@ static void destroy_prepared(PyObject *capsule) {
     free_prepared(PyCapsule_GetPointer(capsule, "phy.prepared_sweep"));
 }
 static PyObject *prepare_impl(PyObject *args, int with_near) {
-    PyObject *lookup, *raw, *autos, *near=NULL, *result = NULL;
+    PyObject *lookup, *raw, *autos=NULL, *near=NULL, *result = NULL;
     Py_buffer view = {0};
     Prepared *s = PyMem_Calloc(1, sizeof(Prepared));
     if (!s) return PyErr_NoMemory();
-    if (with_near) {
+    if (with_near == 2) {
+        if (!PyArg_ParseTuple(args,"OOOLLLL",&lookup,&raw,&near,
+                &s->lag,&s->numerator,&s->denominator,&s->radius)) goto done;
+    } else if (with_near) {
         if (!PyArg_ParseTuple(args,"OOOOLLLL",&lookup,&raw,&autos,&near,
                 &s->lag,&s->numerator,&s->denominator,&s->radius)) goto done;
     } else if (!PyArg_ParseTuple(args, "OOOLLL", &lookup, &raw, &autos,
                                 &s->lag, &s->numerator, &s->denominator)) goto done;
     if (!int64_buffer(lookup, &view, 2, 0) ||
         !int64_buffer(raw, &s->raw, 2, 1) ||
-        !int64_buffer(autos, &s->autos, 2, 1)) goto done;
+        (autos && !int64_buffer(autos, &s->autos, 2, 1))) goto done;
     s->units = view.shape[0]; s->pairs = s->raw.shape[0]; s->bins = s->raw.shape[1];
-    if (view.shape[1] != s->units || s->autos.shape[0] != s->units ||
-        s->autos.shape[1] != s->bins || s->bins < 1 || !(s->bins % 2) ||
+    if (view.shape[1] != s->units || (autos && (s->autos.shape[0] != s->units ||
+        s->autos.shape[1] != s->bins)) || s->bins < 1 || !(s->bins % 2) ||
         s->lag < 0 || s->numerator <= 0 || s->numerator > INT64_MAX/2 ||
         s->denominator <= 0 || s->lag > (INT64_MAX-s->numerator)/2/s->denominator ||
         (2*s->lag*s->denominator+s->numerator)/(2*s->numerator) > s->bins/2) {
@@ -208,6 +211,7 @@ done:
 }
 static PyObject *prepare(PyObject *self, PyObject *args) { return prepare_impl(args,0); }
 static PyObject *prepare_near(PyObject *self, PyObject *args) { return prepare_impl(args,1); }
+static PyObject *prepare_raw_near(PyObject *self, PyObject *args) { return prepare_impl(args,2); }
 
 /* Separate common-grid loops let the compiler replace constant integer division
    without using floating-point bins or changing the general rational path. */
@@ -222,7 +226,7 @@ static int NAME(Prepared *s, const int64_t *ticks, const int64_t *labels, \
             if (stats[0]==INT64_MAX) return 1; \
             ++stats[0]; \
             int64_t a=labels[i], b=labels[j], pair=s->lookup[a*s->units+b]; \
-            int filtered=(a==b && keep[i] && keep[j]); \
+            int filtered=(autos && a==b && keep[i] && keep[j]); \
             if (filtered) { if (stats[2]==INT64_MAX) return 1; ++stats[2]; } \
             if (pair<0 && !filtered) continue; \
             int64_t delta=ticks[j]-ticks[i], k=(OFFSET); \
@@ -300,6 +304,7 @@ static PyMethodDef methods[] = {
     {"sweep", sweep, METH_VARARGS, "Accumulate one bounded batch; errors may leave partial counts."},
     {"_prepare", prepare, METH_VARARGS, "Private prepared-worker graph and output binding."},
     {"_prepare_near", prepare_near, METH_VARARGS, "Private raw/dedup/near product binding."},
+    {"_prepare_raw_near", prepare_raw_near, METH_VARARGS, "Private raw/near demand product binding."},
     {"_prepared_sweep", prepared_sweep, METH_VARARGS, "Private fused raw/dedup worker sweep."},
     {NULL, NULL, 0, NULL}
 };

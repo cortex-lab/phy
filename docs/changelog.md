@@ -13,6 +13,13 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Retain authenticated raw and near-zero demand correlograms for edited clusters,
+  so default exclusion switches reuse the first calculation. Share those products
+  with the fast worker, bound the combined cache and count proven disjoint
+  memberships together in one native sweep, with an exact NumPy fallback.
+- Fix prepared correlogram change detection and temporary counter cleanup on
+  Windows without relaxing source or snapshot integrity checks.
+
 - Reduce correlogram interaction latency with bulk centered geometry uploads,
   reusable subplot coordinates and row colors. Clear sampled chance lines when
   full cells replace them, and skip duplicate authenticated full redraws.

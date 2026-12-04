@@ -3,11 +3,13 @@
 from queue import Queue
 from threading import Event
 
+import pytest
 from phylib.utils import Bunch
 
 from phy.apps.large_recording import correlogram_service
 from phy.apps.large_recording.correlogram_store import build_correlogram_store
-from phy.apps.large_recording.curation import BoundedSession
+from phy.apps.large_recording.curation import BoundedSession, project_assignments
+from phy.apps.large_recording.tests.test_correlogram_storage import oracle
 from phy.apps.large_recording.tests.test_refractory_engine import make_package
 from phy.gui.tasks import heavy_io
 
@@ -109,3 +111,95 @@ def test_prepared_hits_bypass_heavy_io_lease_and_workers_close(qtbot, tmp_path):
             qtbot.waitUntil(
                 lambda: all(not w.thread.is_alive() for w in service._workers), timeout=10000
             )
+
+
+def test_demand_evidence_policy_projection_bypasses_heavy_io_lease(qtbot, tmp_path, monkeypatch):
+    import numpy as np
+
+    source, package = make_package(tmp_path)
+    ticks = np.load(source / 'spike_times.npy')
+    labels = np.load(source / 'spike_clusters.npy')
+    amplitudes = np.load(source / 'amplitudes.npy')
+    with BoundedSession(package) as session:
+        session.record_merge([0, 1], 100)
+        session.record_threshold_split(
+            100,
+            [101, 102],
+            {
+                'attribute': 'amplitudes.npy',
+                'operator': '<',
+                'threshold': 0,
+                'nonfinite': 'keep',
+            },
+        )
+        units = [101, 102, 2]
+        assignments = project_assignments(labels, session.events, {'amplitudes.npy': amplitudes})
+        masks = {unit: assignments == unit for unit in units}
+        service = correlogram_service.CorrelogramService(
+            Bunch(dir_path=package, bounded_session=session)
+        )
+        try:
+            service.request(units, bin_size=0.0002, window_size=0.1, dedup=False)
+            qtbot.waitUntil(
+                lambda: (
+                    service.state == 'complete'
+                    and len(service.results) == 6
+                    and all(value['status'] == 'full' for value in service.results.values())
+                    and bool(service._shared.get('evidence'))
+                ),
+                timeout=10000,
+            )
+
+            def no_batches(*args, **kwargs):
+                pytest.fail('A warm fast-lane evidence projection read source batches')
+
+            import phy.apps.large_recording.correlogram_engine as engine_module
+
+            monkeypatch.setattr(engine_module, 'source_batches', no_batches)
+            monkeypatch.setattr(engine_module, 'timestamp_batches', no_batches)
+            for exclude_auto in (False, True):
+                for exclude_cross in (False, True):
+                    with heavy_io(lambda: None):
+                        service.request(
+                            units,
+                            bin_size=0.0002,
+                            window_size=0.1,
+                            dedup=False,
+                            exclude_auto=exclude_auto,
+                            exclude_cross=exclude_cross,
+                        )
+                        qtbot.waitUntil(
+                            lambda: (
+                                service.state == 'complete'
+                                and len(service.results) == 6
+                                and all(
+                                    value['status'] == 'full' for value in service.results.values()
+                                )
+                            ),
+                            timeout=10000,
+                        )
+                        for (left, right), result in service.results.items():
+                            assert result['status'] == 'full', result
+                            cutoff = (
+                                9 if (exclude_auto if left == right else exclude_cross) else None
+                            )
+                            np.testing.assert_array_equal(
+                                result['counts'],
+                                oracle(
+                                    ticks,
+                                    masks[left],
+                                    masks[right],
+                                    auto=left == right,
+                                    cutoff=cutoff,
+                                ),
+                            )
+        finally:
+            # The demand lane can only wait on heavy_io; release it before stop.
+            service.close()
+            qtbot.waitUntil(
+                lambda: all(not worker.thread.is_alive() for worker in service._workers),
+                timeout=10000,
+            )
+
+            assert not service._shared.get('evidence')
+            assert not service._shared.get('cache_order')

@@ -403,6 +403,71 @@ class PairAccumulator:
         return self.counts[index, ::-1] if left > right else self.counts[index]
 
 
+class _RawNearAccumulator(PairAccumulator):
+    """Count raw and default-radius products in one admitted chronological sweep.
+
+    Keep the NumPy fallback exact when the optional extension is absent or older.
+    No unused deduplication table is allocated for demand products.
+    """
+
+    def __init__(self, grid, pairs, **kwargs):
+        super().__init__(grid, pairs, **kwargs)
+        required = (
+            self.counts.nbytes
+            + len(self.pairs) * grid.near_bins * 8
+            + 2 * self.lookup.nbytes
+            + (self.batch_size + self.max_tail) * 128
+        )
+        if required > kwargs.get('max_bytes', 536870912):
+            raise ValueError('Raw/near tables and scratch exceed memory budget.')
+        if self.exclude_auto or self.exclude_cross:
+            raise ValueError('Raw/near products require unexcluded counting.')
+        self._enable_near()
+        factory = getattr(_native, '_prepare_raw_near', None)
+        self._prepared = (
+            factory(
+                self.lookup,
+                self.counts,
+                self.near_counts,
+                grid.max_lag,
+                grid.numerator,
+                grid.denominator,
+                grid.near_radius,
+            )
+            if factory is not None
+            else None
+        )
+        self._tail_keep = np.empty(0, dtype=np.uint8)
+        self._incoming_keep = None
+        self.dedup_examined = 0
+
+    def seed_context(self, ticks, labels, cancel=None):
+        super().seed_context(ticks, labels, cancel)
+        self._tail_keep = np.zeros(len(self.tail_ticks), dtype=np.uint8)
+
+    begin_owned_range = seed_context
+
+    def feed(self, ticks, labels, cancel=None):
+        if len(ticks) > self.batch_size:
+            raise ValueError('Correlogram batch exceeds planned row budget.')
+        self._incoming_keep = np.zeros(len(ticks), dtype=np.uint8)
+        try:
+            super().feed(ticks, labels, cancel)
+        finally:
+            self._incoming_keep = None
+
+    def near_pair(self, left, right):
+        dense = np.searchsorted(self.units, [left, right])
+        if np.any(dense >= len(self.units)) or not np.array_equal(
+            self.units[dense], [left, right]
+        ):
+            raise KeyError((left, right))
+        index = self.lookup[tuple(dense)]
+        if index < 0:
+            raise KeyError((left, right))
+        return self.near_counts[index, ::-1] if left > right else self.near_counts[index]
+
+
 class _PreparedPairAccumulator(PairAccumulator):
     """Private native worker counter over a certified, immutable keep bitmap.
 

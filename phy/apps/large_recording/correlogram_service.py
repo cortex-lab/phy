@@ -117,6 +117,8 @@ class _Worker:
                         engine = CorrelogramEngine(source)
                     with self.shared['lock']:
                         engine.results = OrderedDict(self.shared['cache'])
+                        engine.evidence = OrderedDict(self.shared.get('evidence', {}))
+                        engine.cache_order = OrderedDict(self.shared.get('cache_order', {}))
                         engine.catalog = self.shared.get('catalog')
                     # The fast lane never waits for the recording-I/O lease.
                     with (
@@ -150,9 +152,12 @@ class _Worker:
                         )
                     _check_cancel(cancelled)
                     with self.shared['lock']:
+                        _check_cancel(cancelled)
                         self.shared['catalog'] = engine.catalog
                         if not self.fast:
                             self.shared['cache'] = OrderedDict(engine.results)
+                            self.shared['evidence'] = OrderedDict(engine.evidence)
+                            self.shared['cache_order'] = OrderedDict(engine.cache_order)
                 except CancelledError:
                     continue
                 except Exception as exc:
@@ -347,4 +352,6 @@ class CorrelogramService(QObject):
         self._payload = None
         with self._shared['lock']:
             self._shared['cache'].clear()
+            self._shared.get('evidence', {}).clear()
+            self._shared.get('cache_order', {}).clear()
             self._shared['catalog'] = None
