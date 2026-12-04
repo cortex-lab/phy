@@ -143,5 +143,40 @@
       "exit_code": 0,
       "log": "/tmp/phy-carl-ci-portability-build.log"
     }
+  },
+  "activation_fixture_followup": {
+    "commit": "e00093e680d400ed897915168482770c64e4cbfd",
+    "production_source_unchanged": true,
+    "reproduction": "The full-GUI QWidget cases explicitly deactivate the top-level, observe that child setFocus does not establish real input focus, then verify actual activation and focus before keyboard dispatch.",
+    "offscreen_view": {
+      "passed": 55,
+      "repeats": 5,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-focus-activation-final-offscreen.log"
+    },
+    "native_view": {
+      "passed": 55,
+      "repeats": 5,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-focus-activation-final-native.log"
+    },
+    "python310_view": {
+      "passed": 33,
+      "repeats": 3,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-focus-activation-final-py310.log"
+    },
+    "lint_format": {
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-focus-activation-style.log"
+    },
+    "ci_reference": {
+      "head": "5e9363f7b2aeaa2e6dbae37717eaecf50770c013",
+      "run": 47250665733,
+      "linux_matrix": "all passed",
+      "windows_matrix": "all passed",
+      "macos311": "passed",
+      "macos310_312": "prior focus precondition failed; final fixture requires new CI"
+    }
   }
 }

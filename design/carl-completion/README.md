@@ -111,24 +111,32 @@ unmerged; publishing this pass must follow final local validation and review.
 
 ### Cross-platform fixture follow-up
 
-Initial CI on `4e3faaec` passed all three Linux jobs and macOS 3.10/3.11. The
-remaining failures were isolated to test setup, before their intended product
-assertions: offscreen keyboard focus; attempting to truncate a mapped source;
-assuming a small buffered file still had an unread suffix; and constructing a
-worker descriptor with a pathname signature in its descriptor-signature field.
+The portability follow-up changes four test files only. It mutates mapped input
+without resizing and with an observable file version, proves a changed suffix
+has not been prefetched, and captures worker descriptor/path signatures through
+their corresponding APIs. A new checksum regression holds metadata signatures
+constant and rejects an unread mutation. Production integrity guards are unchanged.
 
-`ffc99c6c` changes only four test files. It establishes actual focus after docking,
-mutates a mapped payload without resizing and with an observable file version,
-proves the changed suffix is unread, and captures descriptor/path signatures
-through their corresponding APIs. A new checksum regression holds metadata
-signatures constant and rejects a genuinely unread mutation. Shortcut, count,
-curation and integrity assertions remain in place; no timeout, retry or new
-platform skip is used.
+The keyboard fixture establishes readiness after selection, plotting and docking.
+It checks visibility, enabled state and a nonempty region, activates the canvas's
+actual top-level window for the offscreen QWidget surface, then asserts both Qt
+active-window identity and actual canvas focus before sending a key. The native
+QWindow activation/focus assertions remain. Full-controller cases deliberately
+start with a deactivated window and verify recovery once. Failure diagnostics
+include window/widget identities, geometry, visibility, focus and modal state.
+No timeout, retry or new platform skip is used; count and curation assertions
+remain in place.
 
-Focused follow-up checks pass: 55 offscreen and 55 native keyboard/view cases
-(five repeats), 33 Python 3.10 view cases (three repeats), 38 source/cursor cases
-on each Python 3.12 and 3.10, and 17 prepared-counter cases. Lint, formatting and
-a fresh source/wheel build pass. Production source, shaders, packaging settings
-and dependency inputs are unchanged from the fully validated implementation.
-Fresh cross-platform CI on the follow-up commit supplies its complete test-tree
-acceptance; see the draft PR checks for the current result.
+The inactive-window case was reproduced locally: setFocus stores a focus child
+without giving it actual keyboard focus when its top-level window is inactive.
+The final fixture is `e00093e6`. Its checks pass: 55 offscreen and 55 native cases
+(five repeats), plus 33 Python 3.10 cases (three repeats). Other fixture follow-up
+checks passed: 38 source/cursor cases on each Python 3.12 and 3.10, and 17 prepared
+counter cases. Lint, formatting and a fresh source/wheel build passed.
+
+CI on `5e9363f7` passed all Linux and Windows jobs and macOS 3.11. The remaining
+macOS 3.10/3.12 failures were the earlier focus precondition, before any key or
+counting assertion. Fresh CI on the final activation fixture supplies its full
+test-tree acceptance; see the draft PR checks for the current result. Production
+source, shaders, packaging settings and dependency inputs remain unchanged from
+the fully validated implementation.
