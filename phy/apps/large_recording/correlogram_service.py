@@ -36,6 +36,7 @@ _DEMAND_PHASES = {
 
 class _Delivery(QObject):
     finished = pyqtSignal(object)
+    prefetch_finished = pyqtSignal(object)
     wake = pyqtSignal()
 
     def __init__(self):
@@ -86,9 +87,10 @@ class _Delivery(QObject):
 class _Worker:
     """Each lane owns its reader/stream. Shared cache snapshots are immutable."""
 
-    def __init__(self, path, source_dir, delivery, fast, shared):
+    def __init__(self, path, source_dir, delivery, fast, shared, prefetch=False):
         self.path, self.source_dir, self.delivery = path, source_dir, delivery
         self.fast, self.shared = fast, shared
+        self.prefetch = prefetch
         self.jobs, self.stopped = Queue(maxsize=1), Event()
         self.thread = Thread(target=self.run, daemon=True)
         self.thread.start()
@@ -118,7 +120,12 @@ class _Worker:
                     return cancel.is_set() or self.stopped.is_set()
 
                 def report_progress(stage, *args, generation=generation, cancel=cancel):
-                    if not self.fast and stage in _DEMAND_PHASES and not cancelled():
+                    if (
+                        not self.fast
+                        and not self.prefetch
+                        and stage in _DEMAND_PHASES
+                        and not cancelled()
+                    ):
                         self.delivery.post(
                             CellDelivery(
                                 generation,
@@ -139,6 +146,7 @@ class _Worker:
                             max_bytes=67108864,
                         )
                         engine = CorrelogramEngine(source)
+                        engine.session_cache = self.shared.get('session_cache')
                     with self.shared['lock']:
                         engine.results = OrderedDict(self.shared['cache'])
                         engine.evidence = OrderedDict(self.shared.get('evidence', {}))
@@ -161,6 +169,7 @@ class _Worker:
                             cancel=cancelled,
                             prepared_only=self.fast,
                             allow_incompatible=config.get('allow_incompatible', False),
+                            pairs=config.get('pairs'),
                             progress=report_progress if not self.fast else None,
                             deliver=(
                                 lambda cells, terminal, generation=generation, cancel=cancel: (
@@ -171,7 +180,7 @@ class _Worker:
                                     )
                                 )
                             )
-                            if not self.fast
+                            if not self.fast and not self.prefetch
                             else None,
                             **config['policy'],
                         )
@@ -184,11 +193,15 @@ class _Worker:
                             self.shared['evidence'] = OrderedDict(engine.evidence)
                             self.shared['cache_order'] = OrderedDict(engine.cache_order)
                 except CancelledError:
+                    if self.prefetch:
+                        self.delivery.prefetch_finished.emit((cancel, None))
                     continue
                 except Exception as exc:
                     error = str(exc)
-                if not cancelled():
+                if not cancelled() and not self.prefetch:
                     self.delivery.post(CellDelivery(generation, cancel, self.fast, results, error))
+                elif self.prefetch:
+                    self.delivery.prefetch_finished.emit((cancel, error))
         finally:
             if source:
                 source.close()
@@ -212,11 +225,24 @@ class CorrelogramService(QObject):
         self._token = self._payload = self._cancel = None
         self._started_generation = None
         self.state = 'planned'
+        self.fast_pending = False
         self._cell_priorities = {}
         self._workers = []
         self._delivery = _Delivery()
         self._delivery.finished.connect(self._completed)
+        self._delivery.prefetch_finished.connect(self._prefetch_finished)
         self._shared = {'lock': Lock(), 'cache': OrderedDict()}
+        from .correlogram_session_cache import SessionEvidenceCache
+
+        self._shared['session_cache'] = SessionEvidenceCache()
+        self._prefetch_worker = None
+        self._prefetch_cancel = None
+        self._prefetch_payload = None
+        self._active_prefetch_payload = None
+        self._pending_anchors = {}
+        self._prefetch_enabled = False
+        session = getattr(controller, 'bounded_session', None)
+        self._known_memberships = session.membership_snapshot() if session else {}
         self.prepared_grid = None
         from .correlogram_store import read_prepared_grid
 
@@ -232,6 +258,130 @@ class CorrelogramService(QObject):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._start)
+        self._prefetch_timer = QTimer(self)
+        self._prefetch_timer.setSingleShot(True)
+        self._prefetch_timer.timeout.connect(self._start_prefetch)
+
+    def memberships_changed(self):
+        """Coalesce edit stars using current GUI similarity and memberships."""
+        session = getattr(self.controller, 'bounded_session', None)
+        if self._closed or session is None:
+            return
+        current = session.membership_snapshot()
+        changed = [u for u, e in current.items() if self._known_memberships.get(u) != e]
+        self._known_memberships = current
+        self._pending_anchors = {
+            u: e for u, e in self._pending_anchors.items() if current.get(u) == e
+        }
+        if not changed or not self._prefetch_enabled or not self._payload:
+            return
+        self._pending_anchors.update((u, current[u]) for u in changed)
+        selected, _ = self._payload
+        if any(current.get(unit) != expression for unit, expression in selected.items()):
+            # A progressive foreground delivery may have completed the visible
+            # cells before its terminal packet arrives. That old packet must
+            # not restart a deleted selection or cancel independent edit work.
+            if self._cancel:
+                self._cancel.set()
+            self.results.clear()
+            self.fast_pending = False
+            self.state = 'complete'
+        if self._prefetch_cancel:
+            self._prefetch_cancel.set()
+        self._plan_prefetch(current, self._payload[1])
+
+    def _plan_prefetch(self, current, selected_config):
+        ranking = self.controller.similarity_functions[self.controller.similarity]
+        pairs, anchors = set(), []
+        for unit, expression in self._pending_anchors.items():
+            if current.get(unit) != expression:
+                continue
+            star = {(unit, unit)}
+            count = 0
+            seen = {unit}
+            for other, _ in ranking(unit):
+                if other in seen or other not in current:
+                    continue
+                seen.add(other)
+                star.add((min(unit, other), max(unit, other)))
+                count += 1
+                if count == 50:
+                    break
+            if len(pairs | star) > 1024:
+                # Retain later anchors for a subsequent bounded job.
+                break
+            pairs.update(star)
+            anchors.append(unit)
+        if not pairs:
+            self._prefetch_payload = None
+            return
+        pairs = sorted(pairs)
+        ids = {u for pair in pairs for u in pair}
+        config = {
+            **selected_config,
+            'pairs': pairs,
+            'anchors': anchors,
+            'dedup': False,
+            'allow_incompatible': True,
+            'policy': {'exclude_auto': False, 'exclude_cross': False, 'exclusion_ms': 0.3},
+        }
+        self._prefetch_payload = {u: current[u] for u in ids}, config
+        self._prefetch_timer.start(0)
+
+    def _start_prefetch(self):
+        if (
+            self._closed
+            or not self._prefetch_enabled
+            or self._prefetch_payload is None
+            or self.state != 'complete'
+        ):
+            return
+        if self._shared['session_cache'].full:
+            self._prefetch_payload = None
+            return
+        if self._prefetch_worker is None:
+            summary = getattr(self.controller, '_live_summaries', None)
+            self._prefetch_worker = _Worker(
+                Path(self.controller.dir_path),
+                getattr(summary, '_source_path', None),
+                self._delivery,
+                False,
+                self._shared,
+                prefetch=True,
+            )
+        self._prefetch_cancel = Event()
+        expressions, config = self._prefetch_payload
+        self._active_prefetch_payload = self._prefetch_payload
+        self._prefetch_payload = None
+        self._prefetch_worker.submit(
+            (self._generation, expressions, config, self._prefetch_cancel)
+        )
+
+    def _prefetch_finished(self, packet):
+        cancel, error = packet
+        if self._closed or cancel is not self._prefetch_cancel:
+            return
+        payload = self._active_prefetch_payload
+        self._active_prefetch_payload = None
+        if cancel.is_set():
+            return
+        if payload is not None:
+            expressions, config = payload
+            for unit in config['anchors']:
+                if self._pending_anchors.get(unit) == expressions.get(unit):
+                    self._pending_anchors.pop(unit, None)
+        cache = self._shared['session_cache']
+        if cache.full:
+            self.message = (
+                f'Background CCG cache full ({cache.used_bytes // 1048576} MiB); prefetch paused'
+            )
+            self.changed.emit()
+        elif error and self.state == 'complete':
+            self.message = f'Background CCG prefetch unavailable: {error}'
+            self.changed.emit()
+        if self._pending_anchors and not cache.full and self._payload and self._prefetch_enabled:
+            current = self.controller.bounded_session.membership_snapshot()
+            self._plan_prefetch(current, self._payload[1])
 
     def request(
         self,
@@ -241,6 +391,7 @@ class CorrelogramService(QObject):
         window_size,
         dedup=True,
         enabled=True,
+        prefetch_enabled=None,
         exclusion_ms=0.3,
         exclude_auto=False,
         exclude_cross=False,
@@ -250,6 +401,7 @@ class CorrelogramService(QObject):
             return
         session = getattr(self.controller, 'bounded_session', None)
         expressions = session.membership_snapshot(tuple(ids)) if enabled and session else {}
+        self._prefetch_enabled = bool(enabled if prefetch_enabled is None else prefetch_enabled)
         config = {
             'bin_size': bin_size,
             'window_size': window_size,
@@ -264,13 +416,23 @@ class CorrelogramService(QObject):
         # Numeric IDs alone are never a membership identity. The session returns
         # immutable expression snapshots, including any inherited/history tokens.
         token = hash_json(
-            {'ids': list(ids), 'expressions': expressions, 'config': config, 'enabled': enabled}
+            {
+                'ids': list(ids),
+                'expressions': expressions,
+                'config': config,
+                'enabled': enabled,
+                'prefetch_enabled': self._prefetch_enabled,
+            }
         )
         if token == self._token:
             return
+        if self._prefetch_cancel and (expressions or not self._prefetch_enabled):
+            if self._prefetch_payload is None:
+                self._prefetch_payload = self._active_prefetch_payload
+            self._prefetch_cancel.set()
         self._token = token
         self._generation += 1
-        self.state = 'planned'
+        self.state = 'planned' if expressions else 'complete'
         self._cell_priorities.clear()
         self._phase = None
         if self._cancel:
@@ -278,7 +440,10 @@ class CorrelogramService(QObject):
         self.results = {}
         self.message = 'sampled / computing full' if expressions else 'sampled'
         self._payload = expressions, config
+        self.fast_pending = bool(expressions)
         self._timer.start(0)
+        if not expressions and self._prefetch_enabled:
+            self._prefetch_timer.start(0)
 
     def _start(self):
         if self._closed or not self._payload or not self._payload[0]:
@@ -340,6 +505,8 @@ class CorrelogramService(QObject):
                 allow_incompatible=config.get('allow_incompatible', False),
             )
             return
+        if (fast and delivery.terminal) or error:
+            self.fast_pending = False
         # Late fast deliveries must never replace a newer demand cell.
         for pair, result in results.items():
             priority = 1 if fast else 2
@@ -356,6 +523,8 @@ class CorrelogramService(QObject):
             self.state = 'complete'
         if self.state == 'complete':
             self._phase = None
+            self.fast_pending = False
+            self._prefetch_timer.start(0)
         reasons = sorted({r.get('message', '') for r in self.results.values() if r.get('message')})
         self.message = (
             f'sampled / full unavailable: {error}'
@@ -378,8 +547,14 @@ class CorrelogramService(QObject):
     def close(self):
         self._closed = True
         self.state = 'cancelled'
+        self.fast_pending = False
         self._notification.stop()
         self._timer.stop()
+        self._prefetch_timer.stop()
+        if self._prefetch_cancel:
+            self._prefetch_cancel.set()
+        if self._prefetch_worker:
+            self._prefetch_worker.stop()
         if self._cancel:
             self._cancel.set()
         for worker in self._workers:
@@ -393,3 +568,4 @@ class CorrelogramService(QObject):
             self._shared.get('evidence', {}).clear()
             self._shared.get('cache_order', {}).clear()
             self._shared['catalog'] = None
+        self._shared['session_cache'].close()

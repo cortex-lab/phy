@@ -32,7 +32,13 @@ def test_all_full_cells_skip_sampled_computation(qtbot, tmp_path):
     gui = GUI(config_dir=tmp_path / 'config')
     qtbot.addWidget(gui)
     service = Service()
-    service.results = {(1, 1): {'status': 'full', 'counts': np.ones(501, dtype=np.int64)}}
+    service.results = {
+        (1, 1): {
+            'status': 'full',
+            'counts': np.ones(501, dtype=np.int64),
+            'firing_rate': 3.0,
+        }
+    }
     view = SampledCorrelogramView(
         correlograms=lambda *a, **k: pytest.fail('A full grid must not compute sampled counts'),
         sample_rate=30000,
@@ -42,6 +48,38 @@ def test_all_full_cells_skip_sampled_computation(qtbot, tmp_path):
         gui.add_view(view)
         view.on_select([1])
         assert view.get_clusters_data()[0].full
+        assert view.get_clusters_data()[0].firing_rate == 3.0
+    finally:
+        gui.close()
+
+
+def test_prepared_first_barrier_never_draws_sampled_or_old_selection(qtbot, tmp_path):
+    gui = GUI(config_dir=tmp_path / 'config')
+    qtbot.addWidget(gui)
+    service = Service()
+    service.fast_pending = False
+    service.results = {(1, 1): {'status': 'full', 'counts': np.ones(501, dtype=np.int64)}}
+    view = SampledCorrelogramView(
+        correlograms=lambda *a, **k: pytest.fail('Prepared selection must not sample'),
+        sample_rate=30000,
+        full_service=service,
+    )
+    try:
+        gui.add_view(view)
+        view.on_select([1])
+        assert view.full_visual.n_vertices > 0
+        service.fast_pending = True
+        service.results.clear()
+        view.on_select([2])
+        assert view.full_visual.n_vertices == 0
+        assert view.correlogram_visual.n_vertices == 0
+        assert view.text_visual.n_vertices == 0
+        service.results = {(2, 2): {'status': 'full', 'counts': np.ones(501, dtype=np.int64)}}
+        service.fast_pending = False
+        service.changed.emit()
+        assert view.full_visual.n_vertices > 0
+        assert view.cluster_ids == [2]
+        assert view._cell_states == {(2, 2): 'F raw'}
     finally:
         gui.close()
 
@@ -84,7 +122,7 @@ def test_mixed_cells_toggles_labels_baseline_grid_controls_and_close(qtbot, tmp_
         assert view.bin_size == 0.0002 and view.window_size == 0.1
         service.results[7, 7] = {'status': 'full', 'counts': np.arange(501, dtype=np.int64)}
         bunches = view.get_clusters_data()
-        assert bunches[0].scope == 'F dedup'
+        assert bunches[0].scope == 'F raw'
         assert bunches[0].firing_rate is None
         assert bunches[1].firing_rate == 2
         assert bunches[1].scope == 'S sampled / computing'
@@ -101,6 +139,9 @@ def test_mixed_cells_toggles_labels_baseline_grid_controls_and_close(qtbot, tmp_
         view.toggle_cross_exclusion(True)
         assert service.requests[-1][1]['exclude_auto']
         assert service.requests[-1][1]['exclude_cross']
+        view.toggle_full_acg_duplicates(True)
+        assert view.get_clusters_data()[0].scope == 'F dedup'
+        assert service.requests[-1][1]['dedup']
         view.toggle_full_acg_duplicates(False)
         assert view.get_clusters_data()[0].scope == 'F raw'
         view.toggle_full_recording(False)
@@ -127,37 +168,113 @@ def test_mixed_cells_toggles_labels_baseline_grid_controls_and_close(qtbot, tmp_
         gui.close()
 
 
-def test_legacy_saved_grid_requires_explicit_choice_and_brightness_is_display_only(
-    qtbot, tmp_path
-):
+def test_preference_migration_once_and_deliberate_grid_roundtrip(qtbot, tmp_path):
     gui = GUI(config_dir=tmp_path / 'config')
     qtbot.addWidget(gui)
     service = Service()
-    service.prepared_grid = {'sample_rate': 30000, 'bin_size': 0.00025, 'window_size': 0.1}
+    service.prepared_grid = {'sample_rate': 30000, 'bin_size': 0.0002, 'window_size': 0.1}
     view = SampledCorrelogramView(correlograms=sampled, sample_rate=30000, full_service=service)
     try:
         gui.add_view(view)
-        assert view.bin_size == 0.00025
-        view.set_state({'bin_size': 0.001, 'window_size': 0.1})
+        assert not view.deduplicate_full_acg
+        view.set_state(
+            {
+                'bin_size': 0.00025,
+                'window_size': 0.1,
+                'deduplicate_full_acg': True,
+                'grid_mode': 'legacy',
+                'full_brightness': 90,
+            }
+        )
+        assert view.bin_size == 0.0002 and view.grid_mode == 'prepared'
+        assert not view.deduplicate_full_acg
+        assert view.sampled_tint == 90
+        assert 'full_brightness' not in view.state
+        view.cluster_ids = [7]
+        view.set_bin(0.25)
+        view.toggle_full_acg_duplicates(True)
+        view.set_sampled_tint(60)
+        saved = dict(view.state)
+        view.use_prepared_grid()
+        view.set_state(saved)
+        assert view.bin_size == 0.00025 and view.grid_mode == 'custom'
+        assert view.deduplicate_full_acg and view.sampled_tint == 60
         view.cluster_ids = [7]
         view._request_full()
-        assert view.grid_mode == 'legacy'
-        assert not service.requests[-1][1]['allow_incompatible']
-        view.use_prepared_grid()
-        assert view.bin_size == 0.00025 and view.grid_mode == 'prepared'
-        raw = np.ones(401, dtype=np.int64)
-        service.results[7, 7] = {'status': 'full', 'counts': raw}
-        before = raw.tobytes()
-        view.set_full_brightness(90)
-        assert raw.tobytes() == before
-        assert view.get_clusters_data()[0].color[:3].max() <= 0.9
-        with pytest.raises(ValueError):
-            view.set_full_brightness(np.nan)
-        view.set_state({'full_brightness': np.nan})
-        assert view.full_brightness == 95
-        view.set_bin(0.2)
-        assert view.bin_size == 0.0002 and view.grid_mode == 'custom'
         assert service.requests[-1][1]['allow_incompatible']
+        view.use_prepared_grid()
+        assert view.bin_size == 0.0002 and view.grid_mode == 'prepared'
+        # Unversioned explicit custom grids are intentional choices too.
+        view.set_state({'bin_size': 0.00025, 'grid_mode': 'custom'})
+        assert view.bin_size == 0.00025 and view.grid_mode == 'custom'
+        for invalid in (np.nan, 'invalid', None, -1, 101):
+            view.set_state({'sampled_tint': invalid})
+            assert view.sampled_tint == 85
+        with pytest.raises(ValueError):
+            view.set_sampled_tint(np.nan)
+    finally:
+        gui.close()
+
+
+@pytest.mark.parametrize('centered', [False, True])
+def test_sampled_tint_only_updates_colors_and_preserves_full_cells(
+    qtbot, tmp_path, monkeypatch, centered
+):
+    from phy.utils.color import selected_cluster_color
+
+    gui = GUI(config_dir=tmp_path / 'config')
+    qtbot.addWidget(gui)
+    service = Service()
+    n_bins = 501 if centered else 5
+    counts = np.arange(n_bins, dtype=np.int64)
+
+    def provider(ids, *args, **kwargs):
+        return np.tile(counts, (len(ids), len(ids), 1)), np.ones((len(ids), len(ids)))
+
+    view = SampledCorrelogramView(correlograms=provider, sample_rate=30000, full_service=service)
+    raw = np.arange(501, dtype=np.int64)
+    service.results[7, 7] = {'status': 'full', 'counts': raw}
+    try:
+        view.attach(gui)
+        assert view.actions.get('set_sampled_tint') is not None
+        view.cluster_ids = [7, 9]
+        view.plot()
+        all_bunches = view._legacy_color_batch + view._centered_batch
+        full = next(b for b in all_bunches if b.full)
+        np.testing.assert_array_equal(full.color, selected_cluster_color(0, 1))
+        scientific = [b.correlogram.copy() for b in all_bunches]
+        bounds = [b.data_bounds for b in all_bunches]
+        layout = view._centered_layout
+        positions = [
+            (visual, visual.program['a_position'])
+            for visual in (view.full_visual, view.correlogram_visual)
+            if visual.n_vertices
+        ]
+        uploads = []
+        monkeypatch.setattr(view.canvas, 'update_visual', lambda *a, **k: uploads.append(k))
+        monkeypatch.setattr(
+            view, 'plot', lambda **k: pytest.fail('Tint must not rebuild geometry')
+        )
+        monkeypatch.setattr(
+            view, '_request_full', lambda: pytest.fail('Tint must not request data')
+        )
+        view.set_sampled_tint(100)
+        assert not uploads
+        assert view._centered_layout is layout
+        for visual, position_buffer in positions:
+            assert visual.program['a_position'] is position_buffer
+        for bunch, before, bound in zip(all_bunches, scientific, bounds):
+            np.testing.assert_array_equal(bunch.correlogram, before)
+            assert bunch.data_bounds == bound
+            assert bunch.color[3] == bunch.base_color[3]
+            np.testing.assert_array_equal(
+                bunch.color[:3], bunch.base_color[:3] if bunch.full else (0.85, 0.94, 1.0)
+            )
+        np.testing.assert_array_equal(raw, np.arange(501))
+        np.testing.assert_array_equal(counts, np.arange(n_bins))
+        view.set_sampled_tint(0)
+        for bunch in all_bunches:
+            np.testing.assert_array_equal(bunch.color, bunch.base_color)
     finally:
         gui.close()
 

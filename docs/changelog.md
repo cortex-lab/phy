@@ -25,6 +25,11 @@ behavior they verify rather than listed separately.
   repeated per-unit hashing and masks while preserving custom reader semantics.
 - Retain authenticated demand products in bounded temporary session storage,
   preserving source validation and rolling back failed or cancelled admissions.
+- Start full ACGs raw, migrate old grid defaults once, and distinguish sampled
+  plots with adjustable pale-blue tint while keeping full plots at normal brightness.
+- Show prepared full correlograms directly and prefetch edited-unit ACGs plus
+  50-neighbor CCG stars. Interrupt background work for visible requests, preserve
+  pending active edits, and allow prefetch while the full-data dock is hidden.
 
 - Keep demand counting fast with an older installed native extension after a
   source update, using a bounded short-radius native pass when the newer fused

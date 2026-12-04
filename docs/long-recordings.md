@@ -264,9 +264,11 @@ The **Toggle full recording** action in Sampled Correlogram View enables exact
 full-recording requests for the selected memberships. It starts enabled when a
 prepared correlogram attachment exists; otherwise sampled mode remains the
 default until explicitly enabled. Disabling it returns to sampled evidence.
-Prepared cells appear while missing pairs or edited memberships compute in the
-background. Sampled cells remain at 100% brightness until verified full cells
-replace them at 95%; **Set full brightness** changes this preference. Unit and
+The view waits for the asynchronous prepared lookup before drawing, so a covered
+selection appears directly as full data. Missing pairs or edited memberships can
+show sampled evidence while their full counts compute in the background. Full
+cells use normal colors and brightness; sampled cells have a pale-blue tint.
+**Set sampled tint** adjusts the blend from 0 to 100 percent. Unit and
 proposition labels remain; scope labels and the shaded exclusion zone are omitted
 inside cells. The view status reports pending, unavailable and incompatible
 requests, including whether missing prepared counts are being recomputed from
@@ -276,15 +278,33 @@ interpreted as zero.
 New preparation and the sampled provider use centered 0.2 ms bins over ±50 ms by
 default, with outward half-bin ties and inclusive integer-clock endpoints. The
 view initially follows the attached grid, including older 0.25 ms attachments.
-An ambiguous older saved setting retains sampling without silently starting a
-full scan; **Use prepared grid** restores the attached grid. Explicit bin/window
-changes request a custom exact grid in the background. The standalone builder
+Older saved 0.25 ms defaults migrate once to the prepared grid; subsequent
+deliberate custom choices survive reopening. **Use prepared grid** restores the
+attached grid. Coarser bins and narrower windows reuse prepared counts when each
+target integer-lag interval consists of complete stored intervals. With centered
+bins, an integral width ratio alone does not establish this: at 30 kHz, changing
+0.2 ms bins to 0.4 ms or cutting the counting window to +/-25 ms splits stored
+bins. Such changes require one exact background calculation, then reuse its
+cached result. Changing 0.2 ms to 1 ms over the original +/-50 ms window is
+compatible. The standalone builder
 accepts `--bin-size` and `--window-size` in seconds.
 
 Drawing compensates for unequal sample-lattice occupancy using floating-point
 copies. Stored and exported counts remain exact integers. Sampled and full cells
 share geometry but have different observation scopes: sampled windows omit pairs
-across gaps. Full cells have no sampled-window chance line.
+across gaps. Full cells use a separate flat rate reference based on complete
+membership spike counts: `N_A * N_B * bin_width / valid_duration`. Merges and
+splits use their current full populations; deduplicated ACGs use retained-spike
+counts. Pair exclusion does not change the population counts. This conventional
+off-center reference is not an exact finite-sample prediction for the folded
+ACG center or a lag-dependent model of recording gaps. Counts remain unchanged.
+
+New preparations retain deduplicated population counts. Older CCG stores can
+use authenticated refractory-period metadata; if that metadata is absent, the
+full histogram appears immediately while a complete calculation obtains the
+missing population once. When the necessary inputs are unavailable, the status
+explains why a full histogram has no rate reference. Sampled spike counts and
+histogram totals never substitute for complete population counts.
 
 New attachments include a compact exact near-zero correction, counted in the same
 traversal. With the prepared grid and default ±0.3 ms cutoff, `D` and `Shift+D`
@@ -295,11 +315,22 @@ custom grids can require demand computation. Rebuild into a fresh bounded packag
 to add these capabilities; existing attachments are immutable.
 
 The first exact calculation for a missing or edited membership also retains raw
-counts and the compact default-radius correction in a bounded shared cache.
-While those products remain cached, default auto/cross exclusion switches do not
-reread recording rows. Membership changes, changed source evidence and cache
-eviction can require another calculation. Proven disjoint memberships count
+counts and the compact default-radius correction in a bounded shared RAM cache
+and an authenticated temporary session store. Default auto/cross exclusion
+switches reuse those products after RAM eviction, without rereading recording
+rows. Membership changes, changed source evidence or a full session-store quota
+can require another calculation. Proven disjoint memberships count
 together; overlapping memberships retain exact separate accounting.
+
+After merge/split, background prefetch requests each edited unit's ACG and CCGs
+with up to 50 currently similar units. These are sparse stars, not all pairs
+among the neighbors. Rapid edits retain pending active units and discard obsolete
+memberships. Visible requests interrupt background work, which resumes afterward.
+Session storage retains admitted products until the view closes, within 512 MiB
+of serialized data and 100,000 records (filesystem allocation can be larger).
+A full quota or temporary filesystem pauses proactive prefetch and reports that state;
+existing products remain usable. This cache is temporary and does not change
+curation, saved assignments, or prepared attachments.
 
 With an indexed timestamp store, each cell can appear after its own required
 source-unit streams have authenticated and all their rows have been counted.
@@ -307,7 +338,7 @@ Other cells keep computing. Units ending at similar times can still finish
 together. Original-source fallback requires its complete authenticated sweep.
 A later integrity failure revokes any earlier results from that request.
 
-**Toggle full acg duplicates** starts enabled and removes spikes within 0.3 ms
+**Toggle full acg duplicates** starts disabled. Enabling it removes spikes within 0.3 ms
 by descending absolute source amplitude, using complete chained components and
 earlier spikes to break ties. It applies to full ACGs only; full CCGs remain raw.
 It changes diagnostic counts without changing assignments or exports. The
@@ -528,6 +559,13 @@ counts and rates distinct from counts in selected evidence rows. Unit Stability
 shows time-binned counts/rates, available source scalar-amplitude means,
 evidence windows, and acquisition gaps. Missing measurements and units without
 evidence remain visible as unavailable.
+
+Large manifests use a separate structural decoding budget: by default, at most
+512 MiB and one eighth of currently available memory, including cgroup limits.
+The wire-size limit remains 16 MiB. If necessary, `PHY_MANIFEST_MEMORY_BYTES`
+sets an explicit byte budget, constrained to one quarter of known available
+memory. Parent-history expansion retains its separate 64 MiB limit; increasing
+the manifest budget does not relax that protection.
 
 Unit Stability overlays up to 32 selected clusters by default for responsiveness,
 using the same
@@ -1074,7 +1112,7 @@ the original source again alone does not transfer those saved edits.
 ## Interpreting evidence
 
 Full counts, exposure-based rates and verified full correlogram cells describe
-the complete sorting. Correlogram scope is shown in the view status and brightness.
+the complete sorting. Correlogram scope is shown in the view status and sampled tint.
 Window plots,
 waveforms, feature scatterplots, and other bounded measurements describe only
 the retained evidence. Survey and rescue selection can overrepresent some

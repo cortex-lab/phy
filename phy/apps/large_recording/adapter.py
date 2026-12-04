@@ -269,6 +269,7 @@ class BoundedTemplateController(TemplateController):
         @connect(event='bounded_state_changed', sender=self.supervisor)
         def on_correlogram_membership_changed(sender):
             # Includes edits, undo and restoration even when selected IDs survive.
+            view.full_service.memberships_changed()
             if view.cluster_ids:
                 view.plot()
 

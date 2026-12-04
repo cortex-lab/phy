@@ -27,6 +27,9 @@ class SampledCorrelogramView(CorrelogramView):
 
     ex_status = 'Selected windows only; chance line is the mean off-center window-local null.'
 
+    _preference_version = 1
+    _sampled_tint_color = (0.85, 0.94, 1.0)
+
     default_shortcuts = {
         **CorrelogramView.default_shortcuts,
         'toggle_auto_exclusion': 'd',
@@ -47,9 +50,11 @@ class SampledCorrelogramView(CorrelogramView):
         self.full_service = full_service
         self._grid_setting_ready = False
         self.grid_mode = 'prepared'
-        self.full_brightness = 95.0
+        self.sampled_tint = 85.0
+        self.preference_version = self._preference_version
+        self._legacy_color_batch = []
         self._prepared_grid = getattr(full_service, 'prepared_grid', None)
-        self.show_full, self.deduplicate_full_acg = bool(full_default), True
+        self.show_full, self.deduplicate_full_acg = bool(full_default), False
         self._full_enabled = True
         self._cell_states = {}
         self._sampled_data_cache = None
@@ -78,8 +83,8 @@ class SampledCorrelogramView(CorrelogramView):
         self.local_state_attrs += attrs
         self.state_attrs += ('show_full', 'deduplicate_full_acg')
         self.local_state_attrs += ('show_full', 'deduplicate_full_acg')
-        self.state_attrs += ('grid_mode', 'full_brightness')
-        self.local_state_attrs += ('grid_mode', 'full_brightness')
+        self.state_attrs += ('grid_mode', 'sampled_tint', 'preference_version')
+        self.local_state_attrs += ('grid_mode', 'sampled_tint', 'preference_version')
         self._grid_setting_ready = True
         if full_service is not None:
             self.zone_visual = PatchVisual(primitive_type='triangles')
@@ -90,12 +95,23 @@ class SampledCorrelogramView(CorrelogramView):
 
     def set_state(self, state):
         state = dict(state)
+        migrating = state.get('preference_version', 0) < self._preference_version
+        if migrating:
+            # Old defaults selected a nonprepared 0.25-ms grid and deduplicated
+            # ACGs. Repair them once; versioned deliberate choices survive.
+            if state.get('grid_mode') != 'custom' and state.get('bin_size') == 0.00025:
+                state['grid_mode'] = 'prepared'
+            state['deduplicate_full_acg'] = False
         if state.get('grid_mode', 'prepared') not in ('prepared', 'legacy', 'custom'):
             state['grid_mode'] = 'legacy'
-        brightness = float(state.get('full_brightness', 95))
-        state['full_brightness'] = (
-            brightness if np.isfinite(brightness) and 0 <= brightness <= 100 else 95
-        )
+        tint = state.get('sampled_tint', state.pop('full_brightness', 85))
+        try:
+            tint = float(tint)
+        except (TypeError, ValueError):
+            tint = 85
+        state['sampled_tint'] = tint if np.isfinite(tint) and 0 <= tint <= 100 else 85
+        state.pop('full_brightness', None)
+        state['preference_version'] = self._preference_version
         super().set_state(state)
         if 'grid_mode' not in state:
             matches = (
@@ -141,14 +157,35 @@ class SampledCorrelogramView(CorrelogramView):
             if self.cluster_ids:
                 self.plot()
 
-    def set_full_brightness(self, percent):
-        """Set full histogram brightness in percent; sampled brightness stays at 100%."""
+    def _histogram_color(self, bunch):
+        color = np.array(bunch.base_color, dtype=float, copy=True)
+        if not bunch.full:
+            strength = self.sampled_tint / 100
+            color[:3] = (1 - strength) * color[:3] + strength * np.asarray(
+                self._sampled_tint_color
+            )
+        return color
+
+    def set_sampled_tint(self, percent):
+        """Blend sampled histograms toward pale blue by zero to 100 percent."""
         percent = float(percent)
         if not np.isfinite(percent) or not 0 <= percent <= 100:
-            raise ValueError('Brightness must be between zero and 100 percent.')
-        self.full_brightness = percent
-        if self.cluster_ids:
-            self.plot()
+            raise ValueError('Tint must be between zero and 100 percent.')
+        self.sampled_tint = percent
+        # Only color uploads: positions, counts, normalization and labels survive.
+        for bunch in self._legacy_color_batch + self._centered_batch:
+            bunch.color = self._histogram_color(bunch)
+        if self._legacy_color_batch:
+            colors = np.asarray([b.color for b in self._legacy_color_batch], dtype=np.float32)
+            self.correlogram_visual.program['u_color'] = colors[None, ...]
+        if self._centered_batch:
+            colors = np.repeat(
+                np.asarray([b.color for b in self._centered_batch], dtype=np.float32),
+                [6 * len(b.correlogram) for b in self._centered_batch],
+                axis=0,
+            )
+            self.full_visual.set_color(colors)
+        self.canvas.update()
 
     def _full_result_signature(self):
         """Only authenticated immutable full receipts can suppress a duplicate draw."""
@@ -172,7 +209,9 @@ class SampledCorrelogramView(CorrelogramView):
                     or counts.flags.writeable
                 ):
                     return None
-                keys.append((result['evidence_key'], result['artifact_stamp']))
+                keys.append(
+                    (result['evidence_key'], result['artifact_stamp'], result.get('firing_rate'))
+                )
         return generation, tuple(self.cluster_ids), tuple(keys)
 
     def _full_changed(self):
@@ -191,6 +230,7 @@ class SampledCorrelogramView(CorrelogramView):
                 window_size=self.window_size,
                 dedup=self.deduplicate_full_acg,
                 enabled=self.show_full and self._full_enabled,
+                prefetch_enabled=self.show_full,
                 exclusion_ms=self.exclusion_ms,
                 exclude_auto=self.exclude_auto,
                 exclude_cross=self.exclude_cross,
@@ -235,7 +275,7 @@ class SampledCorrelogramView(CorrelogramView):
                 if (a, b) not in results:
                     value = value[::-1]
                 bunch.correlogram = value
-                bunch.firing_rate = None  # The window-local baseline has sampled scope only.
+                bunch.firing_rate = result.get('firing_rate')
                 bunch.data_bounds = (
                     -self.window_size / 2,
                     0,
@@ -251,9 +291,8 @@ class SampledCorrelogramView(CorrelogramView):
                     self.window_size / 2,
                     max(1, float(bunch.correlogram.max()), bunch.firing_rate or 0),
                 )
-            bunch.color = np.array(bunch.color, copy=True)
-            if bunch.full:
-                bunch.color[:3] *= self.full_brightness / 100
+            bunch.base_color = bunch.color
+            bunch.color = self._histogram_color(bunch)
             bunch.scope = (
                 ('F dedup' if i == j and self.deduplicate_full_acg else 'F raw')
                 if bunch.full
@@ -268,6 +307,7 @@ class SampledCorrelogramView(CorrelogramView):
 
     def _plot_pair(self, bunch):
         if not getattr(bunch, 'centered', False) or self.full_service is None:
+            self._legacy_color_batch.append(bunch)
             super()._plot_pair(bunch)
         else:
             # Keep cell-sized metadata until one bulk upload; do not expand plot
@@ -339,6 +379,29 @@ class SampledCorrelogramView(CorrelogramView):
         )
 
     def plot(self, **kwargs):
+        self._request_full()
+        if (
+            self.show_full
+            and self._full_enabled
+            and getattr(self.full_service, 'fast_pending', False)
+        ):
+            # First let the worker distinguish prepared hits from real demand.
+            # Clear previous geometry/labels together: old membership counts must
+            # never be displayed beneath the new selection's identifiers.
+            for visual in (
+                self.correlogram_visual,
+                self.line_visual,
+                self.text_visual,
+                self.zone_visual,
+                self.full_visual,
+            ):
+                visual.n_vertices = 0
+            self._cell_states = {}
+            self._plotted_full_signature = None
+            self.canvas.update()
+            self.update_status()
+            return
+        self._legacy_color_batch = []
         if self.full_service is not None:
             self.zone_visual.reset_batch()
             self.full_visual.reset_batch()
@@ -527,7 +590,7 @@ class SampledCorrelogramView(CorrelogramView):
         if self.full_service is not None:
             full = sum(s.startswith('F') for s in self._cell_states.values())
             status = (
-                f'Full {full}/{len(self._cell_states)}; white=sampled, dimmer=full; '
+                f'Full {full}/{len(self._cell_states)}; pale blue=sampled, normal=full; '
                 f'normalized pair counts; {self.grid_mode} grid | {self.full_service.message} | {status}'
             )
         if self.exclusion_correlograms is not None:
@@ -628,12 +691,12 @@ class SampledCorrelogramView(CorrelogramView):
         self._update_exclusion()
 
     def toggle_auto_exclusion(self, checked):
-        """Exclude near-zero pairs from sampled autocorrelograms."""
+        """Exclude near-zero pairs from autocorrelograms (sampled or full)."""
         self.exclude_auto = bool(checked)
         self._update_exclusion()
 
     def toggle_cross_exclusion(self, checked):
-        """Exclude near-zero pairs from sampled cross-correlograms."""
+        """Exclude near-zero pairs from cross-correlograms (sampled or full)."""
         self.exclude_cross = bool(checked)
         self._update_exclusion()
 
@@ -645,7 +708,7 @@ class SampledCorrelogramView(CorrelogramView):
                 self.toggle_full_acg_duplicates, checkable=True, checked=self.deduplicate_full_acg
             )
             self.actions.add(self.use_prepared_grid)
-            self.actions.add(self.set_full_brightness, prompt=True)
+            self.actions.add(self.set_sampled_tint, prompt=True)
             self.dock.visibilityChanged.connect(self._full_visibility)
             connect(self._close_full, event='close_view', sender=self)
             connect(self._close_full, event='closed', sender=gui)
