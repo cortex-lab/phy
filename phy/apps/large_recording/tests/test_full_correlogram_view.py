@@ -74,6 +74,8 @@ def test_prepared_first_barrier_never_draws_sampled_or_old_selection(qtbot, tmp_
         assert view.full_visual.n_vertices == 0
         assert view.correlogram_visual.n_vertices == 0
         assert view.text_visual.n_vertices == 0
+        view.set_sampled_tint(60)
+        assert view.full_visual.n_vertices == 0
         service.results = {(2, 2): {'status': 'full', 'counts': np.ones(501, dtype=np.int64)}}
         service.fast_pending = False
         service.changed.emit()

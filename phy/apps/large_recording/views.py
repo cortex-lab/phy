@@ -388,6 +388,8 @@ class SampledCorrelogramView(CorrelogramView):
             # First let the worker distinguish prepared hits from real demand.
             # Clear previous geometry/labels together: old membership counts must
             # never be displayed beneath the new selection's identifiers.
+            self._legacy_color_batch = []
+            self._centered_batch = []
             for visual in (
                 self.correlogram_visual,
                 self.line_visual,
