@@ -22,9 +22,30 @@ import numpy as np
 def run(package, baseline_revision, output, repeats, dedup=False):
     from phy.apps.large_recording import correlogram_engine
     from phy.apps.large_recording.live_summaries import LiveSummaryEngine
+    from phy.apps.large_recording.source import hash_file
 
     if output.exists():
         raise ValueError('Use a fresh report path.')
+    directory = Path(correlogram_engine.__file__).parent
+    files = [Path(__file__)] + [
+        directory / name
+        for name in (
+            'correlogram_engine.py',
+            'correlogram_evidence.py',
+            'correlogram_store.py',
+            'correlogram_projection.py',
+            'correlograms.py',
+            'live_summaries.py',
+            'source.py',
+            'history_memory.py',
+            '_immutable.py',
+        )
+    ]
+    from phy.apps.large_recording.correlograms import _native
+
+    if _native is not None:
+        files.append(Path(_native.__file__))
+    pins = {str(p): hash_file(p) for p in files}
     manifest_path = package / '_phy_curation_manifest.json'
     manifest_bytes = manifest_path.read_bytes()
     manifest = json.loads(manifest_bytes)
@@ -141,6 +162,7 @@ def run(package, baseline_revision, output, repeats, dedup=False):
                 q['counts_sha256'] for q in compared[1]
             ]
     assert manifest_path.read_bytes() == manifest_bytes
+    assert pins == {str(p): hash_file(p) for p in files}, 'Source changed during benchmark'
     report = {
         'scope': '16 edited memberships, 136 cells; four exclusion policies; counting only, no GUI; finite Carl AIND engineering copy, not full B01',
         'baseline_revision': baseline_revision,
@@ -150,6 +172,8 @@ def run(package, baseline_revision, output, repeats, dedup=False):
         'split_threshold': threshold,
         'runs': runs,
         'manifest_sha256': hashlib.sha256(manifest_bytes).hexdigest(),
+        'pins': pins,
+        'pins_unchanged': True,
     }
     output.write_text(json.dumps(report, indent=2) + '\n')
 
