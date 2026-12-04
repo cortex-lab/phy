@@ -318,7 +318,11 @@ class PairAccumulator:
             if (
                 _native is not None
                 and self.grid.denominator <= MAX_INT
-                and (self.near_counts is None or prepared is not None)
+                and (
+                    self.near_counts is None
+                    or prepared is not None
+                    or getattr(self, '_separate_near', False)
+                )
             ):
                 if prepared is not None:
                     examined, kept, dedup = _native._prepared_sweep(
@@ -339,6 +343,25 @@ class PairAccumulator:
                         self.exclude_auto,
                         self.exclude_cross,
                     )
+                    if getattr(self, '_separate_near', False):
+                        # An older installed extension still provides the exact
+                        # ordinary sweep. Its short-radius second pass preserves
+                        # fast demand after git pull, without a required rebuild.
+                        _check_cancel(cancel)
+                        _native.sweep(
+                            piece_times,
+                            piece_clusters,
+                            self.lookup,
+                            self.near_counts,
+                            owned,
+                            self.grid.near_radius,
+                            self.grid.numerator,
+                            self.grid.denominator,
+                            0,
+                            False,
+                            False,
+                        )
+                        self.kernel_calls += 1
                 _check_cancel(cancel)
                 self.examined += examined
                 self.kept += kept
@@ -424,6 +447,7 @@ class _RawNearAccumulator(PairAccumulator):
             raise ValueError('Raw/near products require unexcluded counting.')
         self._enable_near()
         factory = getattr(_native, '_prepare_raw_near', None)
+        self._separate_near = _native is not None and factory is None
         self._prepared = (
             factory(
                 self.lookup,

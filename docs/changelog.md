@@ -13,6 +13,10 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Keep demand counting fast with an older installed native extension after a
+  source update, using a bounded short-radius native pass when the newer fused
+  binding is unavailable. The NumPy fallback remains exact.
+
 - Merge authenticated timestamp chunks with bounded array sorting for ordinary
   selections, preserving equal-timestamp source order and keeping the heap path
   for small chunks or many source roots.

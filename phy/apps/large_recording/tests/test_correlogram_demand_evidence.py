@@ -313,3 +313,67 @@ def test_cancel_after_demand_cannot_commit_evidence(tmp_path):
         with pytest.raises(CancelledError):
             engine.resolve(expressions, dedup=False, cancel=lambda: cancelled, deliver=deliver)
         assert not engine.evidence and not engine.results
+
+
+@pytest.mark.parametrize('width', [0.0002, 0.00025, 0.00017])
+def test_older_native_extension_keeps_raw_near_fast_path(width, monkeypatch):
+    from types import SimpleNamespace
+
+    from phy.apps.large_recording import correlograms
+
+    native = correlograms._native
+    if native is None:
+        pytest.skip('Optional native sweep unavailable')
+    calls = []
+
+    def sweep(*args):
+        calls.append(args[5])
+        return native.sweep(*args)
+
+    # Simulate git pull with an existing compiled extension lacking new methods.
+    monkeypatch.setattr(correlograms, '_native', SimpleNamespace(sweep=sweep))
+    grid = correlograms.CorrelogramGrid(30000, width)
+    ticks = np.array([0, 0, 2, 3, 8, 9, 10, 11, 1500, 1501], dtype=np.int64)
+    labels = np.resize([0, 1, 0], len(ticks)).astype(np.int64)
+    pairs = [(0, 0), (0, 1), (1, 1)]
+    acc = correlograms._RawNearAccumulator(grid, pairs, batch_size=3)
+    assert acc._prepared is None and acc._separate_near
+    for start in range(0, len(ticks), 3):
+        acc.feed(ticks[start : start + 3], labels[start : start + 3])
+    assert calls == [value for _ in range(4) for value in (grid.max_lag, grid.near_radius)]
+    from phy.apps.large_recording.correlogram_evidence import CellEvidence
+
+    direct = correlograms.PairAccumulator(grid, pairs, exclude_auto=True, exclude_cross=True)
+    direct.feed(ticks, labels)
+    for a, b in pairs:
+        product = CellEvidence(acc.pair(a, b), acc.near_pair(a, b), radius=9)
+        np.testing.assert_array_equal(product.project(grid, True, 9)[0], direct.pair(a, b))
+
+
+def test_older_native_cancel_between_products_cannot_publish(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from phy.apps.large_recording import correlograms
+
+    native = correlograms._native
+    if native is None:
+        pytest.skip('Optional native sweep unavailable')
+    cancelled, calls = False, []
+
+    def sweep(*args):
+        nonlocal cancelled
+        calls.append(args[5])
+        result = native.sweep(*args)
+        cancelled = True
+        return result
+
+    monkeypatch.setattr(correlograms, '_native', SimpleNamespace(sweep=sweep))
+    _, package = make_package(tmp_path)
+    with LiveSummaryEngine(package, batch_size=2) as reader:
+        engine = CorrelogramEngine(reader)
+        with pytest.raises(CancelledError):
+            engine.resolve(
+                {0: {'kind': 'source', 'unit': 0}}, dedup=False, cancel=lambda: cancelled
+            )
+        assert len(calls) == 1
+        assert not engine.evidence and not engine.results
