@@ -359,17 +359,13 @@ Other cells keep computing. Units ending at similar times can still finish
 together. Original-source fallback requires its complete authenticated sweep.
 A later integrity failure revokes any earlier results from that request.
 
-**Toggle full acg duplicates** starts disabled. Enabling it removes spikes within 0.3 ms
-by descending absolute source amplitude, using complete chained components and
-earlier spikes to break ties. It applies to full ACGs only; full CCGs remain raw.
-It changes diagnostic counts without changing assignments or exports. The
-separate auto/cross exclusion controls below remove pair contributions rather
-than spikes and also apply to full requests.
+Full ACGs always display raw counts. The auto/cross exclusion controls below
+remove near-zero pair contributions; they do not remove spikes. Deduplicated
+records remain available to analysis and export, without a separate view toggle.
 
 Authenticated prepared cells can be read without the original source. Missing
 cells and supported edits can use an attached exact-timestamp summary store;
-otherwise they require the unchanged original source. Missing amplitudes can
-make deduplicated ACGs unavailable while raw counts remain possible. Unsupported
+otherwise they require the unchanged original source. Unsupported
 membership predicates, missing source evidence or exceeded resource budgets
 report unavailable rather than an approximate full result. Older packages do
 not acquire prepared correlograms automatically; use the builder explicitly.
@@ -1062,22 +1058,21 @@ value per spike. Arbitrary histories are not guaranteed to fit the default cap.
 Existing history and acceleration-store versions remain readable without
 rewriting their original files.
 
-Parent restoration resolves exact recorded partitions and assigns fresh cluster
-IDs. Preparation retains or rescues evidence for nonempty historical parents;
-restoration rejects missing required evidence before changing assignments. Restored memberships start
-unreviewed with producer metrics, source-unit IDs and custom metadata cleared;
-old labels are not automatically reinstated. Undo/Redo and saved checkpoints
-retain the restoration's membership identity.
+Parent restoration expands all recorded merge levels and follows certified earlier
+routes automatically. Exact historical memberships recover their original IDs and
+available recorded labels, metrics, and applicable review state. Changed components
+receive fresh IDs and start unlabelled. Preparation retains or rescues evidence for
+nonempty historical parents; missing required evidence rejects restoration before
+assignments change. Undo/Redo and saved checkpoints preserve the result.
 
-Each later `--keep-parent-history` output accumulates all available historical
-merge partitions, including earlier rounds, in a self-contained catalog. Earlier
-folders can be removed once the new output has been verified; later preparation
-and restoration do not look them up. Normal restoration exposes immediate parents
-one level at a time; the explicit recursive option and certified earlier-partition
-choice are described in [Restoring parents](clustering.md#restore-a-merged-units-parents).
+Each `--keep-parent-history` output accumulates available partitions and identity
+snapshots across rounds in a self-contained catalog. Earlier folders can be removed
+after verification; later preparation and restoration do not look them up. Older
+catalogs lacking historical metadata remain readable, but cannot supply attributes
+that were never recorded. See [Restoring parents](clustering.md#restore-a-merged-units-parents).
 Neither equal sample counts nor selected evidence certify an earlier partition.
-Uncertified predicate cuts require explicit export with retained history and fresh
-preparation before additional equivalences can be offered.
+Uncertified predicate cuts may require export with retained history and fresh
+preparation before complete membership equivalences can be established.
 
 Legacy ancestry that was never retained cannot be invented. Before deleting
 available older folders, explicitly migrate a verified chain into a **new** full

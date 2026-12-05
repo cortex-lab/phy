@@ -1204,6 +1204,15 @@ Add a dock widget to the main window.
 
 ---
 
+#### GUI.changeEvent
+
+
+**`GUI.changeEvent(self, e)`**
+
+changeEvent(self, a0: Optional[QEvent])
+
+---
+
 #### GUI.closeEvent
 
 
@@ -1292,6 +1301,15 @@ Lock the status bar.
 **`GUI.remove_menu(self, name)`**
 
 Remove a menu.
+
+---
+
+#### GUI.resizeEvent
+
+
+**`GUI.resizeEvent(self, e)`**
+
+resizeEvent(self, a0: Optional[QResizeEvent])
 
 ---
 
@@ -7287,12 +7305,13 @@ All changes are lost.
 #### Clustering.restore_partition
 
 
-**`Clustering.restore_partition(self, target, groups, *, new_cluster_ids=None)`**
+**`Clustering.restore_partition(self, target, groups, *, new_cluster_ids=None, historical_metadata=None)`**
 
-Restore an exact whole-unit partition into fresh, undoable clusters.
+Restore an exact whole-unit partition as one undoable action.
 
-``groups`` maps historical parent IDs to sorted spike rows. Historical
-IDs identify provenance only; they are never revived as live IDs.
+``groups`` maps historical parent IDs to sorted spike rows. The default
+allocates fresh IDs. A validated identity planner may supply historical
+metadata and explicit inactive IDs to revive certified memberships.
 Validation and assignment touch only this unit's rows.
 
 ---
@@ -10430,6 +10449,15 @@ Reset the wizard.
 **`Supervisor.restore_earlier_parents(self, target, origin_node, **kwargs)`**
 
 Apply an explicit exact earlier partition without changing normal parents.
+
+---
+
+#### Supervisor.restore_original_parents
+
+
+**`Supervisor.restore_original_parents(self, target=None)`**
+
+Restore all certified original components in one undoable Merge workspace.
 
 ---
 

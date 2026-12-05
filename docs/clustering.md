@@ -237,92 +237,51 @@ You can undo and redo clustering actions (merge, split, move, label) with the **
 ## Restore a merged unit's parents
 
 Select a merged unit and choose **Restore parents in Merge Mode** from its
-Cluster View context menu or the View menu. Phy restores its immediate recorded
-parents as real clusters and stages them in the existing Merge workspace.
-For example, merge `1 + 2 → 100`, then `100 + 3 → 101`: restoring `101`
-stages the equivalents of `100` and `3`. Restore the child corresponding to `100`
-again to expose `1` and `2`, one merge level per action. This
-works after intervening curation actions and after saving and reopening the same
-dataset. Later unrelated merges, labels and review decisions are preserved.
+Cluster View context menu or the View menu. One action restores all recorded
+merge levels and stages the components in Merge View. For example,
+`1 + 2 → 100`, then `100 + 3 → 101`: restoring `101` stages `1`, `2`, and `3`.
+The context menu shows a disabled **No recorded parents** for units without
+recorded merge ancestry. Restoration preserves unrelated later edits.
 
-Restored clusters receive fresh IDs. The Merge table's parent-origin column
-shows their historical IDs, and their comparison colors are retained where known.
-New memberships start unclassified; the merged unit's quality or custom labels
-are not silently copied to every parent. Historical SLAY decisions remain
-recorded and show that their accepted result was subsequently restored. When
-the complete accepted membership is merged again, the suggestion returns to its
-accepted status. Adding further membership shows accepted-modified; partial
-reassembly remains historical. Previously modified acceptances retain their
-recorded scope and are not silently reinterpreted.
+Phy automatically follows the oldest certified earlier merge routes, including
+alternative routes inside nested components. It stops at genuine splits unless
+an exact earlier whole-unit identity is certified. A known merge with missing
+or inconsistent descendants rejects the entire action before changing assignments.
+Matching samples or counts never proves equality over the complete recording.
+
+An unchanged historical component returns with its original ID, recorded labels,
+producer metrics, and applicable SLAY review state. Review decisions remain
+recorded; their live applicability is recomputed from their original membership
+scope. Changed components receive fresh IDs, start unlabelled, and show **was N**
+in the parent-origin column. The merged unit's labels are not copied to its parents.
+An original ID already occupied by another live unit causes an atomic rejection.
+
+New histories retain metadata snapshots alongside certified membership. Older
+histories can restore exact IDs when their membership is certified, but attributes
+that were never saved cannot be recovered. Phy leaves those attributes unavailable
+rather than inferring them from another unit. Existing saved restoration events
+keep their original fresh-ID and metadata behaviour; the new command writes a
+new event version that requires an updated client.
 
 Compare the parents, add further Similarity candidates, and press `G` to merge
-the chosen combination. To leave a parent separate, click its Merge row and
-use **Exclude current row**. Right-click still transfers a row to Similarity and
-leaves it selected; `G` includes selected Similarity rows as well as staged rows.
-The Merge status shows the total that will be merged.
+the chosen combination. To leave a parent separate, click its Merge row and use
+**Exclude current row**. Right-click transfers a row to Similarity and leaves it
+selected; `G` includes selected Similarity rows as well as staged rows.
 
-Restoration is one new undoable action. Undo reverses the restoration without
-reversing earlier unrelated work; Redo restores its Merge workspace. Pressing
-`V`, cancelling, or closing Merge View leaves the restored clusters intact and
-returns to Normal mode. Normal-mode splitting and quality/label tools remain
-available there. Saving stores the actual curation; transient Merge staging is
-not automatically reopened.
+Restoration is one undoable action. Undo restores the merged unit and its
+metadata; Redo restores the components and their Merge workspace. Pressing `V`,
+cancelling, or closing Merge View leaves restored clusters intact and returns to
+Normal mode. Saving stores the curation; transient staging is not reopened.
+To inspect parents, restore them in the real views and then Undo.
 
-Exact recorded ancestry is required. Earlier ordinary merges without lineage,
-changed or corrupt partitions, and bounded parents without retained evidence
-are unavailable with an explanation. The explicit Supervisor API
-`restore_parents_recursive(target)` retains the option to expand all recorded
-merge levels at once, stopping at genuine split boundaries or unknown ancestry. A known
-merge with missing or inconsistent descendants rejects the entire restore before
-changing assignments. Editable restoration is not limited to the read-only
-comparison's 16-parent limit; every restored component appears in Merge View.
-Historical IDs are labels, while fresh live IDs preserve unambiguous history.
+Ordinary datasets save recorded partitions and available identity snapshots in
+`_phy_merge_parents.npz`; keep it with the dataset. Earlier merges without saved
+lineage remain unavailable. Bounded datasets use the validated curation journal
+and require retained evidence for every restored component. Restoration has no
+16-parent comparison limit and never substitutes retained evidence for complete
+source membership.
 
-Bounded restoration records an exact operation for full-source replay, including
-parents formed by earlier source-amplitude splits. It never substitutes sampled
-spike membership for full-recording membership. Save/reopen within the same
-bounded package retains this history. Use
-[`apply-curation --keep-parent-history`](long-recordings.md#retaining-parents-for-the-next-round)
-and inherit it during preparation to retain all available levels across rounds.
-Earlier folders are not needed by the resulting self-contained output. Legacy
-unknown ancestry stays unknown; older clients cannot read new restoration events,
-while existing events retain their original meaning on reopen and replay.
-
-An earlier equivalent partition is an explicit choice, separate from normal
-immediate-parent restoration. For example, reassembling the membership of an old
-`A + B` merge through a new `X + Y` merge leaves `X` and `Y` as the normal parents.
-Choose **Restore earlier parents…** to select a certified alternative
-partition and restore its immediate parents as one undoable action.
-**Restore ancestor components in Merge Mode** explicitly expands nested merge levels. Equality must be certified by exact
-source membership (or a bounded structural proof from complete recorded
-partitions), never by matching sample counts or retained evidence. A new predicate
-cut without such proof has no earlier-partition choice: export with retained
-history and prepare again to certify its refined membership offline.
-
-## Inspect a merged unit's parents
-
-Right-click a merged unit in Cluster View and choose **Inspect parents (read-only)**. A dark,
-read-only workspace inside the main window compares its immediate parents.
-A parent table uses white IDs and counts with colored swatches; the same colors
-identify each parent in the correlogram, waveform, amplitude, and feature plots.
-New merges preserve the colors used before merging when that information is
-available. Earlier merges use a consistent fallback palette.
-
-Available plots depend on the dataset's stored evidence. Click **Back**, press
-**Esc**, or select another cluster to restore the curation workspace. Editing
-shortcuts are disabled during inspection. Inspection does not change assignments,
-labels, review decisions, or undo history.
-
-Ordinary datasets record exact parent membership for merges made with this
-version, including after splits, and save it in `_phy_merge_parents.npz`.
-Keep that file with the dataset. Earlier merges without recorded lineage cannot
-be reconstructed reliably and have **Show parents** disabled. Bounded datasets
-recover the exact retained parent groups from their saved curation journal,
-without scanning the original recording.
-
-The comparison supports up to 16 immediate parents. It follows the existing
-per-view spike budgets; ordinary correlograms can be sampled. Bounded plots show
-retained-window evidence, with full counts shown separately when known.
-Split-derived full counts may be unavailable. When raw/stored waveforms are
-unavailable, explicitly labeled template traces show up to 100 templates per
-parent. This command inspects parents; it does not undo the merge.
+Use [`apply-curation --keep-parent-history`](long-recordings.md#retaining-parents-for-the-next-round)
+and inherit it during preparation to preserve available ancestry and identity
+snapshots across rounds. The resulting output is self-contained; earlier folders
+are not needed. Keep older folders until you have verified the new output.
