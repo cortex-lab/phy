@@ -145,7 +145,20 @@ def validate_rounds(catalog, memberships, atom_memberships):
                 parts = nodes[origin]['parts']
                 if parts is None:
                     raise ValueError('History restore origin has no merge partition.')
-                if event.get('recursive', event['version'] == 4):
+                if event['version'] == 7:
+                    parts = [resolve(r, ordinal) for r in event['parent_nodes']]
+                    covered = set()
+                    for unit, reused, ref in zip(
+                        event['children'], event['reused'], parts, strict=True
+                    ):
+                        if covered.intersection(memberships[ref]):
+                            raise ValueError('Historical restore components overlap.')
+                        covered.update(memberships[ref])
+                        if reused and unit != nodes[ref]['unit']:
+                            raise ValueError('Historical restore identity mismatch.')
+                    if covered != memberships[target]:
+                        raise ValueError('Historical restore components do not partition target.')
+                elif event.get('recursive', event['version'] == 4):
                     pending, parts = list(reversed(parts)), []
                     while pending:
                         ref = pending.pop()

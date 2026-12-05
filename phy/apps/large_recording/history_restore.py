@@ -104,7 +104,14 @@ def alternatives(catalog, expression):
                     ),
                 }
             )
-    return sorted(result, key=lambda a: (rounds[a['round']], a['node']))
+    return sorted(
+        result,
+        key=lambda a: (
+            rounds[a['round']],
+            catalog['nodes'][a['node']].get('birth_event', -1),
+            a['node'],
+        ),
+    )
 
 
 def archived_nodes(catalog):
@@ -144,7 +151,19 @@ def archived_nodes(catalog):
         pieces.sort(key=hash_json)
         expression = pieces[0] if len(pieces) == 1 else {'kind': 'union', 'parts': pieces}
         parts = None if record['parts'] is None else tuple(built[p] for p in record['parts'])
-        built[ref] = Node(record['unit'], record['index'], parts, expression, record['count'])
+        built[ref] = Node(
+            record['unit'],
+            record['index'],
+            parts,
+            expression,
+            record['count'],
+            record.get('metadata'),
+            record.get(
+                'reusable',
+                not isinstance(record.get('origin_reference'), dict)
+                or record['origin_reference'].get('kind') != 'threshold_split',
+            ),
+        )
     return built
 
 

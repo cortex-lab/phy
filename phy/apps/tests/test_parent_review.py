@@ -10,6 +10,7 @@ from phylib.utils import Bunch, emit
 from phy.apps._parent_review import ParentLineage, ParentProviders
 from phy.apps.large_recording.tests.test_adapter import make_controller
 from phy.apps.tests.test_base import MyControllerFull, _mock_controller
+from phy.cluster._utils import ClusterMeta
 from phy.cluster.clustering import Clustering
 from phy.cluster.views import AmplitudeView, CorrelogramView, FeatureView, WaveformView
 
@@ -17,7 +18,9 @@ from phy.cluster.views import AmplitudeView, CorrelogramView, FeatureView, Wavef
 def lineage_controller(path, assignments):
     return SimpleNamespace(
         dir_path=path,
-        supervisor=SimpleNamespace(clustering=Clustering(np.asarray(assignments))),
+        supervisor=SimpleNamespace(
+            clustering=Clustering(np.asarray(assignments)), cluster_meta=ClusterMeta()
+        ),
         model=SimpleNamespace(spike_times=np.arange(len(assignments))),
     )
 
@@ -900,4 +903,73 @@ def test_parent_review_can_reopen_after_canceled_dirty_main_close(qtbot, tempdir
         with monkeypatch.context() as patcher:
             patcher.setattr('phy.apps.base._prompt_save', lambda: 'close')
             gui.close()
+        controller.close()
+
+
+def test_original_identity_snapshots_survive_ordinary_reopen(tmp_path):
+    controller = lineage_controller(tmp_path, [0, 0, 1, 1, 2, 2])
+    supervisor = controller.supervisor
+    supervisor.cluster_meta.add_field('group')
+    supervisor.cluster_meta.set('group', [0], 'good')
+    lineage = ParentLineage(controller)
+    try:
+        emit('before_merge', supervisor, (0, 1))
+        first = supervisor.clustering.merge([0, 1]).added[0]
+        emit('before_merge', supervisor, (first, 2))
+        target = supervisor.clustering.merge([first, 2]).added[0]
+        emit('curation_saved', supervisor)
+        assignments = supervisor.clustering.spike_clusters.copy()
+    finally:
+        lineage.close()
+    reopened = ParentLineage(lineage_controller(tmp_path, assignments))
+    try:
+        groups, children, metadata = reopened.original_partition(target)
+        assert set(groups) == {0, 1, 2}
+        assert set(children) == {0, 1, 2}
+        assert metadata['group'][0] == 'good'
+    finally:
+        reopened.close()
+
+
+def test_single_parent_restore_menu_uses_cheap_availability(tempdir, qtbot, monkeypatch):
+    from PyQt5.QtGui import QContextMenuEvent
+
+    from phy.gui.qt import QMenu
+
+    controller = _mock_controller(tempdir, MyControllerFull)
+    gui = controller.create_gui(do_prompt_save=False)
+    gui.show()
+    qtbot.addWidget(gui)
+    try:
+        supervisor = controller.supervisor
+        target = supervisor.merge([0, 1]).added[0]
+        supervisor.block()
+        menus = []
+        monkeypatch.setattr(
+            QMenu,
+            'exec_',
+            lambda menu, *args: menus.append([(a.text(), a.isEnabled()) for a in menu.actions()]),
+        )
+        monkeypatch.setattr(
+            controller.parent_inspection.lineage,
+            'parents',
+            lambda *args, **kwargs: pytest.fail('Menu must not certify partitions'),
+        )
+        table = supervisor.cluster_view
+        for unit in (target, 2):
+            index = table._proxy_index_for_id(unit)
+            pos = table.table_view.visualRect(index).center()
+            event = QContextMenuEvent(QContextMenuEvent.Mouse, pos)
+            assert controller.parent_inspection._context_menu.eventFilter(
+                table.table_view.viewport(), event
+            )
+        assert menus == [
+            [('Restore parents in Merge Mode', True)],
+            [('No recorded parents', False)],
+        ]
+        assert gui.view_actions.get('show_parents') is None
+        assert gui.view_actions.get('restore_parents_recursive') is None
+        assert gui.view_actions.get('restore_earlier_parents') is None
+    finally:
+        gui.close()
         controller.close()

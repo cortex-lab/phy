@@ -642,6 +642,38 @@ class BoundedSupervisor(Supervisor):
         return self.restore_parents(target, origin_node=origin_node, **kwargs)
 
     @semantic_command
+    def restore_original_parents(self, target=None):
+        """Restore certified full-recording identities and their recorded metadata."""
+        self._require_capability('merge')
+        if target is None:
+            if len(self.selected) != 1:
+                raise ValueError('Select one current merged unit to restore its parents.')
+            target = self.selected[0]
+        _, groups = self.session.restore_parent_groups(int(target), original=True)
+        if any(not len(rows) for rows in groups.values()):
+            raise ValueError(
+                'Every complete parent requires retained evidence before restoration.'
+            )
+        event = self.session.preflight_restore_original_parents(
+            int(target), allocator=self.clustering.new_cluster_id()
+        )
+        colors = self.parent_lineage.colors(target, groups) if self.parent_lineage else None
+        with self.policy.command(), self._parent_restore_transaction(int(target)):
+            out = self._restore_parent_partition(
+                int(target),
+                groups,
+                colors,
+                event['children'],
+                {
+                    f: {int(u): v for u, v in values.items()}
+                    for f, values in event['metadata'].items()
+                },
+            )
+            self.session._append(event)
+        self._capture()
+        return out
+
+    @semantic_command
     def restore_parents(
         self,
         target=None,

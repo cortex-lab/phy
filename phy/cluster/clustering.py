@@ -408,11 +408,12 @@ class Clustering:
         emit('cluster', self, up)
         return up
 
-    def restore_partition(self, target, groups, *, new_cluster_ids=None):
-        """Restore an exact whole-unit partition into fresh, undoable clusters.
+    def restore_partition(self, target, groups, *, new_cluster_ids=None, historical_metadata=None):
+        """Restore an exact whole-unit partition as one undoable action.
 
-        ``groups`` maps historical parent IDs to sorted spike rows. Historical
-        IDs identify provenance only; they are never revived as live IDs.
+        ``groups`` maps historical parent IDs to sorted spike rows. The default
+        allocates fresh IDs. A validated identity planner may supply historical
+        metadata and explicit inactive IDs to revive certified memberships.
         Validation and assignment touch only this unit's rows.
         """
         target = int(target)
@@ -457,7 +458,9 @@ class Clustering:
                 for c in children
             )
             or len(set(children)) != len(children)
-            or min(children) < self.new_cluster_id()
+            or (historical_metadata is None and min(children) < self.new_cluster_id())
+            or any(child in self._spikes_per_cluster for child in children)
+            or min(children) < 0
             or max(children) > np.iinfo(np.int32).max
         ):
             raise ValueError(
@@ -469,11 +472,12 @@ class Clustering:
         )[order]
         up = self._do_assign(rows, labels)
         origins = dict(zip(children, parents))
-        self._restored_partitions[tuple(sorted(children))] = (target, origins)
+        self._restored_partitions[tuple(sorted(children))] = (target, origins, historical_metadata)
         up.description = 'restore_parents'
         up.parent_restore_target = target
         up.parent_restore_origins = origins
         up.clear_metadata = True
+        up.restored_metadata = historical_metadata
         undo_state = emit('request_undo_state', self, up)
         self._undo_stack.add((rows, labels, undo_state))
         emit('cluster', self, up)
@@ -645,7 +649,7 @@ class Clustering:
         restored = self._restored_partitions.get(tuple(sorted(up.added)))
         if restored is not None:
             up.description = 'restore_parents'
-            up.parent_restore_target, up.parent_restore_origins = restored
+            up.parent_restore_target, up.parent_restore_origins, up.restored_metadata = restored
             up.clear_metadata = True
 
         emit('cluster', self, up)

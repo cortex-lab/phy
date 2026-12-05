@@ -1005,6 +1005,15 @@ class Supervisor:
                             self.cluster_meta.set(
                                 field, [unit], before[unit].get(field, default), add_to_stack=False
                             )
+            elif up.get('restored_metadata') is not None:
+                restored = up.restored_metadata
+                for field in set(self.cluster_meta.fields) | set(restored):
+                    if field not in self.cluster_meta.fields:
+                        self.cluster_meta.add_field(field)
+                    for unit in up.added:
+                        self.cluster_meta.set(
+                            field, [unit], restored.get(field, {}).get(unit), add_to_stack=False
+                        )
             elif up.get('clear_metadata'):
                 for field in self.cluster_meta.fields:
                     self.cluster_meta.set(field, up.added, None, add_to_stack=False)
@@ -2487,6 +2496,7 @@ class Supervisor:
             raise ValueError('Choose a current merged unit.')
         spc, cluster_ids = dict(clustering._spikes_per_cluster), clustering._cluster_ids.copy()
         restored = dict(clustering._restored_partitions)
+        allocator = clustering._new_cluster_id
         metadata = deepcopy(self.cluster_meta._data)
         histories = (clustering._undo_stack, self._global_history)
         history_states = [(list(h._history), h._index) for h in histories]
@@ -2513,6 +2523,7 @@ class Supervisor:
             clustering._spike_clusters[rows] = target
             clustering._spikes_per_cluster, clustering._cluster_ids = spc, cluster_ids
             clustering._restored_partitions = restored
+            clustering._new_cluster_id = allocator
             self.cluster_meta._data = metadata
             for history, (items, index) in zip(histories, history_states):
                 history._history, history._index = items, index
@@ -2537,6 +2548,22 @@ class Supervisor:
                 )
                 self._update_save_feedback()
             raise
+
+    def restore_original_parents(self, target=None):
+        """Restore all certified original components in one undoable Merge workspace."""
+        self._settle_selection()
+        if self.selection.state.is_merge_mode:
+            raise ValueError('Leave Merge mode before restoring another unit.')
+        if target is None:
+            if len(self.selected) != 1:
+                raise ValueError('Select one merged unit to restore its parents.')
+            target = self.selected[0]
+        if self.parent_lineage is None:
+            raise ValueError('Merge-parent lineage is unavailable.')
+        groups, children, metadata = self.parent_lineage.original_partition(int(target))
+        colors = self.parent_lineage.colors(target, groups)
+        with self._parent_restore_transaction(target):
+            return self._restore_parent_partition(target, groups, colors, children, metadata)
 
     def restore_parents_recursive(self, target=None, **kwargs):
         """Explicitly flatten the recorded ancestry in one undoable action."""
@@ -2604,11 +2631,18 @@ class Supervisor:
         with self._parent_restore_transaction(target):
             return self._restore_parent_partition(target, groups, colors, new_cluster_ids)
 
-    def _restore_parent_partition(self, target, groups, colors, new_cluster_ids):
+    def _restore_parent_partition(
+        self, target, groups, colors, new_cluster_ids, historical_metadata=None
+    ):
         selection_before = self.selection.snapshot()
         workflow_before = self._workflow_context() if self.gui is not None else {}
-        out = self.clustering.restore_partition(target, groups, new_cluster_ids=new_cluster_ids)
-        self.parent_origins.update(out.parent_restore_origins)
+        out = self.clustering.restore_partition(
+            target,
+            groups,
+            new_cluster_ids=new_cluster_ids,
+            historical_metadata=historical_metadata,
+        )
+        self.parent_origins.update({c: p for c, p in out.parent_restore_origins.items() if c != p})
         ordered = tuple(out.parent_restore_origins)
         bindings = {
             child: colors[parent]

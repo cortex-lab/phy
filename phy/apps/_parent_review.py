@@ -6,6 +6,7 @@ import logging
 import os
 import tempfile
 from contextlib import suppress
+from copy import deepcopy
 from pathlib import Path
 from types import MappingProxyType
 from zipfile import BadZipFile
@@ -47,6 +48,8 @@ class ParentLineage:
     def __init__(self, controller):
         self.controller = controller
         self.records = {}
+        self.identities = {}
+        self._initial_ids = set(controller.supervisor.clustering.cluster_ids)
         self.known_merges = set()
         self.color_records = {}
         self.origins = {}
@@ -75,6 +78,16 @@ class ParentLineage:
         # This explicit observer runs before clustering/table callbacks can reset
         # the source selection. Unselected explicit parents get unused slots.
         self._pending_colors = None
+        if not hasattr(self.controller, 'bounded_session'):
+            for parent in parents:
+                self.identities[int(parent)] = {
+                    'rows': sender.clustering.spikes_per_cluster[parent],
+                    'metadata': {
+                        f: deepcopy(sender.cluster_meta.get(f, parent))
+                        for f in sender.cluster_meta.fields
+                    },
+                    'reusable': parent in self._initial_ids,
+                }
         if len(parents) > 16:
             return  # Display limits must never restrict otherwise valid curation.
         selected = getattr(sender, 'selection_color_indices', {})
@@ -96,7 +109,8 @@ class ParentLineage:
         if up.description == 'restore_parents' and up.history != 'undo':
             self.restorations[int(up.parent_restore_target)] = list(up.parent_restore_origins)
             for child, parent in up.parent_restore_origins.items():
-                self.origins[int(child)] = self._historical_origin(parent)
+                if child != parent:
+                    self.origins[int(child)] = self._historical_origin(parent)
                 if parent in self.records:
                     self.records[int(child)] = self.records[parent]
                     self.known_merges.add(int(child))
@@ -225,6 +239,27 @@ class ParentLineage:
                         raise ValueError('a merge needs at least two parents')
                     records[target] = groups
                 self.records = records
+                if 'identity_metadata' in data:
+                    snapshots = json.loads(str(data['identity_metadata']))
+                    for unit, snapshot in snapshots.items():
+                        rows = data[snapshot.get('rows_key', f'i_{unit}')]
+                        if (
+                            rows.dtype.kind not in 'iu'
+                            or rows.ndim != 1
+                            or not len(rows)
+                            or rows[0] < 0
+                            or rows[-1] >= len(self.controller.model.spike_times)
+                            or np.any(rows[1:] <= rows[:-1])
+                            or not isinstance(snapshot['metadata'], dict)
+                            or type(snapshot['reusable']) is not bool
+                        ):
+                            raise ValueError('Invalid historical identity snapshot.')
+                        rows.flags.writeable = False
+                        self.identities[int(unit)] = {
+                            'metadata': snapshot['metadata'],
+                            'reusable': snapshot['reusable'],
+                            'rows': rows,
+                        }
                 if 'origins' in data:
                     origins = json.loads(str(data['origins']))
                     if not isinstance(origins, dict) or any(
@@ -250,6 +285,7 @@ class ParentLineage:
         except (OSError, ValueError, KeyError, TypeError, BadZipFile) as error:
             logger.warning('Merge-parent history unavailable: %s.', error)
             self.records = {}
+            self.identities = {}
             self.origins = {}
             self.restorations = {}
 
@@ -302,6 +338,17 @@ class ParentLineage:
             for target, groups in records.items()
             for parent, ids in groups.items()
         }
+        row_names = {id(rows): name for name, rows in arrays.items()}
+        identity_metadata = {}
+        for unit, snapshot in self.identities.items():
+            name = row_names.get(id(snapshot['rows']), f'i_{unit}')
+            arrays[name] = snapshot['rows']
+            row_names[id(snapshot['rows'])] = name
+            identity_metadata[str(unit)] = {
+                'metadata': snapshot['metadata'],
+                'reusable': snapshot['reusable'],
+                'rows_key': name,
+            }
         arrays.update(
             version=np.asarray(1),
             fingerprint=np.asarray(
@@ -315,6 +362,7 @@ class ParentLineage:
                 json.dumps({t: p for t, p in self.origins.items() if t in reachable})
             ),
             restorations=np.asarray(json.dumps(self.restorations)),
+            identity_metadata=np.asarray(json.dumps(identity_metadata)),
             color_indices=np.asarray(
                 json.dumps({t: self.color_records[t] for t in records if t in self.color_records})
             ),
@@ -375,6 +423,72 @@ class ParentLineage:
             self._check_partition(groups, rows)
             pending.extend(reversed(list(groups.items())))
         return result
+
+    def original_partition(self, target):
+        """Expand exact earlier routes; only unchanged complete identities are revived."""
+        live = self.controller.supervisor.clustering.spikes_per_cluster
+        if target not in live or target not in self.records:
+            raise ValueError('No recorded parents')
+        result, visited = {}, set()
+        pending = [(target, live[target])]
+        while pending:
+            unit, rows = pending.pop()
+            if unit in visited:
+                raise ValueError('Recorded ancestry repeats an identity or contains a cycle.')
+            visited.add(unit)
+            groups = self.records.get(unit)
+            # Insertion order records merge chronology; IDs can be revived.
+            for origin, candidate in self.records.items():
+                if sum(map(len, candidate.values())) != len(rows):
+                    continue
+                try:
+                    self._check_partition(candidate, rows)
+                except ValueError:
+                    continue
+                groups = candidate
+                break
+            if groups is not None:
+                self._check_partition(groups, rows)
+                pending.extend(reversed(list(groups.items())))
+                continue
+            if unit in self.known_merges:
+                raise ValueError('Recorded merge ancestry is incomplete; no assignments changed.')
+            original = self._historical_origin(unit)
+            for identity, snapshot in self.identities.items():
+                if snapshot['reusable'] and np.array_equal(snapshot['rows'], rows):
+                    original = identity
+                    break
+            if original in result:
+                raise ValueError('Repeated original identity in restoration.')
+            result[original] = rows
+        self._check_partition(result, live[target])
+        next_id = self.controller.supervisor.clustering.new_cluster_id()
+        children, snapshots = [], []
+        for original, rows in result.items():
+            snapshot = self.identities.get(original)
+            reuse = (
+                snapshot is not None
+                and snapshot['reusable']
+                and np.array_equal(snapshot['rows'], rows)
+            )
+            # Legacy exact parent rows certify the ID even without saved attributes.
+            if snapshot is None:
+                reuse = True
+            child = original if reuse else next_id
+            if not reuse:
+                next_id += 1
+            if child in live:
+                raise ValueError('Historical restore identity is already live.')
+            children.append(child)
+            snapshots.append(snapshot['metadata'] if reuse and snapshot else {})
+        fields = set(self.controller.supervisor.cluster_meta.fields)
+        for snapshot in snapshots:
+            fields.update(snapshot)
+        metadata = {
+            f: {c: deepcopy(v.get(f)) for c, v in zip(children, snapshots, strict=True)}
+            for f in fields
+        }
+        return result, children, metadata
 
     def parents(self, target, *, recursive=False):
         target = int(target)
@@ -689,49 +803,21 @@ class ParentInspection:
                 target = int(row['id'])
                 menu = QMenu(table.table_view)
                 menu.setToolTipsVisible(True)
-                restore = menu.addAction('Restore parents in Merge Mode')
-                recursive = menu.addAction('Restore ancestor components in Merge Mode')
-                earlier = menu.addAction('Restore earlier parents…')
-                action = menu.addAction('Inspect parents (read-only)')
-                try:
-                    groups = inspection.lineage.parents(target)
-                    if any(not len(ids) for ids in groups.values()):
-                        restore.setEnabled(False)
-                        restore.setToolTip(
-                            'Every parent needs retained evidence before restoration.'
-                        )
-                    if len(groups) > 16:
-                        raise ValueError(
-                            'Parent comparison supports at most 16 immediate parents.'
-                        )
-                except ValueError as error:
-                    action.setEnabled(False)
-                    action.setToolTip(str(error))
-                    if 'groups' not in locals():
-                        restore.setEnabled(False)
-                        restore.setToolTip(str(error))
-                # Keep context-menu opening cheap. Deep expansion/equivalence
-                # proofs run only after an explicit action, with fresh validation.
-                recursive.setEnabled(restore.isEnabled())
-                recursive.setToolTip(
-                    'Expand all recorded merge levels; validate before restoration.'
+                session = getattr(inspection.controller, 'bounded_session', None)
+                node = session._runtime.active.get(target) if session is not None else None
+                available = (
+                    (node is not None and node.parts is not None)
+                    if session is not None
+                    else (target in inspection.lineage.records)
                 )
-                earlier.setEnabled(
-                    callable(
-                        getattr(
-                            inspection.controller.supervisor, 'earlier_parent_partitions', None
-                        )
+                action = menu.addAction(
+                    'Restore parents in Merge Mode' if available else 'No recorded parents'
+                )
+                action.setEnabled(available)
+                if available:
+                    action.triggered.connect(
+                        lambda checked=False: inspection.restore_parents(target)
                     )
-                )
-                earlier.setToolTip('Choose a certified recorded partition for this membership.')
-                recursive.triggered.connect(
-                    lambda checked=False: inspection.restore_parents_recursive(target)
-                )
-                earlier.triggered.connect(
-                    lambda checked=False: inspection.restore_earlier_parents(target)
-                )
-                restore.triggered.connect(lambda checked=False: inspection.restore_parents(target))
-                action.triggered.connect(lambda checked=False: inspection._try_show(target))
                 try:
                     menu.exec_(event.globalPos())
                 finally:
@@ -742,31 +828,16 @@ class ParentInspection:
         table.table_view.viewport().installEventFilter(self._context_menu)
         connect(self._on_gui_closed, event='close_accepted', sender=gui)
         gui.view_actions.add(
-            self.show_selected,
-            name='show_parents',
-            docstring='Inspect parents (read-only).',
-        )
-        gui.view_actions.add(
             self.restore_parents,
             name='restore_parents',
             docstring='Restore parents in Merge Mode.',
-        )
-        gui.view_actions.add(
-            self.restore_parents_recursive,
-            name='restore_parents_recursive',
-            docstring='Restore all recorded ancestor components in Merge Mode.',
-        )
-        gui.view_actions.add(
-            self.restore_earlier_parents,
-            name='restore_earlier_parents',
-            docstring='Choose certified earlier merge parents.',
         )
 
     def restore_parents(self, target=None):
         """Restore recorded parents through the native Supervisor command."""
         self.close_review()
         try:
-            return self.controller.supervisor.restore_parents(target)
+            return self.controller.supervisor.restore_original_parents(target)
         except ValueError as error:
             logger.warning('Cannot restore merge parents: %s', error)
             if self._gui is not None:

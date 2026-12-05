@@ -13,6 +13,9 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Simplify parent restoration to one action that expands recorded merge levels and
+  certified earlier routes, recovering exact historical IDs and available metadata.
+  Changed components remain fresh and unlabelled; legacy journals keep their semantics.
 - Preserve saved dock widths when reopening maximized and full-screen windows.
 - Keep sampled ACGs in their unit colour and show full ACGs as raw counts;
   remove the full-ACG duplicate toggle while retaining deduplicated exports.
@@ -89,14 +92,12 @@ behavior they verify rather than listed separately.
   larger explicit worker counts may require larger memory budgets.
 - Optional prepared full-recording correlograms provide exact original-unit ACGs
   and candidate-pair CCGs. The view switches between full and sampled
-  evidence, computes missing cells on demand, and offers diagnostic full-ACG
-  deduplication with explicit unavailable states.
+  evidence and computes missing cells on demand. Full ACGs use raw counts.
 - `apply-curation --keep-parent-history` retains exact merge-parent partitions
   cumulatively across rounds in self-contained outputs with bounded compressed
   membership storage. Preparation inherits verified history within explicit budgets;
-  normal restoration exposes immediate parents one level at a time with fresh IDs
-  and cleared membership metadata. Recursive restoration remains explicit, and
-  earlier equivalent partitions require exact membership certification. Explicit
+  restoration expands recorded ancestry and certified earlier routes automatically,
+  preserving exact historical identities and available metadata. Explicit
   `migrate-parent-history OUTPUT --ancestor PARAMS ...` verifies available legacy
   chains into a new output without changing ancestors or inventing missing history.
   Offline timestamp snapshots retain exact source-row order with consistent large
@@ -275,22 +276,12 @@ behavior they verify rather than listed separately.
 
 ### Added
 
-- **Restore parents in Merge Mode** restores an older merged unit's
-  immediate recorded parents as real clusters, one level per action, without reversing
-  intervening unrelated edits. Explicit recursive restoration expands nested
-  merge chains in one action, stopping at real split boundaries; existing restore
-  journals keep their original replay semantics. It preserves nested ancestry across
-  save/reopen, uses fresh IDs with historical parent labels, and supports undo/redo and full-source bounded
-  replay. **Exclude current row** keeps a parent out of the pending merge;
-  read-only parent inspection remains available separately.
-
-- **Inspect parents (read-only)** opens an isolated comparison of a merged unit's
-  exact immediate parents, with consistent colors across available plots.
-  Ordinary merges record durable lineage; bounded merges use the saved journal.
-  Missing historical lineage is reported explicitly. An integrated dark workspace
-  pairs readable parent IDs/counts with color swatches and preserves pre-merge
-  colors when available. Back or Esc restores the curation workspace; editing
-  shortcuts are disabled during inspection.
+- **Restore parents in Merge Mode** restores all recorded merge levels as real
+  clusters in one undoable action, without reversing unrelated edits. Exact
+  historical memberships recover their IDs and available metadata; changed
+  components receive fresh IDs with historical parent labels. Save/reopen,
+  undo/redo and full-source replay preserve restoration. Use Restore followed
+  by Undo to inspect parents in the real views.
 
 - Ctrl-click multiple SLAY merge suggestions to compare their deduplicated units
   in one Merge workspace. Selection is read-only; an explicit merge records all

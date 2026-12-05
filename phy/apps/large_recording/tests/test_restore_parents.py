@@ -781,3 +781,173 @@ def test_bounded_reassembly_covers_historical_split_scope_after_reunion(qtbot, t
     finally:
         gui.close()
         controller.close()
+
+
+def test_original_restore_identity_metadata_replay_and_roundtrip(tmp_path):
+    params, session = _package(tmp_path)
+    original = np.load(params.parent / 'spike_clusters.npy')
+    session.record_label('group', [0], 'good')
+    session.record_label('notes', [1], 'original one')
+    session.record_merge([0, 1], 100)
+    session.record_merge([100, 2], 101)
+    session.record_restore_original_parents(101)
+    event = session.events[-1]
+    assert event['version'] == 7
+    assert event['children'] == [0, 1, 2]
+    assert event['reused'] == [True, True, True]
+    np.testing.assert_array_equal(session.assignments, original)
+    assert session.metadata['group'][0] == 'good'
+    assert session.metadata['notes'][1] == 'original one'
+    assert not ({'0', '1', '2'} & set(session.retired_units))
+    assert not session.restored_parent_ids
+    active, metadata, next_id = interpret_events(
+        session.unit_ids, session.base_metadata, session.events
+    )
+    assert active == set(session.unit_ids)
+    assert metadata == session.metadata
+    assert next_id >= 102
+    session.save()
+    path = session.path
+    session.close()
+    with BoundedSession(path) as reopened:
+        np.testing.assert_array_equal(reopened.assignments, original)
+        assert reopened.metadata['group'][0] == 'good'
+    output = apply_curation(
+        params, path, tmp_path / 'curated', batch_size=2, keep_parent_history=True
+    )
+    with Source(output / 'params.py') as curated:
+        np.testing.assert_array_equal(curated.arrays['spike_clusters.npy'], original)
+        assert curated.metadata['notes'][1] == 'original one'
+    with Source(params) as source, Source(output / 'params.py') as curated:
+        _assignment_oracle(source, curated, curated.metadata_provenance['history'], 2)
+        _history(
+            source,
+            curated,
+            json.loads((output / '_phy_curation_journal.json').read_text()),
+            json.loads((path / '_phy_curation_manifest.json').read_text()),
+            {0: {'group': 'good'}, 1: {'notes': 'original one'}},
+        )
+    second = prepare_large(
+        output / 'params.py', tmp_path / 'second', window_seconds=20, stratum_seconds=20
+    )
+    with BoundedSession(second) as prepared:
+        prepared.record_merge([0, 1, 2], 102)
+        prepared.record_restore_original_parents(102)
+        assert prepared.events[-1]['children'] == [0, 1, 2]
+        assert prepared.metadata['group'][0] == 'good'
+
+
+def test_original_restore_split_boundary_fresh_and_tamper_rejected(tmp_path):
+    _, session = _package(tmp_path)
+    session.record_threshold_split(0, [100, 101], _predicate())
+    session.record_merge([100, 1], 102)
+    before = session.assignments.copy()
+    event = session.preflight_restore_original_parents(102)
+    assert event['reused'] == [False, True]
+    assert event['children'] == [103, 1]
+    tampered = deepcopy(event)
+    tampered['children'][0] = 100
+    with pytest.raises(ValueError, match='provenance|allocator'):
+        session._append(tampered)
+    np.testing.assert_array_equal(session.assignments, before)
+    session._append(event)
+    assert session.metadata['group'][103] is None
+    assert session.restored_parent_ids == {103: 100}
+
+
+def test_original_restore_imported_metadata_and_automatic_earlier_routes(tmp_path):
+    params, session = _package(tmp_path)
+    original = np.load(params.parent / 'spike_clusters.npy')
+    session.record_label('group', [0], 'good')
+    session.record_label('notes', [1], 'original one')
+    session.record_merge([0, 1], 100)
+    session.record_merge([100, 2], 101)
+    session.save()
+    output = apply_curation(
+        params, session.path, tmp_path / 'curated', batch_size=2, keep_parent_history=True
+    )
+    session.close()
+    second = prepare_large(
+        output / 'params.py', tmp_path / 'second', window_seconds=20, stratum_seconds=20
+    )
+    with BoundedSession(second) as prepared:
+        prepared.record_restore_original_parents(101)
+        assert prepared.events[-1]['children'] == [0, 1, 2]
+        assert prepared.metadata['group'][0] == 'good'
+        assert prepared.metadata['notes'][1] == 'original one'
+        prepared.save()
+    output2 = apply_curation(
+        output / 'params.py', second, tmp_path / 'curated2', batch_size=2, keep_parent_history=True
+    )
+    with Source(output2 / 'params.py') as curated:
+        np.testing.assert_array_equal(curated.arrays['spike_clusters.npy'], original)
+        assert curated.metadata['notes'][1] == 'original one'
+
+
+def test_original_restore_alternate_local_path_keeps_original_labels(tmp_path):
+    _, session = _package(tmp_path)
+    session.record_label('group', [0], 'good')
+    session.record_merge([0, 1], 100)
+    session.record_restore_parents(100, [101, 102])
+    session.record_merge([101, 2], 103)
+    session.record_merge([103, 102], 104)
+    session.record_restore_original_parents(104)
+    assert set(session.events[-1]['children']) == {0, 1, 2}
+    assert session.metadata['group'][0] == 'good'
+
+
+def test_original_restore_native_undo_redo_and_failed_append_atomic(tmp_path, monkeypatch):
+    from phy.apps.large_recording.supervisor import BoundedSupervisor
+
+    _, session = _package(tmp_path)
+    supervisor = BoundedSupervisor(
+        spike_clusters=session.assignments.copy(), session=session, cluster_labels=session.metadata
+    )
+    supervisor.label('group', 'good', [0])
+    original = session.assignments.copy()
+    first = supervisor.merge([0, 1]).added[0]
+    target = supervisor.merge([first, 2]).added[0]
+    before = session.snapshot()
+    native_before = supervisor.clustering.spike_clusters.copy()
+    append = session._append
+    monkeypatch.setattr(
+        session, '_append', lambda event: (_ for _ in ()).throw(RuntimeError('append failed'))
+    )
+    with pytest.raises(RuntimeError, match='append failed'):
+        supervisor.restore_original_parents(target)
+    np.testing.assert_array_equal(session.assignments, before['assignments'])
+    np.testing.assert_array_equal(supervisor.clustering.spike_clusters, native_before)
+    assert session.events == before['events']
+    assert session.metadata == before['metadata']
+    monkeypatch.setattr(session, '_append', append)
+    out = supervisor.restore_original_parents(target)
+    assert set(out.added) == {0, 1, 2}
+    np.testing.assert_array_equal(session.assignments, original)
+    assert supervisor.cluster_meta.get('group', 0) == 'good'
+    supervisor.undo()
+    np.testing.assert_array_equal(session.assignments, before['assignments'])
+    supervisor.redo()
+    np.testing.assert_array_equal(session.assignments, original)
+    assert supervisor.cluster_meta.get('group', 0) == 'good'
+
+
+def test_original_restore_reassembled_split_is_original_whole_unit(tmp_path):
+    params, session = _package(tmp_path)
+    session.record_label('notes', [0], 'whole original')
+    session.record_threshold_split(0, [100, 101], _predicate())
+    session.record_merge([100, 101], 102)
+    session.record_merge([102, 1], 103)
+    session.save()
+    output = apply_curation(
+        params, session.path, tmp_path / 'curated', batch_size=2, keep_parent_history=True
+    )
+    second = prepare_large(
+        output / 'params.py', tmp_path / 'second', window_seconds=20, stratum_seconds=20
+    )
+    with BoundedSession(second) as prepared:
+        prepared.record_restore_original_parents(103)
+        assert prepared.events[-1]['children'] == [0, 1]
+        assert prepared.metadata['notes'][0] == 'whole original'
+    session.record_restore_original_parents(103)
+    assert session.events[-1]['children'] == [0, 1]
+    assert session.metadata['notes'][0] == 'whole original'

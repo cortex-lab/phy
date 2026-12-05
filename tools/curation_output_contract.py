@@ -396,7 +396,7 @@ def _event_schema(event, record, arrays, parent_history=None):
         },
         'label': {'version', 'operation', 'field', 'ids', 'value'},
     }
-    if operation == 'restore_parents' and event.get('version') in (4, 5, 6):
+    if operation == 'restore_parents' and event.get('version') in (4, 5, 6, 7):
         keys[operation].add('parent_references')
     if operation == 'restore_parents' and event.get('version') in (5, 6):
         keys[operation].update({'partition_binding', 'recursive'})
@@ -404,11 +404,13 @@ def _event_schema(event, record, arrays, parent_history=None):
         keys[operation].update({'origin_node', 'parent_nodes'})
         if 'earlier_origin' in event:
             keys[operation].add('earlier_origin')
+    if operation == 'restore_parents' and event.get('version') == 7:
+        keys[operation].update({'origin_node', 'parent_nodes', 'partition_binding', 'reused'})
     if (
         operation not in keys
         or set(event) != keys[operation]
         or type(event['version']) is not int
-        or event['version'] not in ((3, 4, 5, 6) if operation == 'restore_parents' else (2,))
+        or event['version'] not in ((3, 4, 5, 6, 7) if operation == 'restore_parents' else (2,))
     ):
         raise ValueError('Malformed current journal event schema')
     if operation == 'restore_parents' and event['version'] in (5, 6):
@@ -424,6 +426,14 @@ def _event_schema(event, record, arrays, parent_history=None):
     if operation == 'label':
         return
     metadata = event['metadata']
+    if operation == 'restore_parents' and event['version'] == 7:
+        if event['partition_binding'] != (parent_history['binding'] if parent_history else None):
+            raise ValueError('Historical restore predecessor binding mismatch')
+        if len(event['reused']) != len(event['children']) or any(
+            type(value) is not bool for value in event['reused']
+        ):
+            raise ValueError('Invalid historical identity dispositions')
+        return  # Values are checked against independent snapshots below.
     # New memberships also introduce the built-in unreviewed group field.
     fields = set(record['parent_metadata']) | {'group'}
     if not isinstance(metadata, dict) or set(metadata) != fields:
@@ -486,7 +496,7 @@ def _history(source, curated, journal, manifest, expected_labels):
                 type(origin) is int
                 and (
                     (0 <= origin < event_index and journal[origin]['operation'] == 'merge')
-                    or (event['version'] in (5, 6) and origin < 0)
+                    or (event['version'] in (5, 6, 7) and origin < 0)
                 )
                 and event['merge_prefix_sha256']
                 == _json_hash(journal[: origin + 1] if origin >= 0 else [])
@@ -502,7 +512,7 @@ def _history(source, curated, journal, manifest, expected_labels):
             valid = record == event
         else:
             raise ValueError('Unsupported metadata policy transition in contract')
-        if operation == 'restore_parents' and event['version'] == 6:
+        if operation == 'restore_parents' and event['version'] in (6, 7):
             if origin >= 0:
                 origin_unit = journal[origin]['target']
             else:
@@ -564,6 +574,13 @@ def _history(source, curated, journal, manifest, expected_labels):
     merge_origins = {}
     component_nodes = {unit: (unit, -1, None) for unit in active}
     merge_components = {}
+    historical_components = {(source.revision, -1, u): node for u, node in component_nodes.items()}
+    historical_metadata = {
+        (source.revision, -1, int(u)): {
+            f: _cell(v.get(int(u))) for f, v in source.metadata.items()
+        }
+        for u in source.unit_ids
+    }
     if source.parent_history is not None:
 
         def historical_node(node):
@@ -578,7 +595,13 @@ def _history(source, curated, journal, manifest, expected_labels):
                 merge_origins[key] = [
                     (source.revision, p[1]) if p[2] is not None else None for p in parts
                 ]
-            return node['unit'], node['index'], parts
+            result = node['unit'], node['index'], parts
+            historical_components[source.revision, node['index'], node['unit']] = result
+            if node.get('metadata') is not None:
+                historical_metadata[source.revision, node['index'], node['unit']] = {
+                    f: _cell(v) for f, v in node['metadata'].items()
+                }
+            return result
 
         if source.parent_history['version'] == 2:
             for tree in _catalog_nodes(source.parent_history).values():
@@ -653,7 +676,13 @@ def _history(source, curated, journal, manifest, expected_labels):
                 or (operation == 'threshold_split' and len(children) != 2)
                 or (operation == 'restore_parents' and len(children) < 2)
                 or len(set(children)) != len(children)
-                or min(children) < next_id
+                or (
+                    min(children) < next_id
+                    and restore_options.get(
+                        (record['source_revision'], record['event_index']), {}
+                    ).get('version')
+                    != 7
+                )
             ):
                 raise ValueError('Invalid allocated history identities')
             snapshot = {
@@ -667,6 +696,12 @@ def _history(source, curated, journal, manifest, expected_labels):
                 raise ValueError('Parent metadata provenance disagrees with independent history')
             inherited = {f: set().union(*(candidates[u][f] for u in parents)) for f in fields}
             key = (record['source_revision'], record['event_index'])
+            for parent in parents:
+                node = component_nodes[parent]
+                if parent == node[0]:
+                    historical_metadata[record['source_revision'], node[1], node[0]] = {
+                        f: values.get(parent, '') for f, values in resolved.items()
+                    }
             if operation == 'merge':
                 merge_origins[key] = [origins.pop(parent) for parent in parents]
                 origins[children[0]] = key
@@ -691,7 +726,36 @@ def _history(source, curated, journal, manifest, expected_labels):
                 parts = merge_components[reference]
                 component_nodes.pop(parents[0])
                 options = restore_options.get(key, {})
-                if 'parent_references' in record:
+                if options.get('version') == 7:
+                    parts = [
+                        historical_components[
+                            record['source_revision'], ref['event_index'], ref['unit']
+                        ]
+                        for ref in record['parent_references']
+                    ]
+                    for child, reuse, node in zip(children, options['reused'], parts, strict=True):
+                        if (
+                            child in active
+                            or (reuse and child != node[0])
+                            or (not reuse and child < next_id)
+                        ):
+                            raise ValueError('Invalid certified historical identity')
+                        saved = historical_metadata.get(
+                            (record['source_revision'], node[1], node[0]), {}
+                        )
+                        for field, values in options['metadata'].items():
+                            expected = saved.get(field, '') if reuse else ''
+                            if _cell(values.get(str(child))) != expected:
+                                raise ValueError(
+                                    'Restored metadata disagrees with historical snapshot'
+                                )
+                    origins.update(
+                        {
+                            c: (record['source_revision'], n[1]) if n[2] else None
+                            for c, n in zip(children, parts, strict=True)
+                        }
+                    )
+                elif 'parent_references' in record:
                     pending = list(reversed(parts))
                     leaves = []
                     while pending:
@@ -740,6 +804,9 @@ def _history(source, curated, journal, manifest, expected_labels):
                         raise ValueError('Restore loses an immediate historical parent')
                     origins.update(dict(zip(children, merge_origins[reference], strict=True)))
                 component_nodes.update(dict(zip(children, parts, strict=True)))
+            for child in children:
+                node = component_nodes[child]
+                historical_components[record['source_revision'], node[1], node[0]] = node
             active.difference_update(parents)
             for parent in parents:
                 retired[str(parent)] = {'operation': operation, 'replacements': children}
@@ -757,9 +824,18 @@ def _history(source, curated, journal, manifest, expected_labels):
                 for values in resolved.values():
                     values[child] = ''
                 active.add(child)
-            next_id = max(children) + 1
+            if restore_options.get(key, {}).get('version') == 7:
+                for field, values in restore_options[key]['metadata'].items():
+                    for child, value in values.items():
+                        resolved.setdefault(field, {})[int(child)] = _cell(value)
+                        candidates[int(child)][field] = {_cell(value)}
+                        if _cell(value) != _cell(source.metadata.get(field, {}).get(int(child))):
+                            explicit.setdefault(int(child), {})[field] = _cell(value)
+            next_id = max(next_id, max(children) + 1)
         else:
             raise ValueError(f'Unsupported cumulative history operation: {operation}')
+    for unit in active:
+        retired.pop(str(unit), None)
     if retired != curated.retired_units:
         raise ValueError('Retired unit lineage disagrees with independent history')
     if curated.next_cluster_id < next_id:

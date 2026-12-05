@@ -329,7 +329,9 @@ def build_recovered_state(session, payload):
         if event.get('operation') in ('threshold_split', 'restore_parents'):
             event['metadata'] = normalize_metadata(event['metadata'])
     session._validate_event_capabilities(events)
-    _, metadata, minimum = interpret_events(session.unit_ids, session.base_metadata, events)
+    _, metadata, minimum = interpret_events(
+        session.unit_ids, session.base_metadata, events, session.parent_history
+    )
     next_id = _integer(payload['next_cluster_id'], 'Recovery allocator')
     if next_id < max(minimum, session.base_next_cluster_id):
         raise ValueError('Recovery allocator collides with semantic journal IDs.')
@@ -352,7 +354,7 @@ def build_recovered_state(session, payload):
     recovered = object.__new__(BoundedSession)
     recovered.__dict__ = dict(session.__dict__)
     recovered.assignments = project_assignments(
-        session.base_assignments, events, session.attributes
+        session.base_assignments, events, session.attributes, session.parent_history
     )
     recovered.metadata = metadata
     recovered._events = freeze(events)

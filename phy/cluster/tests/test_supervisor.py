@@ -3607,3 +3607,57 @@ def test_singleton_similarity_preserves_scalar_plugin_ranking(supervisor):
     view.sort_by('similarity', 'desc')
     assert view.get_ids() == [20, 1, 11]
     np.testing.assert_array_equal(supervisor.clustering.spike_clusters, assignments)
+
+
+def test_original_restore_nested_identity_metadata_and_one_undo(lineage_supervisor):
+    supervisor = lineage_supervisor
+    before = supervisor.clustering.spike_clusters.copy()
+    supervisor.label('group', 'good', [10])
+    supervisor.label('notes', 'keep me', [20])
+    supervisor.block()
+    first = supervisor.merge([10, 20]).added[0]
+    supervisor.block()
+    target = supervisor.merge([first, 30]).added[0]
+    supervisor.block()
+    _select(supervisor, [target])
+    out = supervisor.restore_original_parents(target)
+    supervisor.block()
+    assert set(out.added) == {10, 20, 30}
+    ae(supervisor.clustering.spike_clusters, before)
+    assert supervisor.cluster_meta.get('group', 10) == 'good'
+    assert supervisor.cluster_meta.get('notes', 20) == 'keep me'
+    assert not any(u in supervisor.parent_origins for u in (10, 20, 30))
+    supervisor.undo()
+    supervisor.block()
+    assert target in supervisor.clustering.cluster_ids
+    assert not ({10, 20, 30} & set(supervisor.clustering.cluster_ids))
+    supervisor.redo()
+    supervisor.block()
+    ae(supervisor.clustering.spike_clusters, before)
+    assert supervisor.cluster_meta.get('group', 10) == 'good'
+    assert supervisor.cluster_meta.get('notes', 20) == 'keep me'
+
+
+def test_original_restore_preserves_slay_decision_and_live_scope(lineage_supervisor):
+    supervisor = lineage_supervisor
+    key, accepted = _accept_first_proposition(supervisor)
+    review = supervisor.merge_propositions.catalog.reviews[key]
+    nested = supervisor.merge([accepted, 10]).added[0]
+    supervisor.block()
+    out = supervisor.restore_original_parents(nested)
+    supervisor.block()
+    assert set(out.added) == {30, 20, 10}
+    assert supervisor.merge_propositions.catalog.reviews[key] == review
+    assert (
+        supervisor.merge_propositions.catalog.status_for(key)
+        is PropositionStatus.ACCEPTED_RESTORED
+    )
+    supervisor.undo()
+    supervisor.block()
+    supervisor.redo()
+    supervisor.block()
+    assert supervisor.merge_propositions.catalog.reviews[key] == review
+    assert (
+        supervisor.merge_propositions.catalog.status_for(key)
+        is PropositionStatus.ACCEPTED_RESTORED
+    )

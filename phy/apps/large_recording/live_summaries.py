@@ -134,7 +134,7 @@ def membership_expressions(
                     historical[(ref['event_index'], ref['unit'])]
                     for ref in event['parent_references']
                 ]
-                if event['version'] in (4, 5, 6)
+                if event['version'] in (4, 5, 6, 7)
                 else merges[event['merge_event_index']]
             )
             active.update(dict(zip(event['children'], parts, strict=True)))

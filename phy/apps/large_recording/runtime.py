@@ -1,7 +1,7 @@
 """Disposable incremental state; persisted journals retain independent full validation."""
 
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -25,9 +25,13 @@ class Node:
     parts: object
     expression: dict
     count: object
+    metadata: object = None
+    reusable: bool = True
 
     def __post_init__(self):
         object.__setattr__(self, 'expression', freeze(self.expression))
+        if self.metadata is not None:
+            object.__setattr__(self, 'metadata', freeze(self.metadata))
 
     def lineage(self):
         built, pending = {}, [(self, False)]
@@ -71,6 +75,7 @@ class SemanticState:
     policy: object
     schema: dict
     membership_key: object
+    archive: tuple = ()
 
     def __post_init__(self):
         object.__setattr__(self, 'active', freeze(self.active))
@@ -82,6 +87,10 @@ class SemanticState:
         from .parent_history import initial_nodes
 
         nodes = initial_nodes(session.parent_history, session.unit_ids, session.manifest['counts'])
+        nodes = {
+            u: replace(n, metadata={f: v.get(u) for f, v in session.base_metadata.items()})
+            for u, n in nodes.items()
+        }
         return cls(
             nodes,
             copy.deepcopy(session.base_metadata),
@@ -89,6 +98,7 @@ class SemanticState:
             session.manifest.get('metadata_policy'),
             session.metadata_schema,
             object(),
+            tuple(nodes.values()),
         )
 
     @classmethod
@@ -126,6 +136,8 @@ class SemanticState:
         ):
             raise ValueError(f'Unsupported semantic operation: {operation!r}.')
         if operation == 'metadata_policy':
+            if self.policy:
+                raise ValueError('Metadata policy migration has already been applied.')
             # Migration is exceptional and must retain historical explicit-label intent.
             session._validate_event_capabilities([*prefix, event])
             _, metadata, minimum = interpret_events(
@@ -138,15 +150,16 @@ class SemanticState:
                 POLICY,
                 event['schema'],
                 self.membership_key,
+                self.archive,
             )
         session._require_capability(operation, event.get('predicate'))
         expected_version = (
-            (3, 4, 5, 6) if operation == 'restore_parents' else (2 if self.policy else 1,)
+            (3, 4, 5, 6, 7) if operation == 'restore_parents' else (2 if self.policy else 1,)
         )
         if type(event.get('version')) is not int or event['version'] not in expected_version:
             raise ValueError('Semantic event version disagrees with metadata policy.')
         children = [event.get('target')] if operation == 'merge' else event.get('children', [])
-        if any(
+        if event.get('version') != 7 and any(
             _integer(child, 'Allocated ID') < (self.next_id if allocator is None else allocator)
             for child in children
         ):
@@ -166,10 +179,22 @@ class SemanticState:
                 self.policy,
                 self.schema,
                 self.membership_key,
+                self.archive,
             )
         active = dict(self.active)
+        captured = ()
         if operation == 'merge':
-            parts = tuple(active.pop(parent) for parent in event['parents'])
+            parts = tuple(
+                replace(
+                    active.pop(parent),
+                    metadata=(
+                        {f: v.get(parent) for f, v in self.metadata.items()}
+                        if parent == self.active[parent].unit
+                        else self.active[parent].metadata
+                    ),
+                )
+                for parent in event['parents']
+            )
             counts = [p.count for p in parts]
             active[event['target']] = Node(
                 event['target'],
@@ -179,7 +204,16 @@ class SemanticState:
                 sum(counts) if None not in counts else None,
             )
         elif operation == 'threshold_split':
-            parent = active.pop(event['parent'])
+            parent_id = event['parent']
+            parent = replace(
+                active.pop(parent_id),
+                metadata=(
+                    {f: v.get(parent_id) for f, v in self.metadata.items()}
+                    if parent_id == self.active[parent_id].unit
+                    else self.active[parent_id].metadata
+                ),
+            )
+            captured = (parent,)
             for selected, child in enumerate(event['children']):
                 expression = {
                     'kind': 'split',
@@ -187,21 +221,36 @@ class SemanticState:
                     'predicate': event['predicate'],
                     'selected': bool(selected),
                 }
-                active[child] = Node(child, index, None, expression, None)
+                active[child] = Node(child, index, None, expression, None, reusable=False)
         elif operation == 'restore_parents':
-            _, parts = self.restore_nodes(
-                event['target'],
-                event.get('recursive', event['version'] == 4),
-                catalog=session.parent_history,
-                origin_node=event.get('earlier_origin'),
-            )
+            if event['version'] == 7:
+                from .identity_restore import plan
+
+                _, parts = plan(self, event['target'], session.parent_history)
+            else:
+                _, parts = self.restore_nodes(
+                    event['target'],
+                    event.get('recursive', event['version'] == 4),
+                    catalog=session.parent_history,
+                    origin_node=event.get('earlier_origin'),
+                )
             active.pop(event['target'])
             active.update(dict(zip(event['children'], parts, strict=True)))
         return SemanticState(
-            active, metadata, max(self.next_id, minimum), self.policy, self.schema, object()
+            active,
+            metadata,
+            max(self.next_id, minimum),
+            self.policy,
+            self.schema,
+            object(),
+            self.archive + captured + tuple(n for u, n in active.items() if u not in self.active),
         )
 
     def _restore_metadata(self, session, event, prefix):
+        if event['version'] == 7:
+            from .identity_restore import validate_event
+
+            return validate_event(self, session, event, prefix)
         required = {
             'version',
             'operation',

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ._immutable import thaw
 from .history_frames import (
     FRAME_ROWS,
     PACK,
@@ -307,6 +308,7 @@ class CumulativeWriter:
         self.keys, self.depths, self.frontier, self.slots, self.counts = {}, {}, [], {}, []
         self.representatives = []
         self.pending = []
+        self.pending_lookup = {}
         self.retained_nodes = []
         self.node_ids = {}
         self.new_leaves = []
@@ -371,6 +373,8 @@ class CumulativeWriter:
                 return self.node_ids[id(node)]
             if node.index < -1 and (node.index, node.unit) in imported_refs:
                 self.node_ids[id(node)] = imported_refs[node.index, node.unit]
+                if node.metadata is not None:
+                    self.nodes[self.node_ids[id(node)]]['metadata'] = thaw(node.metadata)
                 self.retained_nodes.append(node)
                 return self.node_ids[id(node)]
             parts = [register(p) for p in node.parts] if node.parts is not None else None
@@ -392,6 +396,11 @@ class CumulativeWriter:
                     None, session.events, node.unit, node.index, source.revision
                 )
             self.node_ids[id(node)] = ref
+            previous = self.pending_lookup.get(ref)
+            if previous is not None:
+                if node.metadata is not None:
+                    previous['metadata'] = thaw(node.metadata)
+                return ref
 
             self.retained_nodes.append(node)
             record = {
@@ -400,6 +409,8 @@ class CumulativeWriter:
                 'parts': parts,
                 'atoms': [],
                 'count': 0,
+                'metadata': thaw(node.metadata),
+                'reusable': node.reusable,
                 'birth_unit': node.unit,
                 'birth_event': node.index,
                 'origin_reference': stable_reference(
@@ -407,6 +418,7 @@ class CumulativeWriter:
                 ),
             }
             self.pending.append((ref, record))
+            self.pending_lookup[ref] = record
             if parts is None:
                 self.new_leaves.append((ref, node.expression))
             return ref
@@ -416,7 +428,10 @@ class CumulativeWriter:
         self.initial_roots = {str(u): self.node_ids[id(n)] for u, n in state.active.items()}
         prefix = []
         for index, event in enumerate(session.events):
+            prior_archive_length = len(state.archive)
             state = state.advance(session, event, index, prefix)
+            for node in state.archive[prior_archive_length:]:
+                register(node)
             prefix.append(event)
             for node in state.active.values():
                 register(node)
@@ -477,6 +492,7 @@ class CumulativeWriter:
                 self.representatives,
                 self.session.parent_history,
                 self.retained_nodes,
+                self.pending_lookup,
             ],
             self.memory_bytes,
             reserved=self.row_reserve,
@@ -639,7 +655,15 @@ class CumulativeWriter:
         frontier = [atom_ids.get(a, a) for a in self.frontier]
         catalog = {
             'version': 2,
-            'capabilities': {'cumulative_history': 2, 'restore_event': 6, 'frame_index': 1},
+            'capabilities': {
+                'cumulative_history': 2,
+                'restore_event': 7
+                if any(e.get('version') == 7 for e in self.session.events)
+                or (self.session.parent_history or {}).get('capabilities', {}).get('restore_event')
+                == 7
+                else 6,
+                'frame_index': 1,
+            },
             'limits': {
                 'frontier_atoms': self.max_atoms,
                 'refinement_records': MAX_RECORDS,
