@@ -8,7 +8,7 @@ from phy.apps.large_recording.prepare import prepare_large
 from phy.apps.large_recording.replay import apply_curation
 from phy.apps.large_recording.tests.test_adapter import make_controller, make_gui_sorting
 from phy.apps.template.gui import TemplateController
-from phy.gui.qt import Qt
+from phy.gui.qt import QApplication, Qt, QWidget
 from phy.plot.tests import mouse_click, mouse_drag
 from phy.plot.transform import NDC, Range
 
@@ -57,8 +57,20 @@ def test_drag_k_semantic_commit_waveform_preview_history_save_replay(qtbot, tmp_
         assert supervisor.actions.get('split').isEnabled()
         assert view.on_request_split(supervisor).size == 0
         before = supervisor.clustering.spike_clusters.copy()
-        view.canvas.setFocus()
-        qtbot.keyClick(view.canvas, Qt.Key_K)
+        # Synthetic drag events do not activate a top-level window on every
+        # platform. Finish deferred docking and establish shortcut focus first.
+        qtbot.waitUntil(lambda: not view._set_floating._timer.isActive())
+        gui.activateWindow()
+        qtbot.waitUntil(gui.isActiveWindow)
+        if isinstance(view.canvas, QWidget):
+            view.canvas.setFocus()
+            qtbot.waitUntil(view.canvas.hasFocus)
+        else:
+            view.canvas.requestActivate()
+            qtbot.waitUntil(view.canvas.isActive)
+            qtbot.waitUntil(lambda: QApplication.focusWindow() == view.canvas)
+        with qtbot.waitSignal(supervisor.actions.get('split').triggered, timeout=2000):
+            qtbot.keyClick(view.canvas, Qt.Key_K)
         supervisor.block()
         assert not requests
         assert controller.bounded_session.events[-1]['operation'] == 'threshold_split'

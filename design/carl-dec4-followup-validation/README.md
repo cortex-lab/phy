@@ -63,6 +63,17 @@ final measurements. Later report-only commits retain that evidence only while
 the pinned contents and environment remain equal. Probe sources are retained
 verbatim in `probes/`, with hashes in `validation.json`.
 
+CI follow-up: macOS 3.11/3.12 reached the graphical split test with an eligible
+preview/action but did not deliver the `K` shortcut. A test-only follow-up now
+waits for deferred docking, verifies window/canvas focus for both Qt canvas
+backends, and asserts the action's `triggered` signal. All original semantic,
+history and replay assertions remain unchanged. The complete nine-test file
+passes both headless and native XCB locally; lint and formatting pass.
+`ci-portability.json` pins this sole test-file exception to the historical full
+gate and proves AST equivalence after removing those readiness preconditions.
+Every other runtime/test/native/tool pin remains identical, so the numerical,
+build and benchmark evidence above is retained under that explicit contract.
+
 ## Performance and limits
 
 Measurements ran sequentially after tests on an i9-14900K. OS cache state and
