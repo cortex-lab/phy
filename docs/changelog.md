@@ -13,6 +13,7 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Preserve saved dock widths when reopening maximized and full-screen windows.
 - Keep sampled ACGs in their unit colour and show full ACGs as raw counts;
   remove the full-ACG duplicate toggle while retaining deduplicated exports.
 - Keep the previous complete correlogram frame visible during replacement, with

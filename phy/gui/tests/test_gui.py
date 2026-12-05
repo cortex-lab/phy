@@ -6,6 +6,8 @@
 
 import logging
 
+import pytest
+
 from phylib.utils import connect, emit, unconnect
 from pytest import raises
 
@@ -17,7 +19,7 @@ from ..gui import (
     _try_get_matplotlib_canvas,
     _try_get_opengl_canvas,
 )
-from ..qt import QApplication, QLabel, QMessageBox, QSizePolicy, Qt, QWidget
+from ..qt import QApplication, QDockWidget, QLabel, QMessageBox, QSizePolicy, Qt, QWidget
 from . import show_and_wait
 
 logger = logging.getLogger(__name__)
@@ -430,3 +432,69 @@ def test_gui_geometry_state(tempdir, qtbot):
 
     gui.show()
     gui.close()
+
+
+def test_gui_dock_state_settles_after_window_growth(tempdir, qtbot):
+    """A maximized window grows to its final size only after on_show: the saved dock sizes are
+    applied again once the window's size settles, and no longer after _DOCK_SETTLE_MS."""
+
+    def make(size, name):  # own config dirs: no saved geometry restored on show
+        gui = GUI(size=size, config_dir=tempdir / name)
+        qtbot.addWidget(gui)
+        for _ in range(3):
+            gui.add_view(_create_canvas())
+        gui.show()
+        qtbot.waitExposed(gui)
+        return gui
+
+    def widths(gui):
+        return [d.width() for d in gui.findChildren(QDockWidget) if d.isVisible()]
+
+    gui = make((1600, 900), 'saved')
+    docks = [d for d in gui.findChildren(QDockWidget) if d.isVisible()]
+    gui.resizeDocks(docks[:1], [300], Qt.Horizontal)
+    qtbot.wait(50)
+    saved, saved_widths = gui.save_geometry_state()['state'], widths(gui)
+    gui.close()
+
+    gui = make((1200, 700), 'restored')
+    gui.restoreState(saved)
+    gui._settle_dock_state(saved)
+    applied = []
+    gui.restoreState = lambda state, _orig=gui.restoreState: applied.append(state) or _orig(state)
+    gui.resize(1600, 900)  # the window manager's growth
+    qtbot.waitUntil(lambda: bool(applied), timeout=1500)  # re-applied once the size settled
+    qtbot.wait(gui._DOCK_SETTLE_MS + 100)
+    assert gui._dock_state_pending is None and widths(gui) == saved_widths
+    n = len(applied)
+    gui.resize(1500, 850)  # later resizes (the user's) are left alone
+    qtbot.wait(gui._DOCK_QUIET_MS + 200)
+    assert len(applied) == n
+    gui.close()
+
+
+@pytest.mark.parametrize('mode', ['normal', 'maximized', 'fullscreen'])
+def test_gui_restore_geometry_starts_and_cancels_settling(tempdir, qtbot, mode):
+    gui = GUI(config_dir=tempdir)
+    qtbot.addWidget(gui)
+    gui.add_view(_create_canvas())
+    gui.show()
+    if mode == 'maximized':
+        gui.showMaximized()
+    elif mode == 'fullscreen':
+        gui.showFullScreen()
+    qtbot.waitExposed(gui)
+    saved = gui.save_geometry_state()
+    gui.restore_geometry_state(saved)
+    if mode == 'normal':
+        assert getattr(gui, '_dock_state_pending', None) is None
+    else:
+        assert gui._dock_state_pending == saved['state']
+        old = gui._dock_deadline_timer
+        gui.restore_geometry_state(saved)
+        assert not old.isActive()
+        assert gui._dock_deadline_timer.isActive()
+    gui.close()
+    assert gui._dock_state_pending is None
+    assert getattr(gui, '_dock_quiet_timer', None) is None
+    assert getattr(gui, '_dock_deadline_timer', None) is None
