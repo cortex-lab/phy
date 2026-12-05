@@ -311,6 +311,7 @@ class CumulativeWriter:
         self.pending_lookup = {}
         self.retained_nodes = []
         self.node_ids = {}
+        self.birth_node_ids = {}
         self.new_leaves = []
         prior = session.parent_history
         object_admission([prior, session.events], memory_bytes, reserved=self.row_reserve)
@@ -335,6 +336,7 @@ class CumulativeWriter:
                             raise ValueError('History alias has conflicting immutable identities.')
                         continue
                     self.node_ids[id(node)] = reference
+                    self.birth_node_ids[node.index, node.unit] = reference
                     self.retained_nodes.append(node)
                     if node.parts:
                         pending.extend(
@@ -371,6 +373,14 @@ class CumulativeWriter:
         def register(node):
             if id(node) in self.node_ids:
                 return self.node_ids[id(node)]
+            previous_ref = self.birth_node_ids.get((node.index, node.unit))
+            if previous_ref is not None:
+                self.node_ids[id(node)] = previous_ref
+                self.retained_nodes.append(node)
+                previous = self.pending_lookup.get(previous_ref, self.nodes.get(previous_ref))
+                if node.metadata is not None:
+                    previous['metadata'] = thaw(node.metadata)
+                return previous_ref
             if node.index < -1 and (node.index, node.unit) in imported_refs:
                 self.node_ids[id(node)] = imported_refs[node.index, node.unit]
                 if node.metadata is not None:
@@ -396,6 +406,7 @@ class CumulativeWriter:
                     None, session.events, node.unit, node.index, source.revision
                 )
             self.node_ids[id(node)] = ref
+            self.birth_node_ids[node.index, node.unit] = ref
             previous = self.pending_lookup.get(ref)
             if previous is not None:
                 if node.metadata is not None:
@@ -493,6 +504,7 @@ class CumulativeWriter:
                 self.session.parent_history,
                 self.retained_nodes,
                 self.pending_lookup,
+                self.birth_node_ids,
             ],
             self.memory_bytes,
             reserved=self.row_reserve,
