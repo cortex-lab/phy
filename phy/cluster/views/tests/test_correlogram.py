@@ -142,3 +142,34 @@ def test_correlogram_bounds_include_chance_line_with_empty_histogram(qtbot):
         assert view.line_visual._acc.pos.shape == (12, 4)
     finally:
         view.canvas.close()
+
+
+def test_row_colors_are_computed_once_and_remain_independent(qtbot, monkeypatch):
+    from phy.cluster.views import correlogram as module
+    from phy.utils.color import add_alpha, selected_cluster_color
+
+    view = CorrelogramView(correlograms=lambda *a: np.ones((3, 3, 5)), sample_rate=30000)
+    view.cluster_ids = [1, 2, 3]
+    view.cluster_color_index = lambda cluster, row: row
+    original = module._override_hsv
+    calls = []
+
+    def override(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module, '_override_hsv', override)
+    try:
+        bunches = view.get_clusters_data()
+        assert len(calls) == 3
+        for bunch in bunches:
+            i, j = bunch.pair_index
+            color = selected_cluster_color(i, 1)
+            expected = color if i == j else add_alpha(original(color[:3], s=0.1, v=1))
+            np.testing.assert_array_equal(bunch.color, expected)
+        assert all(isinstance(b.color, tuple) for b in bunches)
+        before = bunches[2].color
+        bunches[1].color = (0, 0, 0, 0)
+        np.testing.assert_array_equal(bunches[2].color, before)
+    finally:
+        view.canvas.close()

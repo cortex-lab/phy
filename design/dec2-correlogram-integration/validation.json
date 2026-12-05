@@ -1,0 +1,87 @@
+{
+  "application_revision": "5d7b942197fd24898b8cbdd1f423bf611410a903",
+  "gate_revision": "0cdf5f778891db27eda34a588dfa29dab914d353",
+  "production_tracked_tree_sha256": "e61ffad6b89b93e281aeaffdf2baca941f688d9ca865c8bcd54a0fd9cb858ce9",
+  "make_test_full": {
+    "status": "passed",
+    "normal_exit": true,
+    "core": {
+      "passed": 762,
+      "skipped": 14
+    },
+    "apps": {
+      "passed": 1431,
+      "skipped": 16
+    },
+    "command": "QT_QPA_PLATFORM=offscreen QT_OPENGL=software LIBGL_ALWAYS_SOFTWARE=1 QTWEBENGINE_DISABLE_SANDBOX=1 make test-full UV_RUN='uv run --no-sync'",
+    "includes": [
+      "make lint",
+      "make format-check"
+    ],
+    "log_sha256": "a8f4708722bb767f0b2088f155bda6f80ca30346968051d9ef0ca8a6224af4f1"
+  },
+  "docs": {
+    "status": "passed",
+    "command": "QT_QPA_PLATFORM=xcb make doc-check UV_RUN=/tmp/phy-carl-uv-run",
+    "wrapper": "uv run --no-sync; mkdocs output redirected to /tmp/phy-carl-doc-site; pre-existing site/ left untouched",
+    "log_sha256": "2c6e9d6d319be2107bd80e9b3096a3091a9dbabcab8c8490fe0726398bd7904e"
+  },
+  "build": {
+    "status": "passed",
+    "command": "uv build --out-dir /tmp/phy-dec2-final-dist",
+    "artifacts": {
+      ".gitignore": "684888c0ebb17f374298b65ee2807526c066094c701bcc7ebbe1c1095f494fc1",
+      "phy-2.2.0.dev0-cp312-cp312-linux_x86_64.whl": "dc8e1c59167da8e563a9642bcc6ba0f5cd84ff047f3adad48214f71fdc4b71ea",
+      "phy-2.2.0.dev0.tar.gz": "f900d38953472acc136b7af53965986558d098c6ce3064ecf7b4e47f1412e63e"
+    }
+  },
+  "compiler_free": {
+    "status": "passed",
+    "passed": 62,
+    "skipped": 51,
+    "command": "CC=/nonexistent uv build --python 3.12 --wheel from extracted final source distribution",
+    "scope": "Wheel contains no .so/.pyd; numerical modules imported from extracted wheel; _native is None. Copied tests and repository support helpers supplied separately because wheel omits tests.",
+    "log_sha256": "b2bad37dcd94e6b282409e3b89a659b57a74a84005c8fb6cac792758658403e9"
+  },
+  "native_gui": {
+    "combined_passed": 17,
+    "combined_failed": 1,
+    "isolated_custom_key_passed": 1,
+    "command": "DISPLAY=:1 PYTHONPATH=/tmp QT_QPA_PLATFORM=xcb QT_OPENGL=software LIBGL_ALWAYS_SOFTWARE=1 QTWEBENGINE_DISABLE_SANDBOX=1 uv run --no-sync pytest -q --no-cov -p phy_dec2_native_focus test_ccg_exclusion_view.py test_full_correlogram_view.py test_correlogram_service.py",
+    "limitation": "Custom X shortcut timed out in combined Xvfb run, then passed alone in fresh process. Default D/Shift+D and actual bounded-GUI custom-key cases passed. Xvfb has no window manager; temporary harness supplies native X focus. No claim that all native cases passed together.",
+    "combined_log_sha256": "187227380b5c52dd5f0d92e8fa829d4a04733b016627464f5ee1587ac74d945e",
+    "isolated_log_sha256": "5059e8cab1917830313cc43d37cfdd4ecf17d2efd090c6732645c0ea98e41ff8",
+    "focus_helper_sha256": "0fc0b9cd8e1e8b5cde040e406be94feb4070bf5b29fc851cb18e9f0208ecc56d",
+    "retained_formatted_focus_helper_sha256": "0516167bef175aa2b3dafc31e2f711d58f364ecd359aa3fbba6f5443d6b6213b",
+    "retained_helper_note": "Retained helper is formatting-normalized; focus_helper_sha256 identifies the exact temporary helper used.",
+    "follow_up_status": "resolved: corrected focus precondition; 18/18 combined native tests now pass",
+    "follow_up": "shortcut-followup.json"
+  },
+  "audit": {
+    "model": "GPT-6.1 Sol",
+    "reasoning": "high",
+    "rounds": [
+      "implementation",
+      "final",
+      "narrow fallback fix confirmation"
+    ],
+    "findings_fixed": [
+      "stream merged histogram accumulation and stop missing immediately",
+      "cache authenticated immutable catalog and check file signatures",
+      "restore original-source fallback before optional timestamp consumption"
+    ],
+    "final_review": "5d7b9421 addresses remaining blocker; no remaining blocker from narrow review"
+  },
+  "environment": {
+    "python": "3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]",
+    "numpy": "2.4.3",
+    "phylib": "2.7.1",
+    "phylib_installed_py_tree_sha256": "9f785e6809f381bee7c748ef4a074022ee04554afc04171247730b842a753b18",
+    "qt": "5.15.14",
+    "pyqt": "5.15.11",
+    "pyqt5_sip": "12.20.1",
+    "native_sha256": "d63a531e29380ac2b6cc51b9ae4ffd9e2c7b5cf9554d972a561c99d6706ed79e",
+    "scope": "Preserved uv --no-sync environment; not a new lockfile installation or cross-platform gate"
+  },
+  "stopping_point": "Draft PR update only. No merge/release; Carl full B01 workflow and historical-catalog 16GiB fit remain unverified."
+}

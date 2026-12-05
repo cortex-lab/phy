@@ -1,0 +1,116 @@
+{
+  "dataset": "synthetic 23.7M spikes",
+  "units": 1055,
+  "spikes": 23700000,
+  "initial_peak_rss_bytes": 503652352,
+  "runs": [
+    {
+      "mode": "baseline",
+      "seeds": [
+        746
+      ],
+      "seconds": 0.10005238302983344,
+      "scans": 1056,
+      "cache_bytes": 0,
+      "peak_rss_bytes": 507510784,
+      "rows": 99,
+      "sha256": "b239c4c1be868347538f97456dae85f664892c405f0659a0e5e72f820e1b7c7e"
+    },
+    {
+      "mode": "cold",
+      "seeds": [
+        746
+      ],
+      "seconds": 0.0701569770462811,
+      "scans": 1055,
+      "cache_bytes": 12024,
+      "peak_rss_bytes": 507510784,
+      "rows": 99,
+      "sha256": "b239c4c1be868347538f97456dae85f664892c405f0659a0e5e72f820e1b7c7e"
+    },
+    {
+      "mode": "warm",
+      "seeds": [
+        746
+      ],
+      "seconds": 0.0007305070757865906,
+      "scans": 0,
+      "cache_bytes": 12024,
+      "peak_rss_bytes": 507510784,
+      "rows": 99,
+      "sha256": "b239c4c1be868347538f97456dae85f664892c405f0659a0e5e72f820e1b7c7e"
+    },
+    {
+      "mode": "baseline",
+      "seeds": [
+        746,
+        747,
+        748,
+        749,
+        750,
+        751,
+        752,
+        753,
+        754,
+        755,
+        756,
+        757,
+        758
+      ],
+      "seconds": 2.041769913979806,
+      "scans": 21801,
+      "cache_bytes": 0,
+      "peak_rss_bytes": 508325888,
+      "rows": 620,
+      "sha256": "21425cb62cdf325ecfc8bd8e6ca743357a016a063b375b35b97093173a698305"
+    },
+    {
+      "mode": "cold",
+      "seeds": [
+        746,
+        747,
+        748,
+        749,
+        750,
+        751,
+        752,
+        753,
+        754,
+        755,
+        756,
+        757,
+        758
+      ],
+      "seconds": 0.0747178039746359,
+      "scans": 1055,
+      "cache_bytes": 12024,
+      "peak_rss_bytes": 508325888,
+      "rows": 620,
+      "sha256": "21425cb62cdf325ecfc8bd8e6ca743357a016a063b375b35b97093173a698305"
+    },
+    {
+      "mode": "warm",
+      "seeds": [
+        746,
+        747,
+        748,
+        749,
+        750,
+        751,
+        752,
+        753,
+        754,
+        755,
+        756,
+        757,
+        758
+      ],
+      "seconds": 0.0053647380555048585,
+      "scans": 0,
+      "cache_bytes": 12024,
+      "peak_rss_bytes": 508325888,
+      "rows": 620,
+      "sha256": "21425cb62cdf325ecfc8bd8e6ca743357a016a063b375b35b97093173a698305"
+    }
+  ]
+}

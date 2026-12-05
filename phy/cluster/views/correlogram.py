@@ -156,6 +156,7 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
         assert ccg.ndim == 3
         n_bins = ccg.shape[2]
         bunchs = []
+        row_colors = {}
         m = max(ccg.max(), fr.max() if fr is not None else 0)
         for i, j in self._iter_subplots(len(self.cluster_ids)):
             b = Bunch()
@@ -166,10 +167,13 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
             b.firing_rate = fr[i, j] if fr is not None else None
             b.data_bounds = (0, 0, n_bins, m)
             b.pair_index = i, j
-            color_index = self.cluster_color_index(self.cluster_ids[i], i)
-            b.color = selected_cluster_color(color_index, 1)
-            if i != j:
-                b.color = add_alpha(_override_hsv(b.color[:3], s=0.1, v=1))
+            if i not in row_colors:
+                color_index = self.cluster_color_index(self.cluster_ids[i], i)
+                color = selected_cluster_color(color_index, 1)
+                cross = add_alpha(_override_hsv(color[:3], s=0.1, v=1))
+                row_colors[i] = color, cross
+            # The color API returns immutable tuples, reusable across the row.
+            b.color = row_colors[i][i != j]
             bunchs.append(b)
         return bunchs
 

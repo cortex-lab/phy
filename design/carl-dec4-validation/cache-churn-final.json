@@ -1,0 +1,200 @@
+{
+  "batches": [
+    {
+      "batch_edits": 10,
+      "batch_seconds": 0.07791127997916192,
+      "completed_edits": 10,
+      "disk_allocated_bytes": 4177920,
+      "disk_full": false,
+      "disk_logical_bytes": 2275620,
+      "entries": 510,
+      "get_latency_after_ram_eviction": {
+        "max_seconds": 0.00018904998432844877,
+        "p50_seconds": 0.00010074698366224766,
+        "p95_seconds": 0.00016086038667708632,
+        "samples": 9
+      },
+      "peak_rss_bytes": 221061120,
+      "probes": [
+        {
+          "checksum": "be930957d6a9cc6f6c17fa5688d16b5bc1ecbda6b4f62cf7cbc55e5f2d1e9643",
+          "edge": 0,
+          "edit": 0,
+          "key": "4be4e1fdfc54682030174735e21c6c79ca989d66a53bd22c78205360698d52a5",
+          "repeats_verified": 3
+        },
+        {
+          "checksum": "78358618c251a064363dd99f100bc10c5fcd6435c3f4fb3c4bc50a3d0540d798",
+          "edge": 25,
+          "edit": 5,
+          "key": "8250d951afb087ef4ec08c1d093ac28aee0aaa9a809796c9711134a4c9247f20",
+          "repeats_verified": 3
+        },
+        {
+          "checksum": "4fc43a102544c8c7e98df558cbd4c80f35a7e84fa4fcdc0d92610428d43f2701",
+          "edge": 50,
+          "edit": 9,
+          "key": "57c9fc267529bf9890f3a11771fe7101b217b7b12722916a355501fa631c2e03",
+          "repeats_verified": 3
+        }
+      ],
+      "put_latency": {
+        "max_seconds": 0.0025329089257866144,
+        "p50_seconds": 9.674846660345793e-05,
+        "p95_seconds": 0.00021585794747807084,
+        "samples": 510
+      },
+      "ram_actual_retained_bytes_before_probe": 2632472,
+      "ram_entries_before_forced_probe_eviction": 510,
+      "ram_explicitly_cleared_for_probe": true,
+      "ram_natural_lru_evictions": 0,
+      "ram_peak_charged_bytes": 3500640
+    },
+    {
+      "batch_edits": 90,
+      "batch_seconds": 0.6424803750123829,
+      "completed_edits": 100,
+      "disk_allocated_bytes": 41779200,
+      "disk_full": false,
+      "disk_logical_bytes": 22756200,
+      "entries": 5100,
+      "get_latency_after_ram_eviction": {
+        "max_seconds": 0.00018480303697288036,
+        "p50_seconds": 9.049009531736374e-05,
+        "p95_seconds": 0.00015850700438022611,
+        "samples": 9
+      },
+      "peak_rss_bytes": 231952384,
+      "probes": [
+        {
+          "checksum": "be930957d6a9cc6f6c17fa5688d16b5bc1ecbda6b4f62cf7cbc55e5f2d1e9643",
+          "edge": 0,
+          "edit": 0,
+          "key": "4be4e1fdfc54682030174735e21c6c79ca989d66a53bd22c78205360698d52a5",
+          "repeats_verified": 3
+        },
+        {
+          "checksum": "5b43ad0a75487e587ad3a2ee442af5778d02d204452ccc11180ce16c40eae8c3",
+          "edge": 25,
+          "edit": 50,
+          "key": "cee0b912f7cc33a33bca748fe8978bf9e0b236014466e5978bd29fdfb1522abc",
+          "repeats_verified": 3
+        },
+        {
+          "checksum": "80da1a688983a572c1cb9821debb181ea236abd232fe8b59c1b7f8da43d45cec",
+          "edge": 50,
+          "edit": 99,
+          "key": "98ef5a32d2330cad4437cea55beae869194cbaee3b78933cb208a98982b9994d",
+          "repeats_verified": 3
+        }
+      ],
+      "put_latency": {
+        "max_seconds": 0.03765143104828894,
+        "p50_seconds": 9.550451068207622e-05,
+        "p95_seconds": 0.00011382490629330279,
+        "samples": 4590
+      },
+      "ram_actual_retained_bytes_before_probe": 6339264,
+      "ram_entries_before_forced_probe_eviction": 1222,
+      "ram_explicitly_cleared_for_probe": true,
+      "ram_natural_lru_evictions": 3368,
+      "ram_peak_charged_bytes": 8387808
+    },
+    {
+      "batch_edits": 900,
+      "batch_seconds": 6.250525361974724,
+      "completed_edits": 1000,
+      "disk_allocated_bytes": 417792000,
+      "disk_full": false,
+      "disk_logical_bytes": 227562000,
+      "entries": 51000,
+      "get_latency_after_ram_eviction": {
+        "max_seconds": 0.00020050699822604656,
+        "p50_seconds": 9.431003127247095e-05,
+        "p95_seconds": 0.00016922224313020703,
+        "samples": 9
+      },
+      "peak_rss_bytes": 319213568,
+      "probes": [
+        {
+          "checksum": "be930957d6a9cc6f6c17fa5688d16b5bc1ecbda6b4f62cf7cbc55e5f2d1e9643",
+          "edge": 0,
+          "edit": 0,
+          "key": "4be4e1fdfc54682030174735e21c6c79ca989d66a53bd22c78205360698d52a5",
+          "repeats_verified": 3
+        },
+        {
+          "checksum": "36dbf7c3074155948e4a9f39bbd638d1da2a65583f476dea46b05009cbb34529",
+          "edge": 25,
+          "edit": 500,
+          "key": "6c9f40ec3218e7ac8bb294e964f155da19b6fd2424a5bf075fc1b474dc883ec5",
+          "repeats_verified": 3
+        },
+        {
+          "checksum": "0eed6f61ea07a875a5fb4c98bfba45609a85c1f2d24ee1c69d2f9100591ecde5",
+          "edge": 50,
+          "edit": 999,
+          "key": "bcf4ac4fe1181d6a01690639e429772920ffbd5064c1510585ef749c87180b0d",
+          "repeats_verified": 3
+        }
+      ],
+      "put_latency": {
+        "max_seconds": 0.04221505799796432,
+        "p50_seconds": 9.772798512130976e-05,
+        "p95_seconds": 0.000114233698695898,
+        "samples": 45900
+      },
+      "ram_actual_retained_bytes_before_probe": 6339264,
+      "ram_entries_before_forced_probe_eviction": 1222,
+      "ram_explicitly_cleared_for_probe": true,
+      "ram_natural_lru_evictions": 48046,
+      "ram_peak_charged_bytes": 8387808
+    }
+  ],
+  "disk_budget_bytes": 536870912,
+  "edges_per_edit": 51,
+  "elapsed_seconds_including_cleanup": 8.703898940002546,
+  "entry_budget": 100000,
+  "environment": {
+    "benchmark_sha256": "938a276cd054a54b65dcb53636968b124fb8af8f255d5ba0a4405dd6f39ed436",
+    "git_head": "c97445bc78fabab7a7d20a91bfee1e9a8132c705",
+    "numpy": "2.4.3",
+    "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]",
+    "source_pins": {
+      "_immutable.py": "2937a142054f81cf38a9c7bf271c4cfc5ec733529f4823c199901380375f8fb9",
+      "correlogram_engine.py": "e9de42b254bcdbb6b9529468fe5dcffb0647cc4da528269380028030f8baded6",
+      "correlogram_evidence.py": "c5a95a4e8c953db77cbe35c6bfb42fea6e6189361cbf291859daab2369eb07f9",
+      "correlogram_session_cache.py": "a798dd9cbcd934736ce86c6ee181913a925fe243b0de80300b3268e07644f823",
+      "source.py": "3a96c15e1ad7efc226ddb37aee60836a5a602193d2d868b54359d93071c29b72"
+    }
+  },
+  "final_disk_bytes": 227562000,
+  "fsync_calls": 0,
+  "kind": "synthetic-session-cache-churn",
+  "limitations": [
+    "Fabricated counts and provenance; no spike inputs, recordings, or source validation.",
+    "RAM retention uses a conservative LRU simulation, not engine scheduling.",
+    "Host load and OS caches uncontrolled; repository tests may run concurrently.",
+    "RSS includes Python/scientific imports and the disk cache in-memory index.",
+    "Disk bytes are logical file contents; allocated filesystem blocks reported separately."
+  ],
+  "near_bins": 5,
+  "outer_temporary_directory_removed": true,
+  "peak_rss_before_churn_bytes": 215293952,
+  "peak_rss_bytes": 319213568,
+  "quota_pause_probe": {
+    "cleanup": true,
+    "earlier_entry_retained": true,
+    "full": true,
+    "new_admission_paused": true,
+    "quota_bytes": 8923,
+    "used_bytes": 4462
+  },
+  "ram_budget_bytes": 8388608,
+  "raw_bins": 501,
+  "session_directory_removed": true,
+  "source_pins_unchanged": true,
+  "total_entries": 51000,
+  "utc_started": "2026-12-04T13:04:10.877061+00:00"
+}

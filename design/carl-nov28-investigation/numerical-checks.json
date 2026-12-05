@@ -1,0 +1,38 @@
+{
+  "source_revision": "e670a9a701fd881255e66f12d1572a3d4251a12b",
+  "central_bin_example": {
+    "shape": [
+      2,
+      2,
+      401
+    ],
+    "AA": 0,
+    "BB": 0,
+    "AB": 1,
+    "BA": 1,
+    "summed_merge_center": 2,
+    "direct_merge_center": 1
+  },
+  "legacy_grid": {
+    "requested_bin_seconds": 0.00025,
+    "sample_rate": 30000,
+    "integer_bin_samples": 7,
+    "actual_bin_seconds": 0.00023333333333333333,
+    "output_bins": 401,
+    "nominal_half_window_seconds": 0.05,
+    "last_positive_bin_start_seconds": 0.04666666666666667
+  },
+  "noncomposable_dedup": {
+    "radius_ticks": 9,
+    "A_kept": [
+      8
+    ],
+    "B_kept": [
+      0
+    ],
+    "merged_kept": [
+      0,
+      16
+    ]
+  }
+}

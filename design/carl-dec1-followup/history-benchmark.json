@@ -1,0 +1,137 @@
+{
+  "fixture": {
+    "kind": "finite engineering copy; synthetic full-span exposure; no biological claim",
+    "source_rows": [
+      100000000,
+      105000000
+    ],
+    "original_stats_before": {
+      "/home/cyrille/GIT/IBL/phy-data/carl/aind-b1b0782a-b3ea-4f34-81d7-b3c6e36452b3/phy/experiment1_AmplifierData_recording1_group0/spike_times.npy": [
+        66306,
+        209881885,
+        3757804664,
+        1792864146100490428,
+        1792864146101490435
+      ],
+      "/home/cyrille/GIT/IBL/phy-data/carl/aind-b1b0782a-b3ea-4f34-81d7-b3c6e36452b3/phy/experiment1_AmplifierData_recording1_group0/spike_clusters.npy": [
+        66306,
+        209881883,
+        3757804664,
+        1792864023213629972,
+        1792864023215629986
+      ],
+      "/home/cyrille/GIT/IBL/phy-data/carl/aind-b1b0782a-b3ea-4f34-81d7-b3c6e36452b3/phy/experiment1_AmplifierData_recording1_group0/spike_templates.npy": [
+        66306,
+        209881884,
+        3757804664,
+        1792864100194169128,
+        1792864100196169142
+      ],
+      "/home/cyrille/GIT/IBL/phy-data/carl/aind-b1b0782a-b3ea-4f34-81d7-b3c6e36452b3/phy/experiment1_AmplifierData_recording1_group0/amplitudes.npy": [
+        66306,
+        209881881,
+        1878902396,
+        1792863925849947287,
+        1792863925852947309
+      ]
+    },
+    "original_stats_after": {
+      "/home/cyrille/GIT/IBL/phy-data/carl/aind-b1b0782a-b3ea-4f34-81d7-b3c6e36452b3/phy/experiment1_AmplifierData_recording1_group0/spike_times.npy": [
+        66306,
+        209881885,
+        3757804664,
+        1792864146100490428,
+        1792864146101490435
+      ],
+      "/home/cyrille/GIT/IBL/phy-data/carl/aind-b1b0782a-b3ea-4f34-81d7-b3c6e36452b3/phy/experiment1_AmplifierData_recording1_group0/spike_clusters.npy": [
+        66306,
+        209881883,
+        3757804664,
+        1792864023213629972,
+        1792864023215629986
+      ],
+      "/home/cyrille/GIT/IBL/phy-data/carl/aind-b1b0782a-b3ea-4f34-81d7-b3c6e36452b3/phy/experiment1_AmplifierData_recording1_group0/spike_templates.npy": [
+        66306,
+        209881884,
+        3757804664,
+        1792864100194169128,
+        1792864100196169142
+      ],
+      "/home/cyrille/GIT/IBL/phy-data/carl/aind-b1b0782a-b3ea-4f34-81d7-b3c6e36452b3/phy/experiment1_AmplifierData_recording1_group0/amplitudes.npy": [
+        66306,
+        209881881,
+        1878902396,
+        1792863925849947287,
+        1792863925852947309
+      ]
+    },
+    "source_unchanged": true,
+    "pairs": 48209,
+    "pair_sha256": "c391dbc2c1d558e5b78f5cfcda525b6565d5384bcf42b5fc81566c77e44b0a97",
+    "graph": {
+      "neighbors": 50,
+      "ranking": "bounded-top100-union-v1",
+      "files": {
+        "_phy_curation_manifest.json": "f90068491d766779f857419edcb80b33aaa130346cfae26304584b651ebb8481",
+        "_phy_spike_clusters_base.npy": "e393e5c13eb1f4729297e615f863662cc80a0cadf5e85be032eae1cbe7d95216",
+        "spike_templates.npy": "7bd0cf69ce98dc650f1da245279a71ebb2109f699f8b4c2904e65c32d998e2fe",
+        "similar_templates.npy": "b628be295358ffa40205121bc025184805ff7bb29c9240f614ca597b45263303",
+        "curation.json": "67e978a2eccc086788f2917de8db06eecb52ac3869c451bc82823ef1814232a2"
+      },
+      "selections": 798
+    },
+    "prepared": "/tmp/phy-carl-dec1-benchmark-5m/bounded",
+    "fixture_sha256": {
+      "spike_times.npy": "deece3663e752b751080b7344e39e58d5429b1c535ff2e42b47d791dbbeee664",
+      "spike_clusters.npy": "c5fd6a2c5fec41d810564398140e32c505b0b9f60012676185d677f1823f05c9",
+      "spike_templates.npy": "c5fd6a2c5fec41d810564398140e32c505b0b9f60012676185d677f1823f05c9",
+      "amplitudes.npy": "4205a8f8a02f33f59952f45dc3d83174ba7b87fb3dc071e8147466668d53f23b"
+    }
+  },
+  "rows": 5000000,
+  "parents": [
+    525,
+    575
+  ],
+  "target": 705,
+  "export_seconds": 13.425631948979571,
+  "verification_seconds": 1.029855899978429,
+  "history_bytes": 731131,
+  "files": {
+    "_phy_parent_history/atoms-000000.bin": 65536,
+    "_phy_parent_history/catalog.json": 55150,
+    "_phy_parent_history/nodes-000003.bin": 30149,
+    "_phy_parent_history/rounds-000000.bin": 65536,
+    "_phy_parent_history/equivalence-000000.bin": 143,
+    "_phy_parent_history/frames.idx": 7392,
+    "_phy_parent_history/representatives-000000.bin": 3175,
+    "_phy_parent_history/nodes-000000.bin": 65536,
+    "_phy_parent_history/rounds-000001.bin": 38661,
+    "_phy_parent_history/frontier-000000.bin": 51137,
+    "_phy_parent_history/nodes-000002.bin": 65536,
+    "_phy_parent_history/counts-000000.bin": 3543,
+    "_phy_parent_history/frames.bin": 196024,
+    "_phy_parent_history/atoms-000001.bin": 17893,
+    "_phy_parent_history/frames-000000.bin": 184,
+    "_phy_parent_history/nodes-000001.bin": 65536
+  },
+  "atoms": 702,
+  "source_unchanged": true,
+  "assignment_oracle": "original labels with the two-parent union",
+  "peak_rss_bytes": 475439104,
+  "memory_scope": "RSS includes interpreter and mapped file pages; history working cap is 64MiB",
+  "code_sha256": {
+    "history_restore.py": "57399c79f355ddd572dc276e5179a6c23d153f7690f3be7fc10cfcac3daa22a4",
+    "history_v2.py": "94493155a7931d0309e6844e8bfd90fae010ae549059f5e8d54b247786e302e6",
+    "history_frames.py": "cc890f50621eace44e789d41dfe53a1dfd46c54e2614a59830e2099e92c5fd56",
+    "history_tables.py": "c61d5fa7bb9c520a06c42df9aec1b76e469ea527de1d176fa78850a6cf21c763",
+    "history_migration.py": "25f55e84bc8492caab4d1fd7a8c87d8e3a479780d8900dd1437aea51563ab2aa",
+    "history_memory.py": "575b8f0eaca5e439e23696ad6dd062a449a93b74cd7ea39914c83b4714afda86",
+    "history_validation.py": "55a79f4ba2b4ae14cea5aefbe82a036a5c53bdab3337501d68e989fe9138bf3c",
+    "parent_history.py": "ae919147db4b8b4718c36839f69b2e274db06ef1114f9c7655fbc0e3ddb2ebfd",
+    "replay.py": "f58e5c5dfdc0f942079735086e104824610daf91bd73fda8bc2cf8b3f1ec9e4e",
+    "source.py": "112a2cc15ca824befc3ba3fcea421600134fda00fd766d22ae4bc7600c3d3ac9",
+    "_immutable.py": "cb90381d0433f3b89dcdff0cb0181115473f0877af4e1dc702c72545afcec62e"
+  },
+  "source_revision": "f828730d957fd0b3165b8ded0762068c28182d8f"
+}

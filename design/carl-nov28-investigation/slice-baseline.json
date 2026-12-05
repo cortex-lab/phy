@@ -1,0 +1,91 @@
+{
+  "scope": "Bounded real-export contiguous-slice baseline of EXISTING NumPy/phylib window_correlograms; not prototype of proposed full-recording prepared kernel, no scale extrapolation. Units selected by slice frequency, not template similarity. Slice boundaries truncate cross-boundary pairs.",
+  "source_revision": "e670a9a701fd881255e66f12d1572a3d4251a12b",
+  "source": "/home/cyrille/GIT/IBL/phy-data/carl/aind-b1b0782a-b3ea-4f34-81d7-b3c6e36452b3/phy/experiment1_AmplifierData_recording1_group0",
+  "source_rows": 469725567,
+  "slice_rows": [
+    100000000,
+    100500000
+  ],
+  "input_sha256": {
+    "spike_times.npy": "d6e4e536db2fa63cd94412f7435b789faddae60c59ca790c28901835332f0ab1",
+    "spike_clusters.npy": "170ba5d2509c956fb7c78d64633771d9aff5bc7de9760343cd93d1a97f41743b",
+    "amplitudes.npy": "17bccd6f78f7b7d913911e7e4dea7478ab20fbaa4580c35d589e4dafcfbed9ce"
+  },
+  "slice_read_seconds": 0.014081348082982004,
+  "slice_elapsed_seconds": 296.8645666666667,
+  "distinct_units": 694,
+  "selected_units": [
+    575,
+    525,
+    577,
+    576,
+    455,
+    30,
+    531,
+    462,
+    435,
+    29,
+    84,
+    83,
+    529,
+    550,
+    127,
+    338
+  ],
+  "selected_spikes": 68321,
+  "all_unit_pairs_within_50ms": 42683004,
+  "pairs_per_input_spike": 85.366008,
+  "kernel_runs": [
+    {
+      "repeat": 0,
+      "seconds": 0.028870683978311718,
+      "result_sha256": "b34b8a066767200c016f244e919e73e1f548bd122c42869c4162aabb0d873c14"
+    },
+    {
+      "repeat": 1,
+      "seconds": 0.029066938906908035,
+      "result_sha256": "b34b8a066767200c016f244e919e73e1f548bd122c42869c4162aabb0d873c14"
+    },
+    {
+      "repeat": 2,
+      "seconds": 0.029256775975227356,
+      "result_sha256": "b34b8a066767200c016f244e919e73e1f548bd122c42869c4162aabb0d873c14"
+    }
+  ],
+  "histogram_shape": [
+    16,
+    16,
+    401
+  ],
+  "counts_dtype": "int64",
+  "peak_rss_bytes": 386199552,
+  "python": "3.12.3",
+  "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.39",
+  "os_cache": "uncontrolled, subsequent repeats warm; test process may overlap",
+  "source_stat_unchanged": true,
+  "source_stat_before": {
+    "spike_times.npy": [
+      66306,
+      209881885,
+      3757804664,
+      1792864146100490428,
+      1792864146101490435
+    ],
+    "spike_clusters.npy": [
+      66306,
+      209881883,
+      3757804664,
+      1792864023213629972,
+      1792864023215629986
+    ],
+    "amplitudes.npy": [
+      66306,
+      209881881,
+      1878902396,
+      1792863925849947287,
+      1792863925852947309
+    ]
+  },
+  "legacy_grid_warning": "0.25ms floors to 7 ticks at30kHz; histogram has401 bins and differs from an exact0.25ms/+-50ms grid"
+}

@@ -1,0 +1,38 @@
+Thu Dec  3 21:00:58 2026    /tmp/phy-interaction-verified-32.prof
+
+         60513 function calls (60301 primitive calls) in 0.158 seconds
+
+   Ordered by: cumulative time
+   List reduced from 228 to 30 due to restriction <30>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.000    0.000    0.158    0.158 benchmark_correlogram_interaction.py:160(plot)
+        1    0.000    0.000    0.158    0.158 views.py:341(plot)
+        1    0.008    0.008    0.121    0.121 views.py:293(_upload_centered)
+        4    0.000    0.000    0.109    0.027 plot.py:141(update_visual)
+        1    0.001    0.001    0.092    0.092 visuals.py:101(set_data)
+       44    0.000    0.000    0.036    0.001 base.py:507(__setitem__)
+       44    0.000    0.000    0.036    0.001 program.py:307(__setitem__)
+       12    0.000    0.000    0.036    0.003 variable.py:342(set_data)
+       13    0.035    0.003    0.036    0.003 gpudata.py:116(__setitem__)
+        1    0.000    0.000    0.035    0.035 correlogram.py:243(plot)
+        2    0.023    0.012    0.029    0.015 _index_tricks_impl.py:343(__getitem__)
+      450    0.026    0.000    0.027    0.000 utils.py:50(_get_array)
+        1    0.000    0.000    0.027    0.027 benchmark_correlogram_interaction.py:151(data)
+        1    0.007    0.007    0.027    0.027 views.py:214(get_clusters_data)
+        1    0.000    0.000    0.026    0.026 visuals.py:78(validate)
+     1140    0.017    0.000    0.017    0.000 {method 'astype' of 'numpy.ndarray' objects}
+        2    0.000    0.000    0.015    0.008 base.py:197(set_box_index)
+        1    0.002    0.002    0.012    0.012 correlogram.py:154(get_clusters_data)
+     1300    0.007    0.000    0.007    0.000 {built-in method numpy.array}
+     3105    0.001    0.000    0.006    0.000 {method 'max' of 'numpy.ndarray' objects}
+        1    0.000    0.000    0.006    0.006 views.py:455(_plot_labels)
+      143    0.000    0.000    0.005    0.000 fromnumeric.py:437(repeat)
+      147    0.000    0.000    0.005    0.000 fromnumeric.py:48(_wrapfunc)
+       64    0.000    0.000    0.005    0.000 base.py:179(add_batch_data)
+      144    0.005    0.000    0.005    0.000 {method 'repeat' of 'numpy.ndarray' objects}
+     3105    0.001    0.000    0.005    0.000 _methods.py:39(_amax)
+     3530    0.005    0.000    0.005    0.000 {method 'reduce' of 'numpy.ufunc' objects}
+        1    0.001    0.001    0.003    0.003 views.py:545(_get_correlograms_data)
+       32    0.000    0.000    0.003    0.000 color.py:58(_override_hsv)
+       65    0.001    0.000    0.003    0.000 visuals.py:864(validate)

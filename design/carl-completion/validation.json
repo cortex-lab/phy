@@ -1,0 +1,182 @@
+{
+  "runtime_commit": "9957fe8f66d6d8fe5db00fa711e20ce60a18ab59",
+  "runtime_trees": {
+    "phy": "8fdd8d5b5ab515efc079e6f9b41a9daf4f66bc31",
+    "scripts": "055c50cc9947eec46d4a1e6193f5c1d923e3463c",
+    "Makefile": "114cf0b6c73a46f8ab8b439bf69fd6200a3afa23",
+    "pyproject.toml": "b4ca987ba54765ddf10583b45002a248b8326abe",
+    "uv.lock": "013471c4681422ecb66bbf941415b8b1d63853ad",
+    "setup.py": "e748cdc5adf847ab7488d8e97870dcbd9bc33ab3",
+    "MANIFEST.in": "caee74cfaecd8c0ccb8e675230c1c45c485994a9",
+    "README.md": "3131d7b9aee82239b5f435899b9d0c9a5c9a184b"
+  },
+  "timestamp_utc": "2026-12-04T01:35:38.876169+00:00",
+  "scope": "Exact full local-gate reference plus a test-only portability follow-up, recorded below. Production implementation is unchanged.",
+  "full_gate": {
+    "command": "QT_QPA_PLATFORM=offscreen QT_OPENGL=software LIBGL_ALWAYS_SOFTWARE=1 QTWEBENGINE_DISABLE_SANDBOX=1 make test-full UV_RUN='uv run --no-sync'",
+    "exit_code": 0,
+    "core_passed": 767,
+    "core_skipped": 15,
+    "apps_passed": 1512,
+    "apps_skipped": 16,
+    "total_passed": 2279,
+    "total_skipped": 31,
+    "log": "/tmp/phy-carl-completion-final-test-full.log"
+  },
+  "native_qt": {
+    "passed": 27,
+    "exit_code": 0,
+    "log": "/tmp/phy-carl-completion-final-native-qt.log"
+  },
+  "python310": {
+    "python": "3.10.17",
+    "numpy": "2.2.6",
+    "native_raw_near": true,
+    "passed": 209,
+    "skipped": 1,
+    "exit_code": 0,
+    "log": "/tmp/phy-carl-completion-final-py310.log"
+  },
+  "python310_large_history": {
+    "passed": 13,
+    "exit_code": 0,
+    "log": "/tmp/phy-history-py310-tests.log",
+    "scope": "History-memory suite plus original 1055-unit migration/admission regression; relevant history source unchanged in final runtime."
+  },
+  "compiler_free_wheel": {
+    "passed": 127,
+    "skipped": 55,
+    "exit_code": 0,
+    "native_binary_absent": true,
+    "production_module_paths_checked": true,
+    "log": "/tmp/phy-carl-completion-final-fallback-tests.log"
+  },
+  "native_build": {
+    "sdist": true,
+    "wheel": true,
+    "exit_code": 0,
+    "log": "/tmp/phy-carl-completion-final-build.log"
+  },
+  "fallback_build": {
+    "compiler": "/nonexistent",
+    "exit_code": 0,
+    "log": "/tmp/phy-carl-completion-final-fallback-build.log"
+  },
+  "doc_check": {
+    "exit_code": 0,
+    "log": "/tmp/phy-carl-completion-final-doc-check.log"
+  },
+  "lint_format": {
+    "included_by": "make test-full",
+    "benchmark_tools_checked_separately": true,
+    "exit_code": 0
+  },
+  "review": {
+    "model": "GPT-6.1 Sol",
+    "effort": "high",
+    "outstanding_blockers": 0
+  },
+  "limits": [
+    "Finite Carl AIND engineering copies, not full B01_1171 performance acceptance.",
+    "No native Windows/macOS execution on this local Linux host.",
+    "Allocation budgets and observed timings do not establish total-process memory or universal latency bounds."
+  ],
+  "package_sha256": {
+    "/tmp/phy-carl-completion-final-packages/.gitignore": "684888c0ebb17f374298b65ee2807526c066094c701bcc7ebbe1c1095f494fc1",
+    "/tmp/phy-carl-completion-final-packages/phy-2.2.0.dev0-cp312-cp312-linux_x86_64.whl": "51cbb39f2e0c1486a246c7b0ac9cccdf95b212e35c5735c3fa38679d2085b3f8",
+    "/tmp/phy-carl-completion-final-packages/phy-2.2.0.dev0.tar.gz": "5aad14085084b5340226fde776fabb0229a503f0b6be0f693a90b8be9287642b",
+    "/tmp/phy-carl-completion-final-fallback/wheels/.gitignore": "684888c0ebb17f374298b65ee2807526c066094c701bcc7ebbe1c1095f494fc1",
+    "/tmp/phy-carl-completion-final-fallback/wheels/phy-2.2.0.dev0-cp312-cp312-linux_x86_64.whl": "05bb88d62c3bea3a8df18a8bee350f8157313f7edb4a3ac81bc6dc7b09eeb088"
+  },
+  "codespell": {
+    "exit_code": 0,
+    "scope": "Changed implementation, documentation, benchmark tools and completion evidence."
+  },
+  "test_fixture_followup": {
+    "commit": "ffc99c6ca65291d77a3ca34cd56b5764a1b0182f",
+    "changed_files": [
+      "phy/apps/large_recording/tests/test_ccg_exclusion_view.py",
+      "phy/apps/large_recording/tests/test_correlogram_demand_evidence.py",
+      "phy/apps/large_recording/tests/test_global_order_cursor.py",
+      "phy/apps/large_recording/tests/test_prepared_sweep.py"
+    ],
+    "production_source_unchanged": true,
+    "cache_contract": "The original full-gate receipt retains its exact original test tree. This follow-up changes test fixtures only; focused checks cover every changed test module. Full cross-platform CI validates the new test tree.",
+    "offscreen_view": {
+      "passed": 55,
+      "repeats": 5,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-focus-offscreen.log"
+    },
+    "native_view": {
+      "passed": 55,
+      "repeats": 5,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-focus-native.log"
+    },
+    "python310_view": {
+      "passed": 33,
+      "repeats": 3,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-focus-py310.log"
+    },
+    "source_cursor": {
+      "passed": 38,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-portable-tests.log"
+    },
+    "python310_source_cursor": {
+      "passed": 38,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-portable-tests-py310.log"
+    },
+    "prepared_counter": {
+      "passed": 17,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-pinned-descriptor-tests.log"
+    },
+    "lint_format": {
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-portable-final-style.log"
+    },
+    "build": {
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-portability-build.log"
+    }
+  },
+  "activation_fixture_followup": {
+    "commit": "e00093e680d400ed897915168482770c64e4cbfd",
+    "production_source_unchanged": true,
+    "reproduction": "The full-GUI QWidget cases explicitly deactivate the top-level, observe that child setFocus does not establish real input focus, then verify actual activation and focus before keyboard dispatch.",
+    "offscreen_view": {
+      "passed": 55,
+      "repeats": 5,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-focus-activation-final-offscreen.log"
+    },
+    "native_view": {
+      "passed": 55,
+      "repeats": 5,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-focus-activation-final-native.log"
+    },
+    "python310_view": {
+      "passed": 33,
+      "repeats": 3,
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-focus-activation-final-py310.log"
+    },
+    "lint_format": {
+      "exit_code": 0,
+      "log": "/tmp/phy-carl-ci-focus-activation-style.log"
+    },
+    "ci_reference": {
+      "head": "5e9363f7b2aeaa2e6dbae37717eaecf50770c013",
+      "run": 47250665733,
+      "linux_matrix": "all passed",
+      "windows_matrix": "all passed",
+      "macos311": "passed",
+      "macos310_312": "prior focus precondition failed; final fixture requires new CI"
+    }
+  }
+}

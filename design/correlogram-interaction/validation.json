@@ -1,0 +1,63 @@
+{
+  "source_revision": "f902b252d0d4d0addd42431fe41c72bb5aa07606",
+  "full_gate": {
+    "status": "passed",
+    "normal_exit": true,
+    "core": {
+      "passed": 767,
+      "skipped": 15
+    },
+    "apps": {
+      "passed": 1436,
+      "skipped": 16
+    },
+    "command": "QT_QPA_PLATFORM=offscreen QT_OPENGL=software LIBGL_ALWAYS_SOFTWARE=1 QTWEBENGINE_DISABLE_SANDBOX=1 make test-full UV_RUN='uv run --no-sync'",
+    "includes": [
+      "make lint",
+      "make format-check"
+    ],
+    "log_sha256": "85ba7e5fce85193f121b728604164afe036f8dbc9144b181b0368830e15cfc18"
+  },
+  "native_graphics": {
+    "passed": 79,
+    "skipped": 1,
+    "scope": "Plot visuals, canvas, owned/borrowed attribute buffers, native reuse/shrink/grow handles, sampled/full views, keyboard scope and delivery. Mesa on owned Xvfb :1. Legacy unstable memory-profiler benchmark remains skipped.",
+    "command": "DISPLAY=:1 PYTHONPATH=/tmp QT_QPA_PLATFORM=xcb QT_OPENGL=software LIBGL_ALWAYS_SOFTWARE=1 QTWEBENGINE_DISABLE_SANDBOX=1 uv run --no-sync pytest -q --no-cov -p phy_dec2_native_focus phy/plot/tests/test_visuals.py phy/plot/tests/test_base.py phy/plot/tests/test_attribute_buffers.py phy/apps/large_recording/tests/test_ccg_exclusion_view.py phy/apps/large_recording/tests/test_full_correlogram_view.py phy/apps/large_recording/tests/test_correlogram_service.py",
+    "log_sha256": "dbd62e73b88cd498723ec35b0dd59e5dd5fcb443c40dd6cfd410c3e9b3edf55e",
+    "focus_helper_sha256": "0fc0b9cd8e1e8b5cde040e406be94feb4070bf5b29fc851cb18e9f0208ecc56d"
+  },
+  "docs": {
+    "status": "passed",
+    "command": "QT_QPA_PLATFORM=xcb make doc-check UV_RUN=/tmp/phy-carl-uv-run",
+    "wrapper": "uv run --no-sync; mkdocs output /tmp/phy-carl-doc-site; pre-existing site/ preserved",
+    "log_sha256": "7787277d43af646ec2af3daf341cc60f4cbcd8d339d2478d47b0ee5af6f06d48"
+  },
+  "build": {
+    "status": "passed",
+    "command": "uv build --out-dir /tmp/phy-interaction-dist",
+    "artifacts": {
+      ".gitignore": "684888c0ebb17f374298b65ee2807526c066094c701bcc7ebbe1c1095f494fc1",
+      "phy-2.2.0.dev0-cp312-cp312-linux_x86_64.whl": "f1737843867e57c13894190ac7e58964ebca0189e3a8357b92f0466e95ed0370",
+      "phy-2.2.0.dev0.tar.gz": "f8e44f8e9dab047e2e338972a274b27877ae892acca258496043c87e37abd95e"
+    }
+  },
+  "environment": {
+    "python": "3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]",
+    "numpy": "2.4.3",
+    "phylib": "2.7.1",
+    "qt": "5.15.14",
+    "pyqt": "5.15.11",
+    "scope": "Preserved uv --no-sync environment; Linux/Mesa/Xvfb only, not a fresh installation or cross-platform gate"
+  },
+  "benchmark": {
+    "source_pins_verified": true,
+    "exact_counts_and_normalized_values_verified": true,
+    "full_only_pixels_match_original_renderer": true,
+    "final_stress_pixels_restore_exactly": true,
+    "full_source_timestamp_sweeps_attempted": 0,
+    "peak_rss_bytes_time_v": 1107156992,
+    "rss_scope": "Linux /usr/bin/time peak RSS for final verified benchmark process; not GPU memory or an aggregate concurrent-process peak",
+    "stress_scope": "Real merge/split/undo and rapid native key requests; demand lease held during missing split work, then cancelled and restored to covered selection. No uncancelled full split throughput claim."
+  },
+  "stopping_point": "Draft PR update. No merge/release; full B01 and hardware/cross-platform acceptance remain external."
+}
