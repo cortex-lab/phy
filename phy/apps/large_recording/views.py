@@ -114,6 +114,8 @@ class SampledCorrelogramView(CorrelogramView):
 
     def set_state(self, state):
         state = dict(state)
+        # Full ACGs always use raw counts, including previously saved preferences.
+        state['deduplicate_full_acg'] = False
         migrating = state.get('preference_version', 0) < self._preference_version
         if migrating:
             # Old defaults selected a nonprepared 0.25-ms grid and deduplicated
@@ -207,9 +209,10 @@ class SampledCorrelogramView(CorrelogramView):
 
     def _histogram_color(self, bunch):
         color = np.array(bunch.base_color, dtype=float, copy=True)
-        if self.full_service is not None and bunch.pair_index[0] != bunch.pair_index[1]:
+        diagonal = bunch.pair_index[0] == bunch.pair_index[1]
+        if self.full_service is not None and not diagonal:
             color[:3] = 1
-        if not bunch.full:
+        if not bunch.full and not diagonal:  # sampled tint: CCGs only; ACGs keep their unit colour
             strength = self.sampled_tint / 100
             color[:3] = (1 - strength) * color[:3] + strength * np.asarray(
                 self._sampled_tint_color
@@ -290,7 +293,7 @@ class SampledCorrelogramView(CorrelogramView):
                 self.cluster_ids,
                 bin_size=self.bin_size,
                 window_size=self.window_size,
-                dedup=self.deduplicate_full_acg,
+                dedup=False,
                 enabled=self.show_full and self._full_enabled,
                 prefetch_enabled=self.show_full,
                 exclusion_ms=self.exclusion_ms,
@@ -302,13 +305,6 @@ class SampledCorrelogramView(CorrelogramView):
     def toggle_full_recording(self, checked):
         """Compare full-recording evidence with sampled windows on the same grid."""
         self.show_full = bool(checked)
-        self._request_full()
-        if self.cluster_ids:
-            self.plot()
-
-    def toggle_full_acg_duplicates(self, checked):
-        """Remove amplitude-priority duplicates in full ACGs; CCGs remain raw."""
-        self.deduplicate_full_acg = bool(checked)
         self._request_full()
         if self.cluster_ids:
             self.plot()
@@ -358,7 +354,7 @@ class SampledCorrelogramView(CorrelogramView):
                 bunch.base_color = (1.0, 1.0, 1.0, bunch.color[3])
             bunch.color = self._histogram_color(bunch)
             bunch.scope = (
-                ('F dedup' if i == j and self.deduplicate_full_acg else 'F raw')
+                'F raw'
                 if bunch.full
                 else ('S sampled / ' + state if state != 'sampled' else 'S sampled')
             )
@@ -885,9 +881,6 @@ class SampledCorrelogramView(CorrelogramView):
         super().attach(gui)
         if self.full_service is not None:
             self.actions.add(self.toggle_full_recording, checkable=True, checked=self.show_full)
-            self.actions.add(
-                self.toggle_full_acg_duplicates, checkable=True, checked=self.deduplicate_full_acg
-            )
             self.actions.add(self.use_prepared_grid)
             self.actions.add(self.set_sampled_tint, prompt=True)
             self.actions.add(

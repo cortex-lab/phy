@@ -13,6 +13,8 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Keep sampled ACGs in their unit colour and show full ACGs as raw counts;
+  remove the full-ACG duplicate toggle while retaining deduplicated exports.
 - Keep the previous complete correlogram frame visible during replacement, with
   coherent labels and disabled stale-cell transfers. Crop narrower prepared
   windows to complete bins without recounting pairs.

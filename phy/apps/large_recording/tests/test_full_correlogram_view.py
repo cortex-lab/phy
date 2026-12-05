@@ -209,6 +209,7 @@ def test_prepared_window_crop_uses_one_effective_grid_and_survives_reopen(qtbot,
         assert service.requests[-1][1]['window_size'] == view.window_size
         assert 'cropped from requested 50 ms' in view.status
         saved = dict(view.state)
+        saved['deduplicate_full_acg'] = True  # Previously deliberate setting is retired too.
         view.use_prepared_grid()
         view.set_state(saved)
         assert view.window_size == effective.window_size
@@ -297,11 +298,9 @@ def test_mixed_cells_toggles_labels_baseline_grid_controls_and_close(qtbot, tmp_
         view.toggle_cross_exclusion(True)
         assert service.requests[-1][1]['exclude_auto']
         assert service.requests[-1][1]['exclude_cross']
-        view.toggle_full_acg_duplicates(True)
-        assert view.get_clusters_data()[0].scope == 'F dedup'
-        assert service.requests[-1][1]['dedup']
-        view.toggle_full_acg_duplicates(False)
+        assert not service.requests[-1][1]['dedup']
         assert view.get_clusters_data()[0].scope == 'F raw'
+        assert view.actions.get('toggle_full_acg_duplicates') is None
         view.toggle_full_recording(False)
         assert all(b.scope == 'S sampled' for b in view.get_clusters_data())
         assert service.requests[-1][1]['enabled'] is False
@@ -350,13 +349,12 @@ def test_preference_migration_once_and_deliberate_grid_roundtrip(qtbot, tmp_path
         assert 'full_brightness' not in view.state
         view.cluster_ids = [7]
         view.set_bin(0.25)
-        view.toggle_full_acg_duplicates(True)
         view.set_sampled_tint(60)
         saved = dict(view.state)
         view.use_prepared_grid()
         view.set_state(saved)
         assert view.bin_size == 0.00025 and view.grid_mode == 'custom'
-        assert view.deduplicate_full_acg and view.sampled_tint == 60
+        assert not view.deduplicate_full_acg and view.sampled_tint == 60
         view.cluster_ids = [7]
         view._request_full()
         assert service.requests[-1][1]['allow_incompatible']
@@ -428,8 +426,10 @@ def test_sampled_tint_only_updates_colors_and_preserves_full_cells(
             np.testing.assert_array_equal(bunch.correlogram, before)
             assert bunch.data_bounds == bound
             assert bunch.color[3] == bunch.base_color[3]
-            np.testing.assert_array_equal(
-                bunch.color[:3], bunch.base_color[:3] if bunch.full else (0.85, 0.94, 1.0)
+            diagonal = bunch.pair_index[0] == bunch.pair_index[1]
+            np.testing.assert_array_equal(  # sampled tint: CCGs only; ACGs keep their unit colour
+                bunch.color[:3],
+                bunch.base_color[:3] if bunch.full or diagonal else (0.85, 0.94, 1.0),
             )
         np.testing.assert_array_equal(raw, np.arange(501))
         np.testing.assert_array_equal(counts, np.arange(n_bins))
