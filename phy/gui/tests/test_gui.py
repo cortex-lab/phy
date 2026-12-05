@@ -7,7 +7,6 @@
 import logging
 
 import pytest
-
 from phylib.utils import connect, emit, unconnect
 from pytest import raises
 
@@ -498,3 +497,32 @@ def test_gui_restore_geometry_starts_and_cancels_settling(tempdir, qtbot, mode):
     assert gui._dock_state_pending is None
     assert getattr(gui, '_dock_quiet_timer', None) is None
     assert getattr(gui, '_dock_deadline_timer', None) is None
+
+
+def test_gui_maximized_dock_widths_roundtrip(tempdir, qtbot):
+    def make():
+        gui = GUI(config_dir=tempdir)
+        qtbot.addWidget(gui)
+        for _ in range(3):
+            gui.add_view(_create_canvas())
+        return gui
+
+    def widths(gui):
+        return [d.width() for d in gui.findChildren(QDockWidget) if d.isVisible()]
+
+    saved = make()
+    saved.showMaximized()
+    qtbot.waitExposed(saved)
+    qtbot.wait(250)
+    docks = [d for d in saved.findChildren(QDockWidget) if d.isVisible()]
+    saved.resizeDocks(docks[:1], [150], Qt.Horizontal)
+    qtbot.wait(100)
+    expected = widths(saved)
+    saved.close()
+    restored = make()
+    restored.show()
+    qtbot.waitExposed(restored)
+    qtbot.waitUntil(lambda: getattr(restored, '_dock_state_pending', None) is None, timeout=4000)
+    assert restored.isMaximized()
+    assert widths(restored) == expected
+    restored.close()

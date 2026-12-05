@@ -1016,6 +1016,7 @@ class GUI(QMainWindow):
         This function can be called in `on_show()`.
 
         """
+        self._cancel_dock_state()
         if not gs:
             return
         if gs.get('geometry', None):
@@ -1055,8 +1056,9 @@ class GUI(QMainWindow):
         deadline.setSingleShot(True)
         deadline.timeout.connect(self._finish_dock_state)
         self._dock_deadline_timer = deadline
-        deadline.start(self._DOCK_SETTLE_MS)
-        quiet.start()
+        if not self.isMinimized():
+            deadline.start(self._DOCK_SETTLE_MS)
+            quiet.start()
 
     def _apply_pending_dock_state(self):
         state = getattr(self, '_dock_state_pending', None)
@@ -1070,5 +1072,24 @@ class GUI(QMainWindow):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         quiet = getattr(self, '_dock_quiet_timer', None)
-        if quiet is not None and getattr(self, '_dock_state_pending', None) is not None:
+        if (
+            quiet is not None
+            and getattr(self, '_dock_state_pending', None) is not None
+            and not self.isMinimized()
+        ):
             quiet.start()
+
+    def changeEvent(self, e):
+        from .qt import QEvent
+
+        super().changeEvent(e)
+        if e.type() != QEvent.WindowStateChange:
+            return
+        deadline = getattr(self, '_dock_deadline_timer', None)
+        if deadline is not None:
+            if self.isMinimized():
+                deadline.stop()
+                self._dock_quiet_timer.stop()
+            elif not deadline.isActive():
+                deadline.start(self._DOCK_SETTLE_MS)
+                self._dock_quiet_timer.start()
