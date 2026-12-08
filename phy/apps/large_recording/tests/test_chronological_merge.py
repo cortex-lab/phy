@@ -208,3 +208,41 @@ def test_oversized_input_chunk_refused_and_streams_closed():
     with pytest.raises(ValueError, match='row budget'):
         next(merge_chunks(streams, 2))
     assert not finished and closed == {0, 1}
+
+
+def test_array_merge_policy_and_parity_beyond_64_roots(monkeypatch):
+    """Merged units may span >64 roots; the array path must match the heap exactly."""
+    from types import SimpleNamespace
+
+    from phy.apps.large_recording import refractory_store as rs
+
+    assert rs._use_array_merge(4096, 64) and rs._use_array_merge(1024, 128)
+    assert not rs._use_array_merge(512, 256)  # Measured slower than the heap.
+    assert not rs._use_array_merge(255, 2)  # Tiny chunks keep the heap.
+    rng = np.random.default_rng(3)
+    data = []
+    for root in range(130):
+        n = int(rng.integers(1, 400))
+        ticks = np.sort(rng.integers(0, 5000, n))  # Many ties across roots.
+        data.append(
+            {
+                'spike_times.npy': ticks,
+                'spike_clusters.npy': np.full(n, root, dtype=np.int64),
+                'amplitudes.npy': rng.random(n),
+            }
+        )
+
+    def unit_batches(store, source, root, batch, cancel):
+        for i in range(0, len(data[root]['spike_times.npy']), batch):
+            yield {k: v[i : i + batch] for k, v in data[root].items()}
+
+    monkeypatch.setattr(rs, '_unit_batches', unit_batches)
+    store = SimpleNamespace(global_row_order=False, index_memory_bytes=0)
+    source = SimpleNamespace(batch_size=4096, max_bytes=64 * 1024**2)
+    outputs = {}
+    for array in (False, True):
+        monkeypatch.setattr(rs, '_use_array_merge', lambda batch, roots, array=array: array)
+        batches = list(rs._chronological(store, source, range(130), None))
+        outputs[array] = {k: np.concatenate([b[k] for b in batches]) for k in data[0]}
+    for key in data[0]:
+        np.testing.assert_array_equal(outputs[False][key], outputs[True][key])

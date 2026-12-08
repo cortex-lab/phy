@@ -10,7 +10,8 @@ from phy.apps.large_recording.refractory_store import _chronological
 
 
 @pytest.mark.parametrize(
-    'roots,batch_size,array_merge', [(3, 1, False), (3, 512, True), (65, 512, False)]
+    'roots,batch_size,array_merge',
+    [(3, 1, False), (3, 512, True), (65, 512, True), (65, 256, False), (130, 512, False)],
 )
 def test_production_merge_preserves_global_ties_and_bounded_dispatch(
     monkeypatch, roots, batch_size, array_merge

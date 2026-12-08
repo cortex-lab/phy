@@ -352,6 +352,23 @@ def _unit_batches(store, source, root, batch_size, cancel):
         batches.close()
 
 
+def _use_array_merge(batch_size, roots):
+    """Array prefixes eliminate per-row Python work (and GIL hold) for merged roots.
+
+    Each watermark round costs a few searches per active root and exhausts at
+    least one chunk, so the array merge wins while chunks are large relative to
+    the root count. Tiny chunks keep the measured heap fallback.
+    """
+    return batch_size >= 256 and (roots <= 64 or batch_size >= ARRAY_MERGE_ROWS_PER_ROOT * roots)
+
+
+# tools/benchmark_merge_root_threshold.py, uneven rates, s per million rows
+# (heap/array): 65 roots 1.28/0.16, 128 roots 1.30/0.50, 256 roots 1.35/1.65.
+# Break-even is near 2.5 rows per root; 4 keeps a margin (about 180 roots at
+# the default 64 MiB budget, up from 64). The heap holds the GIL for every row.
+ARRAY_MERGE_ROWS_PER_ROOT = 4
+
+
 def _chronological(store, source, roots, cancel):
     """Merge ordered unit chunks using watermarks; scratch never scales with spikes."""
     import heapq
@@ -370,10 +387,11 @@ def _chronological(store, source, roots, cancel):
         raise RefractoryUnavailable('RP ancestor streams exceed memory budget.')
     batch_size = min(source.batch_size, max(1, available // (512 * max(1, len(roots)))))
     streams = [_unit_batches(store, source, r, batch_size, cancel) for r in roots]
-    # Array prefixes eliminate per-row Python work for ordinary selected roots.
-    # Tiny chunks and large root sets can make repeated watermark searches more
-    # expensive than the heap; keep the measured safe fallback for those cases.
-    if batch_size >= 256 and len(roots) <= 64:
+    array = _use_array_merge(batch_size, len(roots))
+    from .perf_trace import note
+
+    note('merge', path='array' if array else 'heap', roots=len(roots), batch_size=batch_size)
+    if array:
         from .chronological_merge import merge_chunks
 
         yield from merge_chunks(streams, batch_size, cancel)
