@@ -13,6 +13,16 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Keep the GUI responsive during long curation sessions with many merges: the
+  prefetch planner, which runs on the GUI thread after every selection, edit and
+  finished job, now ranks each queued unit by template similarity once per
+  membership, on a background thread, instead of on every pass on the GUI thread.
+  Prefetch jobs are also smaller, so they
+  finish between interruptions, and timestamps of units spanning up to about 180
+  original units merge without per-spike Python work (previously 64).
+- Add an opt-in performance trace (`PHY_PERF_TRACE=1`) that records GUI freezes with
+  sampled stacks, CPU use, prefetch planning time and background job timings to
+  `phy-perf-trace.jsonl`.
 - Simplify parent restoration to one action that expands recorded merge levels and
   certified earlier routes, recovering exact historical IDs and available metadata.
   Changed components remain fresh and unlabelled; legacy journals keep their semantics.

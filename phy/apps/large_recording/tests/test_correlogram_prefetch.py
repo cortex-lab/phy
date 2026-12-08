@@ -310,3 +310,264 @@ def test_resume_discards_units_merged_while_full_mode_was_off(qtbot, tmp_path, m
         assert service._prefetch_payload is None
     finally:
         service.close()
+
+
+def _service_with_ranking(monkeypatch, calls, units=range(8)):
+    expressions = {u: {'kind': 'source', 'unit': u} for u in units}
+    session = Bunch(
+        membership_snapshot=lambda ids=None: {
+            u: e for u, e in expressions.items() if ids is None or u in ids
+        }
+    )
+
+    def ranking(unit):
+        calls.append(unit)
+        return [(u, 1.0 / (1 + abs(u - unit))) for u in sorted(expressions) if u != unit]
+
+    ctl = Bunch(
+        dir_path='.',
+        bounded_session=session,
+        similarity='current',
+        similarity_functions={'current': ranking},
+    )
+    monkeypatch.setattr(
+        module, '_Worker', lambda *a, **k: Bunch(submit=lambda j: None, stop=lambda: None)
+    )
+    return CorrelogramService(ctl), expressions
+
+
+def test_planner_ranks_each_anchor_once_per_membership(qtbot, monkeypatch):
+    """Planning runs on the GUI thread after every action: re-ranking is cached."""
+    calls = []
+    service, expressions = _service_with_ranking(monkeypatch, calls)
+    try:
+        service._pending_anchors = {u: expressions[u] for u in (1, 2)}
+        current = {u: e for u, e in expressions.items()}
+        for _ in range(5):
+            service._plan_prefetch(current, {}, schedule=False)
+        assert sorted(calls) == [1, 2]
+        assert service._plan_stats['hits'] == 2 and service._plan_stats['ranked'] == 0
+        # A changed membership is ranked again; the old entry stays harmless.
+        merged = {'kind': 'union', 'parts': [expressions[1], expressions[3]]}
+        service._pending_anchors = {1: merged}
+        current[1] = merged
+        service._plan_prefetch(current, {}, schedule=False)
+        assert sorted(calls) == [1, 1, 2]
+        assert service._prefetch_payload is not None
+    finally:
+        service.close()
+
+
+def test_planner_ranking_cache_is_bounded(qtbot, monkeypatch):
+    calls = []
+    service, expressions = _service_with_ranking(monkeypatch, calls)
+    monkeypatch.setattr(module, 'RANKING_CACHE_MAX', 3)
+    try:
+        ranking = service.controller.similarity_functions['current']
+        for u in range(6):
+            service._ranked_neighbours(u, expressions[u], ranking)
+        assert len(service._ranking_cache) == 3
+        service._ranked_neighbours(0, expressions[0], ranking)  # evicted: ranked again
+        assert calls.count(0) == 2
+    finally:
+        service.close()
+
+
+def test_planner_time_and_monitor_lifetime_are_traced(qtbot, tmp_path, monkeypatch):
+    import json
+
+    from phy.apps.large_recording import perf_trace
+
+    monkeypatch.setenv(perf_trace.TRACE_ENV, '1')
+    perf_trace.stop_trace()
+    trace = perf_trace.start_trace(tmp_path)
+    users = perf_trace._monitor['users']
+    calls = []
+    service, expressions = _service_with_ranking(monkeypatch, calls)
+    try:
+        assert perf_trace._monitor['users'] == users + 1
+        service._pending_anchors = {1: expressions[1]}
+        service._plan_prefetch(dict(expressions), {}, schedule=False)
+    finally:
+        service.close()
+        perf_trace.stop_trace()
+    assert perf_trace._monitor['users'] == users
+    assert service._ranking_cache == {}
+    plans = [json.loads(x) for x in trace.read_text().splitlines()]
+    plans = [e for e in plans if e['type'] == 'plan']
+    assert plans and plans[0]['ranked'] == 1 and plans[0]['pending'] == 1
+
+
+def test_no_activity_monitor_without_tracing(qtbot, monkeypatch):
+    from phy.apps.large_recording import perf_trace
+
+    monkeypatch.delenv(perf_trace.TRACE_ENV, raising=False)
+    users = perf_trace._monitor['users']
+    service, _ = _service_with_ranking(monkeypatch, [])
+    try:
+        assert perf_trace._monitor['users'] == users  # No event filter for ordinary users.
+    finally:
+        service.close()
+
+
+def test_planner_budget_ranks_few_anchors_and_skips_dead_neighbours(qtbot, monkeypatch):
+    calls = []
+    units = range(400)
+    service, expressions = _service_with_ranking(monkeypatch, calls, units)
+    try:
+        service._pending_anchors = {u: expressions[u] for u in range(0, 200, 2)}
+        current = dict(expressions)
+        del current[1]  # A dead neighbour never enters a star.
+        service._plan_prefetch(current, {}, schedule=False)
+        anchors = service._prefetch_payload[1]['anchors']
+        assert len(anchors) <= module.PREFETCH_MAX_PAIRS // 51 + 1
+        assert len(calls) <= len(anchors) + 1  # At most the overflowing anchor is extra.
+        assert all(1 not in pair for pair in service._prefetch_payload[1]['pairs'])
+        service._plan_prefetch(current, {}, schedule=False)
+        assert service._plan_stats['ranked'] <= 1  # The overflow anchor was cached.
+    finally:
+        service.close()
+
+
+def _background_service(monkeypatch, n_units=6):
+    """A service whose controller uses the built-in template similarity."""
+    import numpy as np
+
+    spike_templates = np.repeat(np.arange(n_units), 5)
+    similar = np.eye(n_units)
+    for u in range(n_units - 1):
+        similar[u, u + 1] = similar[u + 1, u] = 0.5
+    rows = {u: np.flatnonzero(spike_templates == u) for u in range(n_units)}
+    clustering = Bunch(
+        spikes_per_cluster=rows,
+        cluster_ids=list(rows),
+        membership_snapshot=lambda ids=None: {u: rows[u] for u in (ids or rows)},
+    )
+    expressions = {u: {'kind': 'source', 'unit': u} for u in rows}
+    session = Bunch(
+        membership_snapshot=lambda ids=None: {
+            u: e for u, e in expressions.items() if ids is None or u in ids
+        }
+    )
+    sync_calls = []
+    ctl = Bunch(
+        dir_path='.',
+        bounded_session=session,
+        similarity='template',
+        similarity_functions={'template': lambda u: sync_calls.append(u) or []},
+        supervisor=Bunch(clustering=clustering, _uses_background_similarity=lambda: True),
+        model=Bunch(spike_templates=spike_templates, similar_templates=similar),
+    )
+    monkeypatch.setattr(
+        module, '_Worker', lambda *a, **k: Bunch(submit=lambda j: None, stop=lambda: None)
+    )
+    return CorrelogramService(ctl), expressions, sync_calls
+
+
+def test_planner_ranks_new_anchors_off_the_gui_thread(qtbot, monkeypatch):
+    service, expressions, sync_calls = _background_service(monkeypatch)
+    try:
+        service._payload = ({}, {})
+        service._prefetch_enabled = True
+        service._pending_anchors = {2: expressions[2]}
+        current = dict(expressions)
+        service._plan_prefetch(current, {}, schedule=False)
+        # The GUI thread neither ranked nor planned the anchor: it was requested.
+        assert not sync_calls and service._prefetch_payload is None
+        assert service._plan_stats['deferred'] == 1 and len(service._ranking_inflight) == 1
+        qtbot.waitUntil(lambda: service._prefetch_payload is not None, timeout=5000)
+        pairs = service._prefetch_payload[1]['pairs']
+        assert (2, 2) in pairs and (1, 2) in pairs and (2, 3) in pairs  # Neighbours of 2.
+        assert not sync_calls and not service._ranking_inflight
+        service._plan_prefetch(current, {}, schedule=False)  # Cached now: no new request.
+        assert service._plan_stats['deferred'] == 0 and service._plan_stats['hits'] == 1
+    finally:
+        service.close()
+
+
+def test_plugin_similarity_keeps_the_synchronous_ranking(qtbot, monkeypatch):
+    service, expressions, sync_calls = _background_service(monkeypatch)
+    service.controller.supervisor._uses_background_similarity = lambda: False
+    try:
+        service._pending_anchors = {2: expressions[2]}
+        service._plan_prefetch(dict(expressions), {}, schedule=False)
+        assert sync_calls == [2] and service._ranker is None
+    finally:
+        service.close()
+
+
+def test_closing_the_service_discards_ranking_requests(qtbot, monkeypatch):
+    service, expressions, _ = _background_service(monkeypatch)
+    try:
+        service._payload = ({}, {})
+        service._prefetch_enabled = True
+        service._pending_anchors = {2: expressions[2]}
+        service._plan_prefetch(dict(expressions), {}, schedule=False)
+        service.close()  # Closing cancels the request: nothing is delivered or stored.
+        qtbot.wait(100)
+        assert service._ranking_cache == {} and service._ranker is None
+    finally:
+        service.close()
+
+
+def test_cancelled_job_does_not_strand_a_replanned_job(qtbot, monkeypatch):
+    """Rankings arriving before the cancelled job's packet must still start the new plan."""
+    service, expressions, _ = _background_service(monkeypatch)
+    try:
+        service._payload = ({}, {})
+        service._prefetch_enabled = True
+        cancel = module.Event()
+        service._prefetch_cancel = cancel
+        service._active_prefetch_payload = ({}, {'anchors': []})
+        cancel.set()
+        service._pending_anchors = {2: expressions[2]}
+        service._plan_prefetch(dict(expressions), {}, schedule=False)
+        qtbot.waitUntil(lambda: service._prefetch_payload is not None, timeout=5000)
+        service._prefetch_timer.stop()
+        assert not service._prefetch_timer.isActive()  # The cancelled job blocked scheduling.
+        service._prefetch_finished((cancel, None))
+        assert service._prefetch_timer.isActive()  # Its packet now starts the replanned job.
+    finally:
+        service.close()
+
+
+def test_overlapping_ranking_requests_keep_their_own_results(qtbot, monkeypatch):
+    service, expressions, _ = _background_service(monkeypatch)
+    try:
+        ranker = service._prefetch_ranker()
+        service._ranking_inflight = {'a': 1, 'b': 3}
+        service._rankings_ready(({'a': 1}, {'a': [2]}))
+        assert service._ranking_inflight == {'b': 3}  # B is still running.
+        service._rankings_ready(({'b': 3}, {'b': [2, 4]}))
+        assert service._ranking_cache == {'a': [2], 'b': [2, 4]}
+        service._ranking_inflight = {'c': 5}
+        service._rankings_ready(({'c': 5}, None))  # A failed request frees its keys.
+        assert not service._ranking_inflight and ranker is service._ranker
+    finally:
+        service.close()
+
+
+def test_failing_seed_is_planned_alone_and_more_than_one_batch_drains(qtbot, monkeypatch):
+    service, expressions, _ = _background_service(monkeypatch)
+    monkeypatch.setattr(module, 'MAX_SEEDS_PER_REQUEST', 2)
+    try:
+        ranker = service._prefetch_ranker()
+        real = ranker._cache.rank
+        monkeypatch.setattr(
+            ranker._cache,
+            'rank',
+            lambda snap, seeds, cancelled: (
+                (_ for _ in ()).throw(RuntimeError('boom'))
+                if seeds == [1]
+                else real(snap, seeds, cancelled)
+            ),
+        )
+        service._payload = ({}, {})
+        service._prefetch_enabled = True
+        service._pending_anchors = {u: expressions[u] for u in (1, 2, 3, 4)}
+        service._plan_prefetch(dict(expressions), {}, schedule=False)
+        qtbot.waitUntil(lambda: len(service._ranking_cache) == 4, timeout=5000)
+        assert not service._ranking_inflight
+        assert service._prefetch_payload[1]['anchors']  # Planned once ranked.
+    finally:
+        service.close()

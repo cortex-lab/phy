@@ -1,5 +1,6 @@
 """Selection-scoped trusted-hit and serialized demand lanes; Qt delivery only."""
 
+import time
 from collections import OrderedDict
 from concurrent.futures import CancelledError
 from contextlib import nullcontext, suppress
@@ -11,9 +12,11 @@ from threading import Event, Lock, Thread
 from phy.gui.qt import QObject, Qt, QTimer, pyqtSignal
 from phy.gui.tasks import heavy_io
 
+from . import perf_trace
 from .correlogram_engine import CorrelogramEngine
 from .correlograms import CorrelogramGrid
 from .live_summaries import LiveSummaryEngine, _check_cancel
+from .prefetch_ranking import MAX_SEEDS_PER_REQUEST, PrefetchRanker
 from .source import hash_json
 
 
@@ -27,6 +30,11 @@ class CellDelivery:
     terminal: bool = True
     phase: str | None = None
 
+
+# A foreground lease or a new selection restarts an unfinished prefetch job from
+# scratch, so smaller edit-star jobs publish (and keep their work) sooner.
+PREFETCH_MAX_PAIRS = 256
+RANKING_CACHE_MAX = 4096
 
 _DEMAND_PHASES = {
     'computing full correlograms from timestamp rows; prepared counts unavailable',
@@ -156,87 +164,106 @@ class _Worker:
                             )
                         )
 
-                try:
-                    if source is None:
-                        source = LiveSummaryEngine(
-                            self.path,
-                            source_dir=self.source_dir,
-                            batch_size=4096,
-                            max_bytes=67108864,
+                lane = 'prefetch' if self.prefetch else ('fast' if self.fast else 'demand')
+                with (
+                    perf_trace.job(
+                        lane,
+                        units=len(expressions),
+                        pairs=len(config.get('pairs') or ()),
+                        anchors=len(config.get('anchors') or ()),
+                    ) as record,
+                ):
+                    try:
+                        if source is None:
+                            source = LiveSummaryEngine(
+                                self.path,
+                                source_dir=self.source_dir,
+                                batch_size=4096,
+                                max_bytes=67108864,
+                            )
+                            engine = CorrelogramEngine(source)
+                            engine.session_cache = self.shared.get('session_cache')
+                        with self.shared['lock']:
+                            engine.results = OrderedDict(self.shared['cache'])
+                            engine.evidence = OrderedDict(self.shared.get('evidence', {}))
+                            engine.cache_order = OrderedDict(self.shared.get('cache_order', {}))
+                            engine.catalog = self.shared.get('catalog')
+                        # The fast lane never waits for the recording-I/O lease.
+                        lease = (
+                            nullcontext()
+                            if self.fast
+                            else (
+                                heavy_io(lambda: _check_cancel(own_cancelled), background=True)
+                                if self.prefetch
+                                else heavy_io(lambda: _check_cancel(own_cancelled))
+                            )
                         )
-                        engine = CorrelogramEngine(source)
-                        engine.session_cache = self.shared.get('session_cache')
-                    with self.shared['lock']:
-                        engine.results = OrderedDict(self.shared['cache'])
-                        engine.evidence = OrderedDict(self.shared.get('evidence', {}))
-                        engine.cache_order = OrderedDict(self.shared.get('cache_order', {}))
-                        engine.catalog = self.shared.get('catalog')
-                    # The fast lane never waits for the recording-I/O lease.
-                    lease = (
-                        nullcontext()
-                        if self.fast
-                        else (
-                            heavy_io(lambda: _check_cancel(own_cancelled), background=True)
-                            if self.prefetch
-                            else heavy_io(lambda: _check_cancel(own_cancelled))
-                        )
-                    )
-                    with lease as preempted:
-                        lease_state['preempted'] = preempted
-                        _check_cancel(cancelled)
-                        grid = CorrelogramGrid(
-                            source.manifest['sample_rate'],
-                            config['bin_size'],
-                            config['window_size'],
-                        )
-                        results = engine.resolve(
-                            expressions,
-                            grid,
-                            dedup=config['dedup'],
-                            cancel=cancelled,
-                            prepared_only=self.fast,
-                            allow_incompatible=config.get('allow_incompatible', False),
-                            pairs=config.get('pairs'),
-                            progress=report_progress if not self.fast else None,
-                            deliver=(
-                                lambda cells, terminal, generation=generation, cancel=cancel: (
-                                    self.delivery.post(
-                                        CellDelivery(
-                                            generation, cancel, self.fast, cells, terminal=terminal
+                        with lease as preempted:
+                            lease_state['preempted'] = preempted
+                            _check_cancel(cancelled)
+                            grid = CorrelogramGrid(
+                                source.manifest['sample_rate'],
+                                config['bin_size'],
+                                config['window_size'],
+                            )
+                            results = engine.resolve(
+                                expressions,
+                                grid,
+                                dedup=config['dedup'],
+                                cancel=cancelled,
+                                prepared_only=self.fast,
+                                allow_incompatible=config.get('allow_incompatible', False),
+                                pairs=config.get('pairs'),
+                                progress=report_progress if not self.fast else None,
+                                deliver=(
+                                    lambda cells, terminal, generation=generation, cancel=cancel: (
+                                        self.delivery.post(
+                                            CellDelivery(
+                                                generation,
+                                                cancel,
+                                                self.fast,
+                                                cells,
+                                                terminal=terminal,
+                                            )
                                         )
                                     )
                                 )
+                                if not self.fast and not self.prefetch
+                                else None,
+                                **config['policy'],
                             )
-                            if not self.fast and not self.prefetch
-                            else None,
-                            **config['policy'],
-                        )
-                    _check_cancel(cancelled)
-                    with self.shared['lock']:
                         _check_cancel(cancelled)
-                        self.shared['catalog'] = engine.catalog
-                        if not self.fast:
-                            self.shared['cache'] = OrderedDict(engine.results)
-                            self.shared['evidence'] = OrderedDict(engine.evidence)
-                            self.shared['cache_order'] = OrderedDict(engine.cache_order)
-                except CancelledError:
-                    if (
-                        self.prefetch
-                        and not own_cancelled()
-                        and preempted is not None
-                        and preempted.is_set()
-                    ):
-                        self._retry(job)
+                        with self.shared['lock']:
+                            _check_cancel(cancelled)
+                            self.shared['catalog'] = engine.catalog
+                            if not self.fast:
+                                self.shared['cache'] = OrderedDict(engine.results)
+                                self.shared['evidence'] = OrderedDict(engine.evidence)
+                                self.shared['cache_order'] = OrderedDict(engine.cache_order)
+                    except CancelledError:
+                        if (
+                            self.prefetch
+                            and not own_cancelled()
+                            and preempted is not None
+                            and preempted.is_set()
+                        ):
+                            record['outcome'] = 'preempted'
+                            self._retry(job)
+                            continue
+                        record['outcome'] = 'cancelled'
+                        if self.prefetch:
+                            self.delivery.prefetch_finished.emit((cancel, None))
                         continue
-                    if self.prefetch:
-                        self.delivery.prefetch_finished.emit((cancel, None))
-                    continue
-                except Exception as exc:
-                    error = str(exc)
-                if not cancelled() and not self.prefetch:
-                    self.delivery.post(CellDelivery(generation, cancel, self.fast, results, error))
-                elif self.prefetch:
-                    self.delivery.prefetch_finished.emit((cancel, error))
+                    except Exception as exc:
+                        error = str(exc)
+                    record['outcome'] = 'error' if error else 'done'
+                    record['path'] = getattr(engine, 'last_path', None)
+                    if not cancelled() and not self.prefetch:
+                        self.delivery.post(
+                            CellDelivery(generation, cancel, self.fast, results, error)
+                        )
+                    elif self.prefetch:
+                        self.delivery.prefetch_finished.emit((cancel, error))
         finally:
             if source:
                 source.close()
@@ -293,9 +320,18 @@ class CorrelogramService(QObject):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._start)
+        self._ranking_cache = {}
+        self._ranker = None
+        self._ranking_inflight = {}
+        self._ranking_missing = {}
+        self._plan_stats = {'hits': 0, 'ranked': 0, 'rank_s': 0.0, 'deferred': 0}
         self._prefetch_timer = QTimer(self)
         self._prefetch_timer.setSingleShot(True)
         self._prefetch_timer.timeout.connect(self._start_prefetch)
+        # GUI heartbeat and last input, for the opt-in performance trace.
+        # Only while tracing: the monitor adds an event filter to every Qt event.
+        traced = perf_trace.start_trace(controller.dir_path) is not None
+        self._monitoring = traced and perf_trace.acquire_monitor()
 
     def memberships_changed(self):
         """Coalesce edit stars using current GUI similarity and memberships."""
@@ -325,7 +361,99 @@ class CorrelogramService(QObject):
             self._prefetch_cancel.set()
         self._plan_prefetch(current, self._payload[1])
 
+    def _ranked_neighbours(self, unit, expression, ranking):
+        """Neighbours of an anchor, ranked once per (unit, membership).
+
+        Planning runs on the GUI thread after every edit and finished job, and
+        template similarity over all live units is expensive on large sorts.
+        """
+        key = (self.controller.similarity, unit, hash_json(expression))
+        cached = self._ranking_cache.get(key)
+        if cached is not None:
+            self._plan_stats['hits'] += 1
+            self._ranking_cache[key] = self._ranking_cache.pop(key)  # least recently used last
+            return cached
+        ranker = self._prefetch_ranker()
+        if ranker is not None:
+            # Rank off the GUI thread; the planner skips this anchor until it arrives.
+            self._plan_stats['deferred'] += 1
+            if key not in self._ranking_inflight:
+                self._ranking_missing[key] = unit
+            return None
+        self._plan_stats['ranked'] += 1
+        started = time.monotonic()
+        neighbours = [other for other, _ in ranking(unit)]
+        self._plan_stats['rank_s'] += time.monotonic() - started
+        self._store_ranking(key, neighbours)
+        return neighbours
+
+    def _store_ranking(self, key, neighbours):
+        self._ranking_cache[key] = neighbours
+        while len(self._ranking_cache) > RANKING_CACHE_MAX:
+            self._ranking_cache.pop(next(iter(self._ranking_cache)))
+
+    def _prefetch_ranker(self):
+        """The off-thread ranker, only for the built-in template similarity."""
+        if self._closed:
+            return None
+        supervisor = getattr(self.controller, 'supervisor', None)
+        uses = getattr(supervisor, '_uses_background_similarity', None)
+        model = getattr(self.controller, 'model', None)
+        if not (callable(uses) and uses() and model is not None):
+            return None  # Plugin similarity (now or later): rank synchronously.
+        if self._ranker is None:
+            self._ranker = PrefetchRanker(model.spike_templates, model.similar_templates)
+            self._ranker.ready.connect(self._rankings_ready)
+        return self._ranker
+
+    def _request_rankings(self):
+        missing, self._ranking_missing = self._ranking_missing, {}
+        if not missing or self._ranker is None:
+            return
+        seeds = dict(list(missing.items())[:MAX_SEEDS_PER_REQUEST])
+        snapshot = self._ranker.snapshot(self.controller.supervisor.clustering)
+        self._ranking_inflight.update(seeds)
+        self._ranker.request(snapshot, seeds)
+
+    def _rankings_ready(self, result):
+        seeds, rankings = result
+        for key in seeds:  # Only this request's keys: newer ones may still be running.
+            self._ranking_inflight.pop(key, None)
+        if self._closed or rankings is None:
+            return
+        for key, neighbours in rankings.items():
+            self._store_ranking(key, neighbours)  # Keys encode unit and membership.
+        if not self._pending_anchors or not self._payload or not self._prefetch_enabled:
+            return
+        if self._shared['session_cache'].full:
+            return
+        current = self.controller.bounded_session.membership_snapshot()
+        self._plan_prefetch(
+            current, self._payload[1], schedule=self._active_prefetch_payload is None
+        )
+
     def _plan_prefetch(self, current, selected_config, *, schedule=True):
+        started = time.monotonic()
+        self._plan_stats = {'hits': 0, 'ranked': 0, 'rank_s': 0.0, 'deferred': 0}
+        try:
+            self._ranking_missing = {}
+            self._plan_prefetch_unmeasured(current, selected_config, schedule=schedule)
+            self._request_rankings()
+        finally:
+            perf_trace.write(
+                {
+                    'type': 'plan',
+                    'gui_s': round(time.monotonic() - started, 4),
+                    'pending': len(self._pending_anchors),
+                    'rank_s': round(self._plan_stats['rank_s'], 4),
+                    'ranked': self._plan_stats['ranked'],
+                    'deferred': self._plan_stats['deferred'],
+                    'cache_hits': self._plan_stats['hits'],
+                    'schedule': schedule,
+                }
+            )
+
+    def _plan_prefetch_unmeasured(self, current, selected_config, *, schedule=True):
         ranking = self.controller.similarity_functions[self.controller.similarity]
         pairs, anchors = set(), []
         for unit, expression in self._pending_anchors.items():
@@ -334,7 +462,10 @@ class CorrelogramService(QObject):
             star = {(unit, unit)}
             count = 0
             seen = {unit}
-            for other, _ in ranking(unit):
+            neighbours = self._ranked_neighbours(unit, expression, ranking)
+            if neighbours is None:  # Ranking in the background: plan this anchor later.
+                continue
+            for other in neighbours:
                 if other in seen or other not in current:
                     continue
                 seen.add(other)
@@ -342,7 +473,7 @@ class CorrelogramService(QObject):
                 count += 1
                 if count == 50:
                     break
-            if len(pairs | star) > 1024:
+            if len(pairs | star) > PREFETCH_MAX_PAIRS:
                 # Retain later anchors for a subsequent bounded job.
                 break
             pairs.update(star)
@@ -407,6 +538,9 @@ class CorrelogramService(QObject):
         payload = self._active_prefetch_payload
         self._active_prefetch_payload = None
         if cancel.is_set():
+            if self._prefetch_payload is not None and not self._closed:
+                # A replan stored a job while this cancelled one was still active.
+                self._prefetch_timer.start(0)
             return
         if payload is not None:
             expressions, config = payload
@@ -589,6 +723,13 @@ class CorrelogramService(QObject):
 
     def close(self):
         self._closed = True
+        self._ranking_cache.clear()
+        if self._ranker is not None:
+            self._ranker.close()
+            self._ranker = None
+        if self._monitoring:
+            self._monitoring = False
+            perf_trace.release_monitor()
         self.state = 'cancelled'
         self.fast_pending = False
         self._notification.stop()

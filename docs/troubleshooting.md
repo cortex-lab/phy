@@ -21,6 +21,18 @@ When calling the phy GUI from the command-line interface, append the `--debug` o
 
 Please copy and paste the full console output to the GitHub issue if requested.
 
+## Record a performance trace
+
+If phy becomes slow while curating a bounded long-recording package, start it
+with the `PHY_PERF_TRACE` environment variable set, for example
+`PHY_PERF_TRACE=1 phy template-gui BOUNDED/params.py` (on Windows PowerShell,
+`$env:PHY_PERF_TRACE=1` first). phy then writes `phy-perf-trace.jsonl` next to
+`phy.log`, at most 50 MB. It records the software environment, every GUI freeze
+longer than 0.25 s with the code each thread was running, per-thread CPU use,
+prefetch planning time on the GUI thread, and timings of background correlogram
+jobs. It contains no spike data. Reproduce the slowness, close phy, and send the
+file with `phy.log`.
+
 ## Standalone graphics diagnostic
 
 For frozen or blank plots, the repository provides a standalone

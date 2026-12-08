@@ -347,6 +347,11 @@ among the neighbors. Rapid edits retain pending active units and discard obsolet
 memberships. Visible tasks, including stability and refractory-period work, get
 priority at the shared recording-I/O permit. Interrupted prefetch requests retry
 after visible work finishes; only complete authenticated products are retained.
+Planning runs on the GUI thread, so each queued unit's neighbours are ranked on a
+background thread and reused while its membership is unchanged. A changed unit is
+planned once its ranking arrives; plugin similarity functions are ranked on the GUI
+thread, also once per membership. Each job covers at most 256 pairs, so it can
+finish, and keep its results, between interruptions.
 Session storage retains admitted products until the view closes, within 512 MiB
 of serialized data and 100,000 records (filesystem allocation can be larger).
 A full quota or temporary filesystem pauses proactive prefetch and reports that state;
