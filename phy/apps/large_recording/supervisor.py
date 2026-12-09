@@ -359,6 +359,7 @@ class BoundedSupervisor(Supervisor):
         info = super().get_cluster_info(cluster_id, exclude=exclude)
         # Producer TSV labels may use metric names. They must not overwrite
         # authoritative complete-sorting counts/rates with inherited values.
+        meta_fields = set(self.cluster_meta.fields)
         for name in (
             'n_spikes',
             'fr',
@@ -367,17 +368,70 @@ class BoundedSupervisor(Supervisor):
             'waveform_count',
             'evidence',
         ):
-            if name not in exclude and name in self.cluster_metrics:
+            # The base already computed metrics; recompute only those a
+            # producer label of the same name overwrote.
+            if name not in exclude and name in self.cluster_metrics and name in meta_fields:
                 info[name] = self.cluster_metrics[name](cluster_id)
         return info
+
+    def _builtin_metrics_only(self):
+        """Whether every metric provider is a built-in one, with known dependencies."""
+        return self.cluster_metrics.keys() == self._metadata_independent_metrics.keys() and all(
+            self._metadata_independent_metrics.get(name) is provider
+            for name, provider in self.cluster_metrics.items()
+        )
+
+    # Table cells derived from the unit's full-source summary. A unit ID names
+    # one membership, so once its full count is known these cells are final.
+    _SUMMARY_FIELDS = ('full_count', 'fr', 'evidence')
+
+    def refresh_summary_rows(self):
+        """Update the tables after a live-summary change.
+
+        Only rows whose full count is still unknown can change; only their
+        summary cells are recomputed and patched. Custom metric providers may
+        depend on anything: then every row is rebuilt.
+        """
+        views = [
+            v for v in (self.cluster_view, self.similarity_view, self.merge_view) if v is not None
+        ]
+        if not views:
+            return
+        if not self._builtin_metrics_only():
+            data = self.cluster_info
+            for view in views:
+                view.change(data)
+            return
+        live = self.clustering.spikes_per_cluster
+        unsettled = {
+            row['id']
+            for view in views
+            for row in view.iter_rows()
+            if row.get('full_count') is None and row['id'] in live
+        }
+        fields = [name for name in self._SUMMARY_FIELDS if name in self.cluster_metrics]
+        values = {
+            unit: {name: self.cluster_metrics[name](unit) for name in fields} for unit in unsettled
+        }
+        for view in views:
+            patches = []
+            for unit, current in values.items():
+                previous = view.get(unit)
+                if previous is None:
+                    continue
+                patch = {
+                    key: value
+                    for key, value in current.items()
+                    if key not in previous or not _table_values_equal(previous[key], value)
+                }
+                if patch:
+                    patches.append({'id': unit, **patch})
+            view.change(patches)
 
     def _similarity_cluster_info(self, cluster_id):
         # The Cluster View already holds the current built-in measurements for
         # these rows. Custom metrics keep their per-request GUI-thread calls.
-        if self.cluster_metrics.keys() == self._metadata_independent_metrics.keys() and all(
-            self._metadata_independent_metrics.get(name) is provider
-            for name, provider in self.cluster_metrics.items()
-        ):
+        if self._builtin_metrics_only():
             row = self.cluster_view.get(cluster_id)
             if row is not None:
                 return row

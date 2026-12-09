@@ -1584,6 +1584,10 @@ class Table(QWidget):
     def set_busy(self, busy):
         self.debouncer.isBusy = bool(busy)
 
+    def iter_rows(self):
+        """Iterate over read-only copies of all rows, including filtered-out ones."""
+        return (dict(row) for row in self._model._rows)
+
     def get(self, id, callback=None):
         row = self._model.row_by_id(id)
         out = dict(row) if row is not None else None

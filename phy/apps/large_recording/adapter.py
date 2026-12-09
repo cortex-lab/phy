@@ -186,14 +186,7 @@ class BoundedTemplateController(TemplateController):
             if gui._closed:
                 return
             supervisor = self.supervisor
-            data = supervisor.cluster_info
-            for view in (
-                supervisor.cluster_view,
-                supervisor.similarity_view,
-                supervisor.merge_view,
-            ):
-                if view is not None:
-                    view.change(data)
+            supervisor.refresh_summary_rows()
             emit('bounded_summary_changed', supervisor)
 
         @connect(event='bounded_state_changed', sender=self.supervisor)
