@@ -122,6 +122,7 @@ class LiveSummaryService(QObject):
         self._source_path = None
         self._engine = LiveSummaryEngine(self._package_path)
         self._expressions = {}
+        self._keys = {}
         self._events = None
         self._errors = {}
         self._completed_keys = set()
@@ -162,21 +163,29 @@ class LiveSummaryService(QObject):
         self._expressions = expressions
         self._events = revision
         if changed:
+            # One canonical hash per current expression; readers reuse it.
+            self._keys = {unit: self._engine.key(e) for unit, e in expressions.items()}
             self._pending = dict(expressions)
             totals = {}
             for expression in expressions.values():
                 total = self._expression_total(expression)
                 if total is not None:
-                    totals[self._engine.key(expression)] = total
+                    totals[self._key_of(expression)] = total
             self._totals = totals
             counts = getattr(self._session, 'membership_counts', None)
             for unit, count in (counts() if callable(counts) else {}).items():
                 if count is not None:
-                    self._totals[self._engine.key(expressions[unit])] = int(count)
-            self._completed_keys.intersection_update(
-                self._engine.key(expression) for expression in expressions.values()
-            )
+                    self._totals[self._keys[unit]] = int(count)
+            self._completed_keys.intersection_update(self._keys.values())
         return changed
+
+    def _key_of(self, expression, unit=None):
+        """The engine key, reusing the current expression's hash when it is that object."""
+        if unit is None and isinstance(expression, dict) and expression.get('kind') == 'source':
+            unit = expression.get('unit')
+        if unit is not None and self._expressions.get(unit) is expression:
+            return self._keys[unit]
+        return self._engine.key(expression)
 
     def _cached(self, expressions):
         try:
@@ -197,8 +206,8 @@ class LiveSummaryService(QObject):
             if len(self._errors) > 256:
                 self._errors.pop(next(iter(self._errors)))
 
-    def _expression_total(self, expression):
-        key = self._engine.key(expression)
+    def _expression_total(self, expression, unit=None):
+        key = self._key_of(expression, unit)
         if key in self._totals:
             return self._totals[key]
         if not isinstance(expression, dict):
@@ -212,9 +221,15 @@ class LiveSummaryService(QObject):
         return None
 
     def _remember_totals(self, expressions, results):
+        # A result is immutable per key: its total is computed once.
         for unit, result in results.items():
-            if self._expressions.get(unit) == expressions[unit]:
-                key = self._engine.key(expressions[unit])
+            current = self._expressions.get(unit)
+            if current is None or (
+                current is not expressions[unit] and current != expressions[unit]
+            ):
+                continue
+            key = self._keys[unit]
+            if key not in self._totals:
                 self._totals[key] = int(result['counts'].sum())
 
     def total_count(self, cluster_id):
@@ -225,10 +240,10 @@ class LiveSummaryService(QObject):
         expression = self._expressions.get(int(cluster_id))
         if expression is None:
             return None
-        total = self._expression_total(expression)
+        total = self._expression_total(expression, int(cluster_id))
         if total is None:
             self.get_summary(cluster_id)
-            total = self._expression_total(expression)
+            total = self._expression_total(expression, int(cluster_id))
         return total
 
     def get_summary(self, cluster_id):
@@ -251,7 +266,7 @@ class LiveSummaryService(QObject):
         expression = self._expressions.get(int(cluster_id))
         if expression is None:
             return 'unavailable: inactive unit'
-        key = self._engine.key(expression)
+        key = self._key_of(expression, int(cluster_id))
         if key in self._errors:
             return self._errors[key]
         if key in self._completed_keys:
@@ -307,11 +322,12 @@ class LiveSummaryService(QObject):
         if self._closed or self._suspended or cancel is not self._running or cancel.is_set():
             return
         self._refresh()
-        if not self._running_keys.intersection(
-            self._engine.key(e) for e in self._expressions.values()
-        ):
+        if not self._running_keys.intersection(self._keys.values()):
             return
-        self._progress_text = f'{phase}: {min(100, int(100 * done / max(1, total)))}%'
+        text = f'{phase}: {min(100, int(100 * done / max(1, total)))}%'
+        if text == self._progress_text:
+            return  # nothing displayed changes
+        self._progress_text = text
         self.changed.emit()
 
     @pyqtSlot(object)
@@ -328,7 +344,7 @@ class LiveSummaryService(QObject):
             if results:
                 self._engine.remember(expressions, results)
                 self._remember_totals(expressions, results)
-                current_keys = {self._engine.key(e) for e in self._expressions.values()}
+                current_keys = set(self._keys.values())
                 self._completed_keys.update(
                     self._engine.key(expressions[unit]) for unit in results
                 )

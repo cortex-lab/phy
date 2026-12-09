@@ -761,12 +761,10 @@ class LiveSummaryEngine:
             if unit not in expressions:
                 continue
             key = self.key(expressions[unit])
-            if key not in self.resident:
-                while (
-                    self.resident
-                    and (len(self.resident) + 1) * self.summary_bytes > self.max_bytes
-                ):
-                    self.resident.pop(next(iter(self.resident)))
+            if key in self.resident:
+                continue  # immutable per key: already remembered
+            while self.resident and (len(self.resident) + 1) * self.summary_bytes > self.max_bytes:
+                self.resident.pop(next(iter(self.resident)))
             if self.summary_bytes <= self.max_bytes:
                 self.resident[key] = _freeze(value)
 

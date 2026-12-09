@@ -475,9 +475,8 @@ class BoundedTemplateController(TemplateController):
             return int(known)
         units = self._source_units(cluster_id)
         if units is None:
-            summary = self.get_live_summary(cluster_id)
-            if summary is not None:
-                return int(np.sum(summary['counts']))
+            # The service keeps exact scalar totals; it resolves the summary
+            # arrays only when the total is not known yet.
             service = getattr(self, '_live_summaries', None)
             return None if service is None else service.total_count(int(cluster_id))
         if not hasattr(self, '_full_counts'):
