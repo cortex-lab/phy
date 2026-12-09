@@ -1926,6 +1926,15 @@ eventFilter(self, a0: Optional[QObject], a1: Optional[QEvent]) -> bool
 
 ---
 
+#### Table.iter_rows
+
+
+**`Table.iter_rows(self)`**
+
+Iterate over read-only copies of all rows, including filtered-out ones.
+
+---
+
 #### Table.last
 
 
@@ -6936,6 +6945,15 @@ eventFilter(self, a0: Optional[QObject], a1: Optional[QEvent]) -> bool
 
 ---
 
+#### ClusterView.iter_rows
+
+
+**`ClusterView.iter_rows(self)`**
+
+Iterate over read-only copies of all rows, including filtered-out ones.
+
+---
+
 #### ClusterView.last
 
 
@@ -9911,6 +9929,15 @@ eventFilter(self, a0: Optional[QObject], a1: Optional[QEvent]) -> bool
 **`SimilarityView.is_ready(self)`**
 
 
+
+---
+
+#### SimilarityView.iter_rows
+
+
+**`SimilarityView.iter_rows(self)`**
+
+Iterate over read-only copies of all rows, including filtered-out ones.
 
 ---
 
