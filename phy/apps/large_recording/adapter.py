@@ -1,5 +1,6 @@
 """Manifest-gated template controller for bounded recording evidence."""
 
+import weakref
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
@@ -78,7 +79,73 @@ class BoundedTemplateController(TemplateController):
     def _cache_methods(self):
         # Ordinary persistent feature caches omit the current evidence window.
         # Bounded queries are already capped; evaluate them against live state.
+        # Table columns derived from a unit's main template are cached below by
+        # exact inputs instead (see `_derived_cache`).
         return
+
+    # Derived per-unit table values
+    # -------------------------------------------------------------------------
+    # The cluster table derives ch, sh, depth and amp from each unit's main
+    # template, several times per row, and live summaries rebuild every row. These
+    # caches are scoped to the current model; the main template is keyed by the
+    # identity of the unit's authoritative membership array, which every supported
+    # clustering operation (including undo, reset and parent restoration) replaces
+    # rather than mutating: a replaced array is a cache miss.
+
+    _TEMPLATE_FOR_CLUSTER_CACHE_SLACK = 1024
+
+    def _derived_cache(self, name):
+        caches = self.__dict__.get('_derived_caches')
+        if caches is None or caches[0]() is not self.model:
+            caches = (weakref.ref(self.model), {})
+            self._derived_caches = caches
+        return caches[1].setdefault(name, {})
+
+    def get_template_for_cluster(self, cluster_id):
+        """Return the most frequent template of a unit, the lowest ID among ties."""
+        rows = self.supervisor.clustering.spikes_per_cluster[cluster_id]
+        cache = self._derived_cache('template_for_cluster')
+        entry = cache.get(cluster_id)
+        if entry is not None and entry[0]() is rows:
+            return entry[1]
+        st = np.asarray(self.model.spike_templates[rows]).ravel()
+        if st.size == 0 or st.dtype.kind not in 'iu' or (st.dtype.kind == 'i' and st.min() < 0):
+            result = super().get_template_for_cluster(cluster_id)
+        else:
+            # Same result as the sorting implementation: bincount's argmax is
+            # the lowest template ID among the most frequent ones.
+            result = st.dtype.type(np.argmax(np.bincount(st)))
+        live = self.supervisor.clustering.spikes_per_cluster
+        if len(cache) >= len(live) + self._TEMPLATE_FOR_CLUSTER_CACHE_SLACK:
+            for unit, (identity, _) in tuple(cache.items()):
+                if live.get(unit) is not identity():
+                    del cache[unit]
+        cache[cluster_id] = (weakref.ref(rows), result)
+        return result
+
+    def get_best_channels(self, cluster_id):
+        """Return the best channels of a unit, cached per main template."""
+        template_id = self.get_template_for_cluster(cluster_id)
+        cache = self._derived_cache('best_channels')
+        channels = cache.get(int(template_id))
+        if channels is None:
+            template = self.model.get_template(template_id)
+            if not template:
+                # Cluster-dependent fallback (stored waveforms): not cached.
+                return super().get_best_channels(cluster_id)
+            channels = np.array(template.channel_ids, copy=True)
+            channels.flags.writeable = False
+            cache[int(template_id)] = channels
+        # Callers own the returned array, as with a freshly built template.
+        return channels.copy()
+
+    def get_template_amplitude(self, template_id):
+        """Return a template's peak-to-peak amplitude, cached per template."""
+        cache = self._derived_cache('template_amplitude')
+        key = int(template_id)
+        if key not in cache:
+            cache[key] = super().get_template_amplitude(template_id)
+        return cache[key]
 
     def _set_similarity_functions(self):
         super()._set_similarity_functions()

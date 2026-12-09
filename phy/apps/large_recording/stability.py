@@ -193,9 +193,28 @@ class UnitStabilityView(ManualClusteringView):
             self.canvas.canvas.mpl_disconnect(connection)
         self._navigation_connections.clear()
 
+    _WRAP_CACHE_MAX = 4096
+
     @staticmethod
-    def _wrap_text(text, width, renderer):
-        """Wrap using font measurements, retaining explicit line breaks."""
+    def _font_key(prop):
+        """Every font property that affects measurement, as an exact, hashable key."""
+        return (
+            tuple(prop.get_family()),
+            prop.get_slant(),
+            prop.get_variant(),
+            prop.get_weight(),
+            prop.get_stretch(),
+            prop.get_size(),
+            prop.get_file(),
+            prop.get_math_fontfamily(),
+        )
+
+    def _wrap_text(self, text, width, renderer):
+        """Wrap using font measurements, retaining explicit line breaks.
+
+        The view redraws on every summary update; wrapping is cached per source
+        text, exact width and font, for the current renderer only.
+        """
         current = text.get_text()
         source = (
             getattr(text, '_stability_source', current)
@@ -203,6 +222,17 @@ class UnitStabilityView(ManualClusteringView):
             else current
         )
         text._stability_source = source
+        if self.__dict__.get('_wrap_renderer') is not renderer:
+            self._wrap_renderer = renderer
+            self._wrap_cache = OrderedDict()
+        cache = self._wrap_cache
+        key = (source, float(width), self._font_key(text.get_fontproperties()))
+        wrapped = cache.get(key)
+        if wrapped is not None:
+            cache.move_to_end(key)
+            text._stability_wrapped = wrapped
+            text.set_text(wrapped)
+            return
         lines = []
         for paragraph in source.split('\n'):
             line = ''
@@ -218,6 +248,9 @@ class UnitStabilityView(ManualClusteringView):
                     line = candidate
             lines.append(line)
         text._stability_wrapped = '\n'.join(lines)
+        cache[key] = text._stability_wrapped
+        while len(cache) > self._WRAP_CACHE_MAX:
+            cache.popitem(last=False)
         text.set_text(text._stability_wrapped)
 
     def _fit_layout(self, renderer):
