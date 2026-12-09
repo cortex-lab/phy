@@ -35,6 +35,29 @@ MAX_EDGES = 262140
 MAX_METADATA = 16777216
 
 
+def _first_occurrence(values):
+    """Distinct values (rows, for 2-D input) in order of first occurrence.
+
+    Returns the values, the index of each one's first occurrence, each input
+    row's position among them, and each one's count.
+    """
+    values = np.asarray(values)
+    if len(values) == 0:
+        empty = np.zeros(0, dtype=np.int64)
+        return values[:0], empty, empty, empty
+    unique, first, inverse, counts = np.unique(
+        values,
+        axis=0 if values.ndim > 1 else None,
+        return_index=True,
+        return_inverse=True,
+        return_counts=True,
+    )
+    order = np.argsort(first, kind='stable')
+    rank = np.empty(len(order), dtype=np.int64)
+    rank[order] = np.arange(len(order))
+    return unique[order], first[order], rank[inverse.reshape(-1)], counts[order]
+
+
 def _size(value):
     return encoded_size(value)
 
@@ -342,6 +365,7 @@ class CumulativeWriter:
         self.keys, self.depths, self.frontier, self.slots, self.counts = {}, {}, [], {}, []
         self.representatives = []
         self.pending = []
+        self._program = None
         self.pending_lookup = {}
         self.retained_nodes = []
         self.node_ids = {}
@@ -588,20 +612,38 @@ class CumulativeWriter:
             self._write(chunk, projected[start:stop])
 
     def _write(self, batch, projected):
+        # Rows carry integer codes into a per-batch list of atom names, so atoms,
+        # memberships and frontier slots are created once per distinct value, in
+        # the same first-occurrence order as a row-by-row pass.
         from .curation import _membership_mask
         from .parent_history import TOKENS, MembershipMemo
         from .replay_program import AssignmentProgram
 
         n = len(projected)
-        old = batch['spike_clusters.npy'].reshape(-1)
+        old = np.asarray(batch['spike_clusters.npy']).reshape(-1)
         if self.input_atoms is not None:
-            atoms = [self.input_atoms[int(t)] for t in batch[TOKENS]]
+            tokens = np.asarray(batch[TOKENS]).reshape(-1)
+            values, _, codes, _ = _first_occurrence(tokens)
+            names = [self.input_atoms[int(t)] for t in values]
         else:
-            tokens = batch.get(TOKENS, np.zeros(n, dtype=np.uint32))
-            atoms = [
-                self._atom('base:' + str(int(t)) if t else 'unit:' + str(int(u)))
-                for t, u in zip(tokens, old, strict=True)
+            tokens = np.asarray(batch.get(TOKENS, np.zeros(n, dtype=np.uint32))).reshape(-1)
+            based = tokens != 0
+            keys = np.column_stack(
+                (based.astype(np.int64), np.where(based, tokens.astype(np.int64), old))
+            )
+            if len(keys) and keys[:, 1].min() >= 0 and keys[:, 1].max() < 2**62:
+                packed, _, codes, _ = _first_occurrence(keys[:, 1] * 2 + keys[:, 0])
+                values = np.column_stack((packed % 2, packed // 2))
+            else:
+                values, _, codes, _ = _first_occurrence(keys)
+            names = [
+                self._atom(('base:' if kind else 'unit:') + str(int(value)))
+                for kind, value in values
             ]
+
+        def atoms_of(rows_codes):
+            return {names[int(c)] for c in np.unique(rows_codes)}
+
         memo = MembershipMemo(
             self.session.parent_history['binding'] if self.session.parent_history else None
         )
@@ -610,49 +652,68 @@ class CumulativeWriter:
         for ref, expression in self.new_leaves:
             if records[ref]['birth_event'] < 0 and expression['kind'] == 'source':
                 source_members.setdefault(expression['unit'], []).append(ref)
-        if source_members:
-            for i, unit in enumerate(old):
-                for ref in source_members.get(int(unit), ()):
-                    if atoms[i] not in self.members[ref]:
-                        self._remember(ref, [atoms[i]])
+        for unit, refs in source_members.items():
+            unit_atoms = atoms_of(codes[old == unit])
+            for ref in refs:
+                self._remember(ref, unit_atoms)
         for ref, expression in self.new_leaves:
             if records[ref]['birth_event'] < 0 and expression['kind'] != 'source':
                 memo.clear()
                 mask = _membership_mask(expression, old, batch, memo)
-                self._remember(ref, (atoms[i] for i in np.flatnonzero(mask)))
+                self._remember(ref, atoms_of(codes[np.asarray(mask, dtype=bool)]))
 
         def refine(index, rows, selected):
-            for row, branch in zip(rows, selected, strict=True):
-                parent = atoms[row]
-                atoms[row] = self._atom(
-                    parent + ':' + str(index) + ':' + str(int(branch)),
-                    parent,
-                    {'round': 'pending', 'event_ordinal': index, 'branch': int(branch)},
+            nonlocal codes
+            selected = np.asarray(selected)
+            if selected.dtype != np.bool_:
+                raise ValueError('History refinement branches must be boolean.')
+            # Codes are non-negative, so (code, branch) packs into one integer.
+            values, _, inverse, _ = _first_occurrence(codes[rows] * 2 + selected)
+            first = len(names)
+            for value in values:
+                code, branch = divmod(int(value), 2)
+                parent = names[code]
+                names.append(
+                    self._atom(
+                        parent + ':' + str(index) + ':' + str(int(branch)),
+                        parent,
+                        {'round': 'pending', 'event_ordinal': index, 'branch': int(branch)},
+                    )
                 )
+            codes = codes.copy()
+            codes[rows] = first + inverse
             event = self.session.events[index]
             for ref, _ in self.new_leaves:
                 record = records[ref]
                 if record['birth_event'] == index:
                     branch = event['children'].index(record['unit'])
-                    self._remember(ref, (atoms[row] for row in rows[selected == bool(branch)]))
+                    self._remember(ref, atoms_of(codes[rows[selected == bool(branch)]]))
 
-        program = AssignmentProgram(
-            self.source.unit_ids, self.session.events, self.session.parent_history
-        )
-        actual = program.project(old, batch, refinement_callback=refine)
+        if self._program is None:
+            self._program = AssignmentProgram(
+                self.source.unit_ids, self.session.events, self.session.parent_history
+            )
+        actual = self._program.project(old, batch, refinement_callback=refine)
         if not np.array_equal(actual, projected):
             raise ValueError('History replay differs from assignments.')
-        values = np.empty(n, dtype=np.uint32)
-        for i, atom in enumerate(atoms):
+        used, first_rows, inverse, counts = _first_occurrence(codes)
+        slot_of = np.empty(len(used), dtype=np.int64)
+        added = 0
+        for i, (code, row, count) in enumerate(zip(used, first_rows, counts, strict=True)):
+            atom = names[int(code)]
             if atom not in self.slots:
                 self.slots[atom] = len(self.frontier)
                 self.frontier.append(atom)
                 self.counts.append(0)
-                self.representatives.append(batch['start'] + i)
+                self.representatives.append(batch['start'] + int(row))
+                added += 1
             slot = self.slots[atom]
-            values[i] = slot
-            self.counts[slot] += 1
-        self._check_budget()
+            slot_of[i] = slot
+            self.counts[slot] += int(count)
+        # Slots are bounded by atoms, whose insertions were already charged; the
+        # frontier entry, count and representative are charged here.
+        self._spend_growth(512 * added, 0)
+        values = slot_of[inverse].astype(np.uint32)
         anchors = {'spike_clusters.npy': projected}
         if 'spike_templates.npy' in batch:
             anchors['spike_templates.npy'] = batch['spike_templates.npy'].reshape(-1)

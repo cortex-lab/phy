@@ -155,26 +155,58 @@ def run(args):
     phases = []
 
     def progress(phase, done, total):
-        if not phases or phases[-1] != phase:
-            phases.append(phase)
-            print(json.dumps({'apply phase': phase}), flush=True)
+        now = time.perf_counter()
+        if not phases or phases[-1][0] != phase:
+            if phases:
+                print(
+                    json.dumps(
+                        {'apply phase': phases[-1][0], 'seconds': round(now - phases[-1][1], 2)}
+                    ),
+                    flush=True,
+                )
+            phases.append((phase, now))
 
     kwargs = (
         {} if args.memory_bytes is None else {'parent_history_memory_bytes': args.memory_bytes}
     )
-    curated = step(
-        'apply with parent history',
-        lambda: apply_curation(
-            params,
-            bounded,
-            out / 'curated',
-            batch_size=args.batch_size,
-            workers=args.workers,
-            progress=progress,
-            keep_parent_history=True,
-            **kwargs,
-        ),
-    )
+    profiler = None
+    if args.profile:
+        import cProfile
+
+        profiler = cProfile.Profile()
+
+    def apply():
+        if profiler is not None:
+            profiler.enable()
+        try:
+            return apply_curation(
+                params,
+                bounded,
+                out / 'curated',
+                batch_size=args.batch_size,
+                workers=args.workers,
+                progress=progress,
+                keep_parent_history=True,
+                **kwargs,
+            )
+        finally:
+            if profiler is not None:
+                profiler.disable()
+                profiler.dump_stats(str(args.profile))
+
+    curated = step('apply with parent history', apply)
+    if phases:
+        print(
+            json.dumps(
+                {
+                    'apply phase': phases[-1][0],
+                    'seconds': round(time.perf_counter() - phases[-1][1], 2),
+                }
+            ),
+            flush=True,
+        )
+    if args.apply_only:
+        return
     bounded2 = step(
         'prepare round 2',
         lambda: prepare_large(
@@ -206,6 +238,8 @@ def main():
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--memory-bytes', type=int, default=None)
     parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument('--profile', type=Path, default=None, help='cProfile output for apply.')
+    parser.add_argument('--apply-only', action='store_true', help='Stop after apply.')
     args = parser.parse_args()
     try:
         run(args)

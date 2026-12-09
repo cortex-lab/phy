@@ -116,14 +116,17 @@ def encode(values, anchors):
     candidates = [('dense', width, _packed(values, width))]
     for name, anchor in anchors.items():
         keys, inverse = np.unique(anchor, return_inverse=True)
-        pair_dtype = np.dtype([('anchor', '<u4'), ('slot', '<u4')])
-        pairs = np.empty(len(values), dtype=pair_dtype)
-        pairs['anchor'], pairs['slot'] = inverse, values
-        distinct, counts = np.unique(pairs, return_counts=True)
-        rank = np.lexsort((distinct['slot'], -counts, distinct['anchor']))
-        ranked = distinct[rank]
-        first = np.r_[True, ranked['anchor'][1:] != ranked['anchor'][:-1]]
-        defaults = ranked['slot'][first]
+        # (anchor, slot) pairs packed in one integer sort exactly as the pairs do.
+        packed = (inverse.reshape(-1).astype(np.uint64) << np.uint64(32)) | values.astype(
+            np.uint64
+        )
+        distinct, counts = np.unique(packed, return_counts=True)
+        anchor = (distinct >> np.uint64(32)).astype(np.uint32)
+        slot = (distinct & np.uint64(0xFFFFFFFF)).astype(np.uint32)
+        rank = np.lexsort((slot, -counts, anchor))
+        ranked_anchor, ranked_slot = anchor[rank], slot[rank]
+        first = np.r_[True, ranked_anchor[1:] != ranked_anchor[:-1]]
+        defaults = ranked_slot[first]
         rows = np.flatnonzero(values != defaults[inverse]).astype('<u4')
         raw = (
             np.asarray([len(keys)], dtype='<u4').tobytes()
