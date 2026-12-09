@@ -71,10 +71,13 @@ def _round_lineage(unit_ids, events):
 
 
 def validate_catalog(
-    catalog, identity, revision, n_rows, *, memory_bytes=67108864, metadata_bytes=MAX_CATALOG
+    catalog, identity, revision, n_rows, *, memory_bytes=None, metadata_bytes=MAX_CATALOG
 ):
     """Validate binding and bounded merge topology without reading spike rows."""
     from .curation import _digest
+    from .history_memory import history_memory_budget
+
+    memory_bytes = history_memory_budget(memory_bytes)
 
     if catalog.get('version') == 2:
         from .history_v2 import validate
@@ -396,11 +399,14 @@ def load_full(
     batch_size=100000,
     cancel=None,
     *,
-    memory_bytes=67108864,
+    memory_bytes=None,
     metadata_bytes=MAX_CATALOG,
 ):
     """Authenticate a relocatable full attachment, including token/label alignment."""
+    from .history_memory import history_memory_budget
     from .streaming import check_cancel
+
+    memory_bytes = history_memory_budget(memory_bytes)
 
     check_cancel(cancel)
     path = Path(path)
@@ -665,10 +671,13 @@ class LegacyHistoryWriter:
         *,
         max_bytes=17179869184,
         max_atoms=MAX_ATOMS,
-        memory_bytes=67108864,
+        memory_bytes=None,
         reserved_bytes=0,
     ):
+        from .history_memory import history_memory_budget
         from .live_summaries import membership_expressions
+
+        memory_bytes = history_memory_budget(memory_bytes)
         from .runtime import Node, leaves
 
         history = {}

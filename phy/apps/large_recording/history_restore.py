@@ -1,12 +1,14 @@
 """Bounded structural certification and explicit archived partition selection."""
 
-from .history_memory import admission
+from .history_memory import admission, history_memory_budget
 from .history_v2 import _descendants, _trees, node_order
 from .source import hash_json
 
 
 def node_slots(catalog, refs=None):
     admission(catalog)
+    # A quarter of the history budget, and never less than the earlier 16 MiB.
+    limit = max(16 * 1024**2, history_memory_budget() // 4)
     atoms, result = _descendants(catalog), {}
     nodes = catalog['nodes']
     if refs is not None:
@@ -27,8 +29,11 @@ def node_slots(catalog, refs=None):
             else {t for a in n['atoms'] for t in atoms[a]}
         )
         charged += len(result[ref]) * 64
-        if charged > 16777216:
-            raise ValueError('History equivalence compilation budget exceeded.')
+        if charged > limit:
+            raise ValueError(
+                f'History equivalence compilation budget exceeded ({limit:,} bytes): raise '
+                'PHY_HISTORY_MEMORY_BYTES.'
+            )
     return result
 
 

@@ -488,3 +488,52 @@ def test_fast_scanner_never_decodes_before_structural_admission(monkeypatch):
     monkeypatch.setattr(json, 'loads', no_decode)
     with pytest.raises(ValueError, match='admission'):
         decode_json(raw, legacy_json_charge(raw) - 1)
+
+
+def test_history_budget_scales_with_available_memory(monkeypatch):
+    from phy.apps.large_recording import automatic_preparation, history_memory
+    from phy.apps.large_recording.history_memory import (
+        HISTORY_MEMORY_BYTES,
+        HISTORY_MEMORY_ENV,
+        HISTORY_MEMORY_UNKNOWN,
+        history_memory_budget,
+    )
+
+    monkeypatch.delenv(HISTORY_MEMORY_ENV)
+
+    def default_with(available):
+        monkeypatch.setattr(automatic_preparation, 'available_resources', lambda: (1, available))
+        monkeypatch.setattr(history_memory, '_DEFAULT_BUDGET', [])
+        return history_memory_budget()
+
+    assert default_with(187 * 1024**3) == HISTORY_MEMORY_BYTES  # capped at 8 GiB
+    assert default_with(4 * 1024**3) == 512 * 1024**2  # one eighth
+    assert default_with(256 * 1024**2) == WORKING_BYTES  # never below the earlier limit
+    assert default_with(None) == HISTORY_MEMORY_UNKNOWN
+    assert history_memory_budget(12345) == 12345  # explicit values are used as given
+    monkeypatch.setenv(HISTORY_MEMORY_ENV, str(3 * 1024**3))
+    assert history_memory_budget() == 3 * 1024**3
+    monkeypatch.setenv(HISTORY_MEMORY_ENV, 'many')
+    with pytest.raises(ValueError, match='positive byte limit'):
+        history_memory_budget()
+    with pytest.raises(ValueError, match='positive byte limit'):
+        history_memory_budget(0)
+
+
+def test_refusal_names_the_need_the_limit_and_the_remedy():
+    from phy.apps.large_recording.history_memory import HISTORY_MEMORY_ENV, require
+
+    with pytest.raises(ValueError, match='admission') as refused:
+        require(5_000_000, 4_000_000)
+    message = str(refused.value)
+    assert '5,000,000' in message and '4,000,000' in message
+    assert HISTORY_MEMORY_ENV in message and '--parent-history-memory-bytes' in message
+
+
+def test_restore_compilation_limit_follows_the_history_budget(monkeypatch):
+    from phy.apps.large_recording.history_memory import HISTORY_MEMORY_ENV
+
+    c = catalog(width=8, depth=2)
+    assert node_slots(c)  # the pinned test budget admits this small history
+    monkeypatch.setenv(HISTORY_MEMORY_ENV, str(8 * 1024**3))
+    assert node_slots(c)

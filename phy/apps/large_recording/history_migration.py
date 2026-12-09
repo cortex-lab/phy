@@ -26,7 +26,7 @@ def migrate_parent_history(
     *,
     batch_size=65536,
     max_bytes=17179869184,
-    memory_bytes=67108864,
+    memory_bytes=None,
     cancel=None,
 ):
     """Produce a NEW self-contained cumulative sorting from exact ancestor evidence.
@@ -34,6 +34,9 @@ def migrate_parent_history(
     This is an explicit offline operation, with one bounded pass per input plus
     source authentication. No predecessor directory is retained in the output.
     """
+    from .history_memory import history_memory_budget
+
+    memory_bytes = history_memory_budget(memory_bytes)
     from .curation import POLICY, _digest, _membership_mask, interpret_events, project_assignments
     from .metadata import complete_schema
     from .parent_history import CATALOG, DIRECTORY, MembershipMemo, _json

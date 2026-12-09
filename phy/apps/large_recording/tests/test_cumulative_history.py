@@ -548,3 +548,28 @@ def test_v4_heap_orders_cross_unit_ties_across_one_row_chunks(tmp_path):
         np.testing.assert_array_equal(
             np.concatenate([b['amplitudes.npy'] for b in batches]), amplitude
         )
+
+
+def test_apply_refuses_a_too_small_history_budget_before_reading_the_source(tmp_path, monkeypatch):
+    from phy.apps.large_recording import replay
+
+    _, full, _, _ = first_round(tmp_path, split=False)
+    package = prepare_with_history(full / 'params.py', tmp_path / 'second')
+    with BoundedSession(package) as s:
+        s.record_threshold_split(103, [104, 105], predicate())
+        s.save()
+
+    def no_source(*args, **kwargs):
+        raise AssertionError('the source was opened before the history budget was checked')
+
+    monkeypatch.setattr(replay, 'Source', no_source)
+    with pytest.raises(ValueError, match='admission budget exceeded: this step needs'):
+        apply_curation(
+            full / 'params.py',
+            package,
+            tmp_path / 'refused',
+            batch_size=1,
+            keep_parent_history=True,
+            parent_history_memory_bytes=16 * 1024**2 + 4096,
+        )
+    assert not (tmp_path / 'refused').exists()

@@ -20,7 +20,13 @@ from .history_frames import (
     HistoryReader,
     index_heap_bytes,
 )
-from .history_memory import admission, encoded_size, object_admission, wire_admission
+from .history_memory import (
+    admission,
+    encoded_size,
+    history_memory_budget,
+    object_admission,
+    wire_admission,
+)
 from .source import close_array, hash_file, hash_json
 
 MAX_DEPTH = 1024
@@ -127,8 +133,9 @@ def _trees(catalog):
 
 
 def validate(
-    catalog, identity, revision, n_rows, *, memory_bytes=67108864, metadata_bytes=MAX_METADATA
+    catalog, identity, revision, n_rows, *, memory_bytes=None, metadata_bytes=MAX_METADATA
 ):
+    memory_bytes = history_memory_budget(memory_bytes)
     admission(catalog, memory_bytes)
     value = {k: v for k, v in catalog.items() if k != 'binding'}
     binding = catalog.get('binding')
@@ -264,6 +271,43 @@ def validate(
     return catalog
 
 
+def writer_reserve(batch_size, n_spikes, prior, memory_bytes):
+    """The writer's batch and frame sizes and its fixed row-buffer reservation."""
+    batch = min(batch_size, max(1, n_spikes), FRAME_ROWS, (memory_bytes // 2) // 512)
+    frame_rows = max(1, min(n_spikes, FRAME_ROWS))
+    previous_frames = (
+        prior.get('frames', {}).get('count', 0) if prior and prior['version'] == 2 else 0
+    )
+    reserve = batch * 128 + frame_rows * 276 + 8388608 + index_heap_bytes(previous_frames)
+    return batch, frame_rows, reserve
+
+
+def writer_admission(prior, events, row_reserve, memory_bytes, metadata_bytes=MAX_METADATA):
+    """The writer's starting charge: row buffers, the prior history and the journal."""
+    object_admission([prior, events], memory_bytes, reserved=row_reserve)
+    if prior and prior['version'] == 2:
+        admission(prior, memory_bytes, reserved=metadata_bytes)
+    else:
+        wire_admission(_size(prior), memory_bytes, reserved=metadata_bytes)
+
+
+def preflight_writer(
+    session, batch_size, n_spikes, memory_bytes=None, metadata_bytes=MAX_METADATA
+):
+    """Check the writer's starting charge before any pass over the source.
+
+    Returns the resolved budget. The writer still admits its growth while the
+    replay records new history, which depends on the source rows.
+    """
+    memory_bytes = history_memory_budget(memory_bytes)
+    if memory_bytes < metadata_bytes + 4096:
+        raise ValueError('Parent history batch/membership memory budget exceeded.')
+    prior = session.parent_history
+    _, _, reserve = writer_reserve(batch_size, n_spikes, prior, memory_bytes)
+    writer_admission(prior, session.events, reserve, memory_bytes, metadata_bytes)
+    return memory_bytes
+
+
 class CumulativeWriter:
     def __init__(
         self,
@@ -273,11 +317,13 @@ class CumulativeWriter:
         *,
         max_bytes=17179869184,
         max_atoms=MAX_RECORDS,
-        memory_bytes=67108864,
+        memory_bytes=None,
         reserved_bytes=0,
         metadata_bytes=MAX_METADATA,
     ):
         from .runtime import SemanticState
+
+        memory_bytes = history_memory_budget(memory_bytes)
 
         self.source, self.session, self.stage = source, session, Path(stage)
         self.metadata_bytes = metadata_bytes
@@ -286,20 +332,8 @@ class CumulativeWriter:
         # All codec memory and current metadata share the explicit working cap.
         if memory_bytes < self.metadata_bytes + 4096:
             raise ValueError('Parent history batch/membership memory budget exceeded.')
-        self.batch_size = min(
-            source.batch_size, max(1, source.n_spikes), FRAME_ROWS, (memory_bytes // 2) // 512
-        )
-        self.frame_rows = max(1, min(source.n_spikes, FRAME_ROWS))
-        previous_frames = (
-            source.parent_history.get('frames', {}).get('count', 0)
-            if source.parent_history and source.parent_history['version'] == 2
-            else 0
-        )
-        self.row_reserve = (
-            self.batch_size * 128
-            + self.frame_rows * 276
-            + 8388608
-            + index_heap_bytes(previous_frames)
+        self.batch_size, self.frame_rows, self.row_reserve = writer_reserve(
+            source.batch_size, source.n_spikes, source.parent_history, memory_bytes
         )
         if shutil.disk_usage(stage).free < max(4096, reserved_bytes):
             raise ValueError('Parent history disk budget exceeded.')
@@ -314,11 +348,9 @@ class CumulativeWriter:
         self.birth_node_ids = {}
         self.new_leaves = []
         prior = session.parent_history
-        object_admission([prior, session.events], memory_bytes, reserved=self.row_reserve)
-        if prior and prior['version'] == 2:
-            admission(prior, memory_bytes, reserved=self.metadata_bytes)
-        else:
-            wire_admission(_size(prior), memory_bytes, reserved=self.metadata_bytes)
+        writer_admission(
+            prior, session.events, self.row_reserve, memory_bytes, self.metadata_bytes
+        )
         state = SemanticState.initial(session)
         if prior and prior['version'] == 2:
             self.atoms = copy.deepcopy(prior['atoms'])

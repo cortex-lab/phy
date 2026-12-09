@@ -602,7 +602,13 @@ def cli_migrate_parent_history(
 )
 @click.option('--parent-history-max-bytes', type=click.IntRange(min=1), default=17179869184)
 @click.option('--parent-history-max-atoms', type=click.IntRange(min=1, max=65535), default=65535)
-@click.option('--parent-history-memory-bytes', type=click.IntRange(min=1), default=67108864)
+@click.option(
+    '--parent-history-memory-bytes',
+    type=click.IntRange(min=1),
+    default=None,
+    help='Parent-history working memory budget in bytes. Default: PHY_HISTORY_MEMORY_BYTES, '
+    'else one eighth of available memory, at most 8 GiB and at least 64 MiB.',
+)
 def cli_apply_curation(
     source_params,
     bounded_dir,

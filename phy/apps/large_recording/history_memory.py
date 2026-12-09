@@ -10,7 +10,11 @@ import os
 import re
 import sys
 
+# The smallest default: the fixed limit of earlier versions.
 WORKING_BYTES = 64 * 1024 * 1024
+HISTORY_MEMORY_BYTES = 8 * 1024**3
+HISTORY_MEMORY_UNKNOWN = 512 * 1024**2
+HISTORY_MEMORY_ENV = 'PHY_HISTORY_MEMORY_BYTES'
 # Pre-decode bound for one JSON representation and its input buffers.
 # Once decoded, charge actual object graphs and simultaneous copies below.
 METADATA_FACTOR = 48
@@ -27,17 +31,62 @@ def encoded_size(value):
     )
 
 
-def require(amount, memory_bytes=WORKING_BYTES):
+def history_memory_budget(memory_bytes=None):
+    """The working-memory budget of parent-history reading and writing, in bytes.
+
+    An explicit positive value is used as given. Otherwise PHY_HISTORY_MEMORY_BYTES,
+    if set; otherwise one eighth of available memory (including cgroup limits),
+    capped at 8 GiB and never below the earlier fixed 64 MiB; 512 MiB when
+    available memory is unknown. A history's working representation grows with
+    the number of merges and splits it records, not with the recording length.
+    """
+    if memory_bytes is None:
+        override = os.environ.get(HISTORY_MEMORY_ENV)
+        if override is not None:
+            try:
+                memory_bytes = int(override)
+            except ValueError:
+                raise ValueError(f'{HISTORY_MEMORY_ENV} must be a positive byte limit.') from None
+        else:
+            memory_bytes = _default_history_budget()
+    if isinstance(memory_bytes, bool) or not isinstance(memory_bytes, int) or memory_bytes <= 0:
+        raise ValueError('History memory admission requires a positive byte limit.')
+    return memory_bytes
+
+
+_DEFAULT_BUDGET = []
+
+
+def _default_history_budget():
+    # Measured once per process: admission runs in tight loops.
+    if not _DEFAULT_BUDGET:
+        from .automatic_preparation import available_resources
+
+        _, available = available_resources()
+        _DEFAULT_BUDGET.append(
+            HISTORY_MEMORY_UNKNOWN
+            if available is None
+            else max(WORKING_BYTES, min(HISTORY_MEMORY_BYTES, available // 8))
+        )
+    return _DEFAULT_BUDGET[0]
+
+
+def require(amount, memory_bytes=None):
+    memory_bytes = history_memory_budget(memory_bytes)
     if amount > memory_bytes:
-        raise ValueError('History working memory admission budget exceeded.')
+        raise ValueError(
+            f'History working memory admission budget exceeded: this step needs more than '
+            f'{amount:,} bytes and the limit is {memory_bytes:,} bytes. Raise the limit '
+            f'with {HISTORY_MEMORY_ENV} (apply-curation: --parent-history-memory-bytes).'
+        )
     return amount
 
 
-def wire_admission(size, memory_bytes=WORKING_BYTES, *, reserved=0):
+def wire_admission(size, memory_bytes=None, *, reserved=0):
     return require(BASE_BYTES + size * METADATA_FACTOR + reserved, memory_bytes)
 
 
-def object_admission(value, memory_bytes=WORKING_BYTES, *, reserved=0, wire_bytes=None):
+def object_admission(value, memory_bytes=None, *, reserved=0, wire_bytes=None):
     """Four concurrent Python views plus wire/hash buffers and sizing scratch."""
     from ._immutable import retained_bytes
 
@@ -48,7 +97,7 @@ def object_admission(value, memory_bytes=WORKING_BYTES, *, reserved=0, wire_byte
     )
 
 
-def canonicalize_history_strings(value, memory_bytes=WORKING_BYTES, *, resident=None):
+def canonicalize_history_strings(value, memory_bytes=None, *, resident=None):
     """Share equal string values within one decoded history catalog.
 
     The bounded local pool avoids process-global interning. Its dictionary
@@ -57,6 +106,7 @@ def canonicalize_history_strings(value, memory_bytes=WORKING_BYTES, *, resident=
     """
     from ._immutable import retained_bytes
 
+    memory_bytes = history_memory_budget(memory_bytes)
     owner = value if resident is None else resident
     baseline = retained_bytes(owner)
     pool = {}
@@ -95,7 +145,7 @@ def canonicalize_history_strings(value, memory_bytes=WORKING_BYTES, *, resident=
     return value
 
 
-def admission(catalog, memory_bytes=WORKING_BYTES, *, reserved=0):
+def admission(catalog, memory_bytes=None, *, reserved=0):
     """Count expansion using scalar lengths before allocating any memberships.
 
     Counts include multiplicity, so malformed overlaps and shared-subgraph DAGs
@@ -103,6 +153,7 @@ def admission(catalog, memory_bytes=WORKING_BYTES, *, reserved=0):
     """
     from .history_v2 import atom_order, node_order
 
+    memory_bytes = history_memory_budget(memory_bytes)
     if 'atoms' not in catalog and 'nodes' not in catalog:
         # Standalone codec descriptors have no DAG/runtime/writer copies. Reserve
         # decoded metadata plus serialization scratch, rather than six catalog
@@ -138,7 +189,7 @@ def admission(catalog, memory_bytes=WORKING_BYTES, *, reserved=0):
 _JSON_TOKEN = re.compile(rb'"[^"\\]*"|["\[{:,]|[^\t\n\r \]},:]+')
 
 
-def json_admission(raw, memory_bytes=WORKING_BYTES, *, reserved=0):
+def json_admission(raw, memory_bytes=None, *, reserved=0):
     """Admit JSON containers/strings before decoding, without building a second tree.
 
     Container and dictionary-entry charges exceed CPython's allocation sizes.
@@ -146,6 +197,7 @@ def json_admission(raw, memory_bytes=WORKING_BYTES, *, reserved=0):
     the decoder's temporary complete text. Invalid syntax is still rejected by
     json.loads, after the same allocation admission.
     """
+    memory_bytes = history_memory_budget(memory_bytes)
     size = len(raw)
     charge = BASE_BYTES + reserved + size * (2 if raw.isascii() else 5)
     require(charge, memory_bytes)
@@ -184,12 +236,12 @@ def json_admission(raw, memory_bytes=WORKING_BYTES, *, reserved=0):
     return charge
 
 
-def decode_json(raw, memory_bytes=WORKING_BYTES, *, reserved=0):
+def decode_json(raw, memory_bytes=None, *, reserved=0):
     json_admission(raw, memory_bytes, reserved=reserved)
     return json.loads(raw)
 
 
-def read_json(path, memory_bytes=WORKING_BYTES, *, metadata_bytes=16 * 1024**2, reserved=0):
+def read_json(path, memory_bytes=None, *, metadata_bytes=16 * 1024**2, reserved=0):
     """Bound the byte read before decoding a catalog or selected manifest."""
     before = path.stat()
     size = before.st_size

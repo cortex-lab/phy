@@ -53,7 +53,7 @@ def apply_curation(
     keep_parent_history=False,
     parent_history_max_bytes=17179869184,
     parent_history_max_atoms=65535,
-    parent_history_memory_bytes=67108864,
+    parent_history_memory_bytes=None,
 ):
     """Validate identity/revision and replay only the last committed generation.
 
@@ -69,6 +69,13 @@ def apply_curation(
         if session.checkpoint_path is None:
             raise ValueError('Save a bounded semantic checkpoint before applying curation.')
         manifest = session.manifest
+        if keep_parent_history:
+            # Refuse in seconds, not after the passes over the full source.
+            from .history_v2 import preflight_writer
+
+            parent_history_memory_bytes = preflight_writer(
+                session, batch_size, manifest['num_spikes'], parent_history_memory_bytes
+            )
         source = Source(
             source_params,
             duration_seconds=manifest['num_samples'] / manifest['sample_rate'],
@@ -108,7 +115,7 @@ def _apply_curation(
     keep_parent_history=False,
     parent_history_max_bytes=17179869184,
     parent_history_max_atoms=65535,
-    parent_history_memory_bytes=67108864,
+    parent_history_memory_bytes=None,
 ):
     session.validate_proposition_documents()
     manifest = session.manifest

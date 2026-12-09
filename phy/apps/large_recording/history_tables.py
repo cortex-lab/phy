@@ -4,7 +4,13 @@ import hashlib
 import json
 from pathlib import Path
 
-from .history_memory import BASE_BYTES, WORKING_BYTES, decode_json, encoded_size, require
+from .history_memory import (
+    BASE_BYTES,
+    decode_json,
+    encoded_size,
+    history_memory_budget,
+    require,
+)
 from .source import hash_json
 
 PAGE_BYTES = 65536
@@ -21,10 +27,11 @@ FIELDS = (
 MAX_BYTES = 16777216
 
 
-def persist(path, catalog, *, memory_bytes=WORKING_BYTES, metadata_bytes=MAX_BYTES):
+def persist(path, catalog, *, memory_bytes=None, metadata_bytes=MAX_BYTES):
     """Finalize page hashes before binding the attachment; return its full view."""
     from .history_memory import admission
 
+    memory_bytes = history_memory_budget(memory_bytes)
     admission(catalog, memory_bytes)
     path = Path(path)
     pages = {}
@@ -56,7 +63,8 @@ def persist(path, catalog, *, memory_bytes=WORKING_BYTES, metadata_bytes=MAX_BYT
     return charged + len(raw)
 
 
-def hydrate(path, header, *, memory_bytes=WORKING_BYTES, metadata_bytes=MAX_BYTES):
+def hydrate(path, header, *, memory_bytes=None, metadata_bytes=MAX_BYTES):
+    memory_bytes = history_memory_budget(memory_bytes)
     path = Path(path)
     # Preflight ALL pages before opening the first; retaining earlier decoded
     # tables while joining/decoding later tables is covered by this reservation.

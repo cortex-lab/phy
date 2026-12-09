@@ -204,10 +204,12 @@ class HistoryReader:
     ndarray conversion is allowed only within the same explicit memory bound.
     """
 
-    def __init__(
-        self, path, catalog, *, cache_bytes=8388608, memory_bytes=67108864, reserved_bytes=0
-    ):
+    def __init__(self, path, catalog, *, cache_bytes=8388608, memory_bytes=None, reserved_bytes=0):
         import threading
+
+        from .history_memory import history_memory_budget
+
+        memory_bytes = history_memory_budget(memory_bytes)
 
         frame_count = (
             catalog['frames']['count']
