@@ -2518,9 +2518,12 @@ def test_supervisor_skip_masked_navigation_and_selection(supervisor):
     supervisor.block()
     assert supervisor.selected_clusters == [10]
 
+    # The two lists have independent switches.
     supervisor.set_skip_masked_clusters(False)
     assert supervisor.cluster_view.skip_masked is False
-    assert supervisor.similarity_view.skip_masked is False
+    assert supervisor.similarity_view.skip_masked is True
+    assert supervisor.select_actions.get('skip_noise_and_mua').isChecked() is False
+    assert supervisor.select_actions.get('skip_noise_and_mua_in_similar').isChecked() is True
 
     _select(supervisor, [11])
     supervisor.select_actions.next_best()
@@ -2531,7 +2534,24 @@ def test_supervisor_skip_masked_navigation_and_selection(supervisor):
     supervisor.similarity_view.sort_by('id', 'asc')
     supervisor.select_actions.next()
     supervisor.block()
+    assert supervisor.selected_similar == [11]
+
+    supervisor.set_skip_masked_clusters(True)
+    supervisor.set_skip_masked_similar(False)
+    assert supervisor.cluster_view.skip_masked is True
+    assert supervisor.similarity_view.skip_masked is False
+    assert supervisor.select_actions.get('skip_noise_and_mua_in_similar').isChecked() is False
+
+    _select(supervisor, [30], [2])
+    supervisor.similarity_view.sort_by('id', 'asc')
+    supervisor.select_actions.next()
+    supervisor.block()
     assert supervisor.selected_similar == [10]
+
+    _select(supervisor, [11])
+    supervisor.select_actions.next_best()
+    supervisor.block()
+    assert supervisor.selected_clusters == [2]
 
 
 def test_supervisor_select_first_similar_obeys_skip_masked_policy(supervisor):
@@ -2544,7 +2564,13 @@ def test_supervisor_select_first_similar_obeys_skip_masked_policy(supervisor):
     supervisor.block()
     assert supervisor.selected_similar == [1, 2]
 
+    # Only the similar-list switch applies to N-similar selection.
     supervisor.set_skip_masked_clusters(False)
+    supervisor.select_actions.select_n_similar(2)
+    supervisor.block()
+    assert supervisor.selected_similar == [1, 2]
+
+    supervisor.set_skip_masked_similar(False)
     supervisor.select_actions.select_n_similar(2)
     supervisor.block()
     assert supervisor.selected_similar == [0, 1]
@@ -2654,15 +2680,32 @@ def test_supervisor_skip_masked_config_menu_and_state(gui, cluster_ids, similari
     action = supervisor.select_actions.get('skip_noise_and_mua')
     assert not action.isChecked()
 
+    # A session saved with the former single switch: it initializes both switches.
+    similar = supervisor.select_actions.get('skip_noise_and_mua_in_similar')
+    assert supervisor.skip_masked_similar is False
+    assert not similar.isChecked()
+
     action.trigger()
     supervisor.block()
     assert supervisor.skip_masked_clusters is True
     assert supervisor.cluster_view.skip_masked is True
-    assert supervisor.similarity_view.skip_masked is True
+    assert supervisor.similarity_view.skip_masked is False
     assert action.isChecked()
 
     supervisor._save_gui_state(gui)
     assert gui.state['skip_masked_clusters'] is True
+    assert gui.state['skip_masked_similar'] is False
+
+
+def test_supervisor_skip_masked_similar_is_remembered_separately(gui, cluster_ids, similarity):
+    gui.state['skip_masked_clusters'] = True
+    gui.state['skip_masked_similar'] = False
+    supervisor = Supervisor(np.repeat(cluster_ids, 2), similarity=similarity)
+    supervisor.attach(gui)
+    assert supervisor.cluster_view.skip_masked is True
+    assert supervisor.similarity_view.skip_masked is False
+    assert supervisor.select_actions.get('skip_noise_and_mua').isChecked()
+    assert not supervisor.select_actions.get('skip_noise_and_mua_in_similar').isChecked()
 
 
 def test_supervisor_skip_masked_constructor_and_invalid_state(gui, cluster_ids, similarity):
@@ -3661,3 +3704,49 @@ def test_original_restore_preserves_slay_decision_and_live_scope(lineage_supervi
         supervisor.merge_propositions.catalog.status_for(key)
         is PropositionStatus.ACCEPTED_RESTORED
     )
+
+
+def test_supervisor_label_column_is_sortable_and_follows_the_group(supervisor):
+    assert supervisor.label_column == 'label'
+    for view in (supervisor.cluster_view, supervisor.similarity_view):
+        assert 'label' in view.columns
+    labels = {row['id']: row['label'] for row in supervisor.cluster_view.iter_rows()}
+    assert labels[0] == 'noise' and labels[1] == 'good' and labels[10] == 'mua'
+    assert labels[2] == 'unsorted'
+
+    supervisor.cluster_view.sort_by('label', 'asc')
+    order = supervisor.cluster_view.get_ids()
+    ranks = [{'good': 0, 'mua': 1, 'noise': 2, 'unsorted': 3}[labels[i]] for i in order]
+    assert ranks == sorted(ranks)
+
+    supervisor.cluster_view.filter("label == 'unsorted'")
+    assert set(supervisor.cluster_view.get_ids()) == {
+        i for i, v in labels.items() if v == 'unsorted'
+    }
+    supervisor.cluster_view.filter('')
+
+    supervisor.move('good', [2])
+    supervisor.block()
+    assert supervisor.cluster_view.get(2)['label'] == 'good'
+    assert supervisor.cluster_view.get(2)['group'] == 'good'  # row colours keep their source
+    supervisor.undo()
+    supervisor.block()
+    assert supervisor.cluster_view.get(2)['label'] == 'unsorted'
+
+    supervisor.select([10, 11])
+    supervisor.block()
+    supervisor.toggle_merge_mode()
+    assert 'label' in supervisor.merge_view.columns
+
+
+def test_supervisor_label_column_keeps_a_producer_label_field(gui, cluster_ids, similarity):
+    supervisor = Supervisor(
+        np.repeat(cluster_ids, 2),
+        cluster_groups={1: 'good'},
+        cluster_labels={'label': {1: 'pyramidal'}},
+        similarity=similarity,
+    )
+    supervisor.attach(gui)
+    assert supervisor.label_column == 'curation_label'
+    row = supervisor.cluster_view.get(1)
+    assert row['label'] == 'pyramidal' and row['curation_label'] == 'good'

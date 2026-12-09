@@ -10188,8 +10188,12 @@ Component that brings manual clustering facilities to a GUI:
     Number of rows selected by the select-first-similar action. The default is 15.
 
 * `skip_masked_clusters : bool`
-    Whether automatic navigation and similar-cluster selection skip noise and MUA
-    clusters. The default is True.
+    Whether automatic navigation in the cluster view skips noise and MUA clusters.
+    The default is True.
+
+* `skip_masked_similar : bool, optional`
+    Whether navigation and N-similar selection in the similarity view skip noise and
+    MUA clusters. Defaults to `skip_masked_clusters`.
 
 * `clustering_factory : callable, optional`
     Construct the clustering model. Defaults to Clustering; bounded curation
@@ -10554,7 +10558,17 @@ Select the preceding batch of eligible similar clusters in visible order.
 
 **`Supervisor.set_skip_masked_clusters(self, skip_masked, callback=None)`**
 
-Set whether automatic navigation and selection skip noise and MUA clusters.
+Set whether navigation in the cluster view skips noise and MUA clusters.
+
+---
+
+#### Supervisor.set_skip_masked_similar
+
+
+**`Supervisor.set_skip_masked_similar(self, skip_masked, callback=None)`**
+
+Set whether navigation and N-similar selection in the similarity view skip
+noise and MUA clusters.
 
 ---
 

@@ -724,9 +724,23 @@ class ActionCreator:
             method_name='set_skip_masked_clusters',
             checkable=True,
             checked=getattr(self.supervisor, 'skip_masked_clusters', True),
-            docstring='Skip noise and MUA clusters during automatic navigation and selection.',
+            docstring='Skip noise and MUA clusters when navigating the cluster view.',
         )
-        self.select_actions.get('skip_noise_and_mua').setText('Skip noise and MUA')
+        self.select_actions.get('skip_noise_and_mua').setText(
+            'Skip noise and MUA in the cluster view'
+        )
+        self.add(
+            w,
+            'skip_noise_and_mua_in_similar',
+            method_name='set_skip_masked_similar',
+            checkable=True,
+            checked=getattr(self.supervisor, 'skip_masked_similar', True),
+            docstring='Skip noise and MUA clusters when navigating or selecting N similar '
+            'clusters in the similarity view.',
+        )
+        self.select_actions.get('skip_noise_and_mua_in_similar').setText(
+            'Skip noise and MUA in the similarity view'
+        )
         self.select_actions.separator()
 
         # Sort and filter
@@ -819,6 +833,11 @@ def _is_group_masked(group):
     return group in ('noise', 'mua')
 
 
+def _group_label(group):
+    """The label shown in the tables' label column: the group, or 'unsorted'."""
+    return group or 'unsorted'
+
+
 class Supervisor:
     """Component that brings manual clustering facilities to a GUI:
 
@@ -849,8 +868,11 @@ class Supervisor:
     n_similar_clusters_to_select : int
         Number of rows selected by the select-first-similar action. The default is 15.
     skip_masked_clusters : bool
-        Whether automatic navigation and similar-cluster selection skip noise and MUA
-        clusters. The default is True.
+        Whether automatic navigation in the cluster view skips noise and MUA clusters.
+        The default is True.
+    skip_masked_similar : bool, optional
+        Whether navigation and N-similar selection in the similarity view skip noise and
+        MUA clusters. Defaults to `skip_masked_clusters`.
     clustering_factory : callable, optional
         Construct the clustering model. Defaults to Clustering; bounded curation
         supplies a guarded implementation with the same constructor interface.
@@ -890,6 +912,7 @@ class Supervisor:
         context=None,
         n_similar_clusters_to_select=None,
         skip_masked_clusters=True,
+        skip_masked_similar=None,
         merge_propositions=None,
         clustering_factory=None,
         cluster_meta_factory=None,
@@ -922,6 +945,9 @@ class Supervisor:
             else self.default_n_similar_clusters_to_select
         )
         self.skip_masked_clusters = self._validate_skip_masked_clusters(skip_masked_clusters)
+        self.skip_masked_similar = self._validate_skip_masked_clusters(
+            self.skip_masked_clusters if skip_masked_similar is None else skip_masked_similar
+        )
 
         # Cluster metrics.
         # This is a dict {name: func cluster_id => value}.
@@ -937,6 +963,10 @@ class Supervisor:
         self.columns += [
             label for label in self.cluster_labels.keys() if label not in self.columns + ['group']
         ]
+        # The group as a sortable, filterable column (row colours still follow the group).
+        # A producer's own 'label' field keeps its name.
+        self.label_column = 'label' if 'label' not in self.columns else 'curation_label'
+        self.columns.insert(1, self.label_column)
 
         # Create Clustering and ClusterMeta.
         # Load the cached spikes_per_cluster array.
@@ -1105,6 +1135,7 @@ class Supervisor:
         gui.state['table_column_orders'] = self._table_column_orders
         gui.state['n_similar_clusters_to_select'] = self.n_similar_clusters_to_select
         gui.state['skip_masked_clusters'] = self.skip_masked_clusters
+        gui.state['skip_masked_similar'] = self.skip_masked_similar
 
         # Compatibility no-op on the native table implementation.
         self.cluster_view.clear_temporary_files()
@@ -1278,6 +1309,7 @@ class Supervisor:
             # includes group
             out[key] = self.cluster_meta.get(key, cluster_id)
         out['is_masked'] = _is_group_masked(out.get('group'))
+        out[self.label_column] = _group_label(out.get('group'))
         return {k: v for k, v in out.items() if k not in exclude}
 
     def _create_views(self, gui=None, sort=None):
@@ -1308,7 +1340,7 @@ class Supervisor:
             gui,
             columns=self.columns + ['similarity'],
             sort=('similarity', 'desc'),
-            skip_masked=self.skip_masked_clusters,
+            skip_masked=self.skip_masked_similar,
         )
         self.similarity_view._live_cluster_ids = lambda: self.clustering.cluster_ids
         if self._background_similarity is not None:
@@ -1464,6 +1496,7 @@ class Supervisor:
                     field: self.cluster_meta.get(field, cluster_id),
                     'group': group,
                     'is_masked': _is_group_masked(group),
+                    self.label_column: _group_label(group),
                 }
             )
         self.cluster_view.change(data)
@@ -1833,6 +1866,7 @@ class Supervisor:
                 'next',
                 'previous',
                 'skip_noise_and_mua',
+                'skip_noise_and_mua_in_similar',
                 'next_merge_proposition',
                 'previous_merge_proposition',
                 'reject_merge_proposition',
@@ -2237,6 +2271,21 @@ class Supervisor:
             logger.warning(
                 'Ignoring invalid saved skip_masked_clusters value: %r.',
                 saved_skip_masked,
+            )
+        # Sessions saved before the switches were separate had one switch for both
+        # lists: it becomes the initial similar-list switch.
+        saved_skip_similar = gui.state.get(
+            'skip_masked_similar',
+            saved_skip_masked
+            if 'skip_masked_clusters' in gui.state and isinstance(saved_skip_masked, bool)
+            else self.skip_masked_similar,
+        )
+        try:
+            self.skip_masked_similar = self._validate_skip_masked_clusters(saved_skip_similar)
+        except ValueError:
+            logger.warning(
+                'Ignoring invalid saved skip_masked_similar value: %r.',
+                saved_skip_similar,
             )
 
         # Make sure the selected field in cluster and similarity views are saved in the local
@@ -3181,19 +3230,31 @@ class Supervisor:
         self.similarity_view.select(cluster_ids[start : start + n], callback=callback)
 
     def set_skip_masked_clusters(self, skip_masked, callback=None):
-        """Set whether automatic navigation and selection skip noise and MUA clusters."""
+        """Set whether navigation in the cluster view skips noise and MUA clusters."""
         self.skip_masked_clusters = self._validate_skip_masked_clusters(skip_masked)
-        for view_name in ('cluster_view', 'similarity_view'):
-            view = getattr(self, view_name, None)
-            if view is not None:
-                view.skip_masked = self.skip_masked_clusters
-        select_actions = getattr(self, 'select_actions', None)
-        if select_actions:
-            action = select_actions.get('skip_noise_and_mua')
-            if action is not None:
-                action.setChecked(self.skip_masked_clusters)
+        self._apply_skip_masked('cluster_view', 'skip_noise_and_mua', self.skip_masked_clusters)
         if callback:
             callback(self.skip_masked_clusters)
+
+    def set_skip_masked_similar(self, skip_masked, callback=None):
+        """Set whether navigation and N-similar selection in the similarity view skip
+        noise and MUA clusters."""
+        self.skip_masked_similar = self._validate_skip_masked_clusters(skip_masked)
+        self._apply_skip_masked(
+            'similarity_view', 'skip_noise_and_mua_in_similar', self.skip_masked_similar
+        )
+        if callback:
+            callback(self.skip_masked_similar)
+
+    def _apply_skip_masked(self, view_name, action_name, value):
+        view = getattr(self, view_name, None)
+        if view is not None:
+            view.skip_masked = value
+        select_actions = getattr(self, 'select_actions', None)
+        if select_actions:
+            action = select_actions.get(action_name)
+            if action is not None:
+                action.setChecked(value)
 
     def first(self, callback=None):
         """Select the first cluster in the cluster view."""
