@@ -4,6 +4,7 @@ from collections import OrderedDict
 from sys import getsizeof
 
 import numpy as np
+from matplotlib.collections import PolyCollection
 from matplotlib.layout_engine import LayoutEngine
 from phylib.utils import Bunch, connect, unconnect
 
@@ -32,6 +33,35 @@ class _StabilityLayout(LayoutEngine):
 
     def execute(self, figure):
         self.view._fit_layout(figure.canvas.get_renderer())
+
+
+def _gap_hours(common):
+    """Unrecorded spans (outside the valid intervals) up to the last edge, in hours."""
+    gaps, previous = [], 0
+    for start, end in common.intervals:
+        if start > previous:
+            gaps.append((previous / 3600, start / 3600))
+        previous = end
+    if previous < common.edges[-1]:
+        gaps.append((previous / 3600, common.edges[-1] / 3600))
+    return gaps
+
+
+def _shade(ax, spans, color, alpha):
+    """Full-height vertical bands, as one collection rather than one patch per span.
+
+    Draws like one `axvspan` per span: same extents, colour, alpha and z-order,
+    and only the x data limits are updated.
+    """
+    spans = [(start, end) for start, end in spans]
+    if not spans:
+        return
+    verts = [[(x0, 0), (x0, 1), (x1, 1), (x1, 0)] for x0, x1 in spans]
+    bands = PolyCollection(verts, transform=ax.get_xaxis_transform(), color=color, alpha=alpha)
+    ax.add_collection(bands, autolim=False)
+    xs = np.asarray(spans, dtype=float).ravel()
+    ax.update_datalim(np.column_stack((xs, np.zeros_like(xs))), updatex=True, updatey=False)
+    ax.autoscale_view(scaley=False)
 
 
 class UnitStabilityView(ManualClusteringView):
@@ -71,6 +101,9 @@ class UnitStabilityView(ManualClusteringView):
         self.local_state_attrs += ('display_bin_seconds',)
         self._summary_arrays = {}
         self._selected_summaries = OrderedDict()
+        # The drawn notes text, its lines, and the line of each pending unit, so
+        # that progress on pending units updates the text without a replot.
+        self._pending_notes = None
         self._common_data = None
         self._attaching = False
         self._bounded_membership_dirty = False
@@ -629,6 +662,8 @@ class UnitStabilityView(ManualClusteringView):
         axes = self._layout_axes(visible)
         self._footer.set_text('')
         self._footer._stability_source = ''
+        self._pending_notes = None
+        pending_lines = {}
         # Reuse an existing axis for the explicitly empty panel.
         if not visible:
             axes[0].set_visible(True)
@@ -653,6 +688,7 @@ class UnitStabilityView(ManualClusteringView):
             for index, cluster_id in enumerate(self.displayed_ids):
                 data = self.get_display_data(cluster_id, evidence)
                 if data.pending:
+                    pending_lines[cluster_id] = len(notes)
                     notes.append(f'Unit {cluster_id}: {data.provenance}')
                     continue
                 color = selected_cluster_color(self.cluster_color_index(cluster_id, index))
@@ -735,15 +771,8 @@ class UnitStabilityView(ManualClusteringView):
                         else f'{metric.title()} measurement unavailable for units: {missing}.'
                     )
                     ax.text(0.02, 0.96, message, transform=ax.transAxes, va='top', fontsize=8)
-                for start, end in common.windows:
-                    ax.axvspan(start / 3600, end / 3600, color='cyan', alpha=0.15)
-                previous = 0
-                for start, end in common.intervals:
-                    if start > previous:
-                        ax.axvspan(previous / 3600, start / 3600, color='gray', alpha=0.4)
-                    previous = end
-                if previous < common.edges[-1]:
-                    ax.axvspan(previous / 3600, common.edges[-1] / 3600, color='gray', alpha=0.4)
+                _shade(ax, [(s / 3600, e / 3600) for s, e in common.windows], 'cyan', 0.15)
+                _shade(ax, _gap_hours(common), 'gray', 0.4)
                 ax.set_xlim(common.edges[0] / 3600, common.edges[-1] / 3600)
             provenance = (
                 'Complete source sorting; exact counts and finite-value means.'
@@ -754,7 +783,7 @@ class UnitStabilityView(ManualClusteringView):
                 first_ax.set_title(provenance, fontsize=9)
                 first_ax.title._stability_source = provenance
             if notes and visible[0] != 'refractory':
-                first_ax.text(
+                artist = first_ax.text(
                     0.02,
                     0.96,
                     '\n'.join(notes),
@@ -762,6 +791,7 @@ class UnitStabilityView(ManualClusteringView):
                     va='top',
                     fontsize=8,
                 )
+                self._pending_notes = (artist, notes, pending_lines)
         self._footer._stability_source = self._footer.get_text()
         self.update_status()
         self._rp.request(
@@ -826,17 +856,10 @@ class UnitStabilityView(ManualClusteringView):
                 clip_on=True,
             )
             common = self._common()
-            previous = 0
-            for start, end in common.intervals:
-                if start > previous:
-                    ax.axvspan(previous / 3600, start / 3600, color='gray', alpha=0.4)
-                previous = end
-            if previous < common.edges[-1]:
-                ax.axvspan(previous / 3600, common.edges[-1] / 3600, color='gray', alpha=0.4)
+            gaps = _gap_hours(common)
             if self._refractory_xlim()[1] > common.edges[-1] / 3600:
-                ax.axvspan(
-                    common.edges[-1] / 3600, self._refractory_xlim()[1], color='gray', alpha=0.4
-                )
+                gaps.append((common.edges[-1] / 3600, self._refractory_xlim()[1]))
+            _shade(ax, gaps, 'gray', 0.4)
         selected = set(self.displayed_ids)
         for unit in list(self._rp_lines):
             if unit not in selected:
@@ -991,6 +1014,35 @@ class UnitStabilityView(ManualClusteringView):
             else:
                 self.plot()
 
+    def _update_pending_notes(self, pending):
+        """Refresh only the status lines when the same shown units are all still pending."""
+        if (
+            self._pending_notes is None
+            or self._closed
+            or not self.auto_update
+            or (self.defer_hidden_updates and not self._dock_visible)
+        ):
+            return False
+        artist, notes, lines = self._pending_notes
+        shown = set(self.displayed_ids)
+        if shown.intersection(pending) != set(lines) or not shown <= set(self._selected_summaries):
+            return False
+        get_live = getattr(self.controller, 'get_live_summary', lambda c: None)
+        if any(get_live(c) is not None for c in lines):
+            return False  # a shown unit became ready: replot
+        get_status = getattr(self.controller, 'get_summary_status', None)
+        if get_status is None:
+            return False
+        for cluster_id, index in lines.items():
+            status = get_status(cluster_id)
+            self._selected_summaries[cluster_id].provenance = status
+            notes[index] = f'Unit {cluster_id}: {status}'
+        text = '\n'.join(notes)
+        if text != artist.get_text() and text != getattr(artist, '_stability_source', None):
+            artist.set_text(text)
+            self.canvas.canvas.draw_idle()
+        return True
+
     def _invalidate(self):
         self._selected_summaries.clear()
 
@@ -1088,7 +1140,20 @@ class UnitStabilityView(ManualClusteringView):
 
         @connect(event='bounded_summary_changed', sender=self.controller.supervisor)
         def on_summary(sender):
-            self._invalidate()
+            # Only pending entries can change: a ready unit's summary is final
+            # for its ID (membership changes invalidate through on_state and
+            # on_cluster). Replot only when a shown unit was pending or is not
+            # cached.
+            pending = [c for c, data in self._selected_summaries.items() if data.pending]
+            shown = set(self.cluster_ids)
+            if not shown.intersection(pending) and shown <= set(self._selected_summaries):
+                for cluster_id in pending:
+                    del self._selected_summaries[cluster_id]
+                return
+            if self._update_pending_notes(pending):
+                return
+            for cluster_id in pending:
+                del self._selected_summaries[cluster_id]
             if self.auto_update and not self._closed:
                 if self.defer_hidden_updates and not self._dock_visible:
                     if self._pending_selection is None:

@@ -128,6 +128,28 @@ cells can change only for units whose `full_count` is still `None`.
 re-sorts the whole proxy (`widgets.py:1626-1636`). Measure its residual
 cost with the benchmark before touching shared widget code.
 
+## Outcome (9 December)
+
+Implemented: 1 (c6e58a3e), 2 (c6e58a3e), 3 (dbe63eb5), 5 (this change),
+with one addition to 5 found by measurement: after a split the new children
+are selected and stay pending for the whole job, so each progress tick
+replotted the stability view (15 full replots per split). Progress on shown
+pending units now rewrites only their status lines (`_update_pending_notes`);
+a replot happens when a shown unit becomes ready or the pending set changes.
+
+| Version | split call | GUI busy (median) | settle | rows rebuilt | stability replots |
+| --- | --- | --- | --- | --- | --- |
+| 03d3dfe | 1.18 s | 6.2 s | 6.2 s | ~6,800 | – |
+| + step 1 | 0.82 s | 4.5 s | 4.5 s | ~9,000 | – |
+| + 2.1-2.3 | 0.83 s | 3.9 s | 3.9 s | ~755 | 15 |
+| + 2.5 | 0.53 s | 1.2 s | 1.9 s | ~755 | 3 |
+
+Not done: 4 (structural refresh for changed units only). The remaining
+full rebuild after each split costs about 50 ms at 750 units (profiled) and
+the change needs several fallbacks (rollback, recovery adoption, reset,
+metadata diff); not worth the risk now. 6: `Table.change` costs about 0.1 s
+per split (profiled, 3 tables); left as is.
+
 ## Acceptance
 
 - `tools/benchmark_split_refresh.py` at 750 units: GUI busy per split at

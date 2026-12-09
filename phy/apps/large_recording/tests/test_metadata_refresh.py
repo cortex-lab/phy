@@ -137,7 +137,9 @@ def test_metadata_refresh_preserves_table_filter_sort_and_selection(qtbot, tmp_p
         controller.close()
 
 
-def test_membership_undo_and_new_summary_still_refresh_stability(qtbot, tmp_path, monkeypatch):
+def test_membership_undo_refreshes_stability_and_ready_summary_is_kept(
+    qtbot, tmp_path, monkeypatch
+):
     _, controller = make_controller(tmp_path)
     gui = controller.create_gui(default_views=['UnitStabilityView'], do_prompt_save=False)
     gui.show()
@@ -168,9 +170,11 @@ def test_membership_undo_and_new_summary_still_refresh_stability(qtbot, tmp_path
         np.testing.assert_array_equal(view.get_data(0).counts, old.counts)
         calls.clear()
         current = view.get_data(0)
+        # A ready unit's summary is final for its ID: a summary notification
+        # neither recomputes nor replots it (pending units: test_incremental_refresh).
         emit('bounded_summary_changed', supervisor)
-        assert calls
-        assert view.get_data(0) is not current
+        assert not calls
+        assert view.get_data(0) is current
     finally:
         gui.close()
         controller.close()
@@ -189,7 +193,6 @@ def test_hidden_stability_invalidates_then_reveals_current_membership(qtbot, tmp
         supervisor.block()
         assert view.cluster_ids == tuple(supervisor.selected) == (100,)
         emit('bounded_summary_changed', supervisor)
-        assert not view._selected_summaries
         assert view._pending_selection is not None
         assert not view._rp.results and view._rp._worker is None
         view._dock_visible = True

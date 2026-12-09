@@ -236,9 +236,10 @@ def run(args):
     print(f'busy median {np.median(busy):.2f} s, range {busy.min():.2f}-{busy.max():.2f} s')
     if profile:
         stream = io.StringIO()
-        pstats.Stats(profile, stream=stream).sort_stats('cumulative').print_stats(
-            r'phy/(apps|cluster|gui|plot)/', args.profile
-        )
+        stats = pstats.Stats(profile, stream=stream)
+        stats.dump_stats(args.output_dir / 'split-profile.pstats')
+        stats.sort_stats('cumulative').print_stats(r'phy/(apps|cluster|gui|plot)/', args.profile)
+        stats.sort_stats('tottime').print_stats(args.profile)
         print(stream.getvalue())
 
 
