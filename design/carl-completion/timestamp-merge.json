@@ -1,0 +1,686 @@
+{
+  "heap_revision": "b3c08696",
+  "helper_sha256": "a84f372d703cfcb0c0534c8e03bdd8af00874956aa9070d4b2276f721f121bbb",
+  "actual": {
+    "roots": [
+      525,
+      575,
+      577,
+      531,
+      576,
+      550,
+      455,
+      462,
+      549,
+      83,
+      29,
+      30,
+      84,
+      548,
+      117
+    ],
+    "manifest_sha256": "77de6d749cad32b8cd6f575429874ee6ad412a344e9d0390271cf64ba90bcbb3",
+    "runs": [
+      {
+        "seconds": 0.7866894420003518,
+        "rows": 633915,
+        "timeout": false,
+        "digests": {
+          "spike_times.npy": "406822d4ef328994eaa17957e723d7e188420c2e4d7db68f6adc8c56d5e4efc0",
+          "spike_clusters.npy": "d3ec4a4dbab822961968ee51668d733777043af1821bcf9fcf07b8cd3390cf6f",
+          "amplitudes.npy": "5225776edb75aa704702ddefb9b10e1ceb585d55a840183833dda1388725714b"
+        },
+        "name": "heap",
+        "repeat": 0,
+        "batch_size": 4096
+      },
+      {
+        "seconds": 0.05144342908170074,
+        "rows": 633915,
+        "timeout": false,
+        "digests": {
+          "spike_times.npy": "406822d4ef328994eaa17957e723d7e188420c2e4d7db68f6adc8c56d5e4efc0",
+          "spike_clusters.npy": "d3ec4a4dbab822961968ee51668d733777043af1821bcf9fcf07b8cd3390cf6f",
+          "amplitudes.npy": "5225776edb75aa704702ddefb9b10e1ceb585d55a840183833dda1388725714b"
+        },
+        "name": "watermark",
+        "repeat": 0,
+        "batch_size": 4096
+      },
+      {
+        "seconds": 0.05079595104325563,
+        "rows": 633915,
+        "timeout": false,
+        "digests": {
+          "spike_times.npy": "406822d4ef328994eaa17957e723d7e188420c2e4d7db68f6adc8c56d5e4efc0",
+          "spike_clusters.npy": "d3ec4a4dbab822961968ee51668d733777043af1821bcf9fcf07b8cd3390cf6f",
+          "amplitudes.npy": "5225776edb75aa704702ddefb9b10e1ceb585d55a840183833dda1388725714b"
+        },
+        "name": "watermark",
+        "repeat": 1,
+        "batch_size": 4096
+      },
+      {
+        "seconds": 0.7873411759501323,
+        "rows": 633915,
+        "timeout": false,
+        "digests": {
+          "spike_times.npy": "406822d4ef328994eaa17957e723d7e188420c2e4d7db68f6adc8c56d5e4efc0",
+          "spike_clusters.npy": "d3ec4a4dbab822961968ee51668d733777043af1821bcf9fcf07b8cd3390cf6f",
+          "amplitudes.npy": "5225776edb75aa704702ddefb9b10e1ceb585d55a840183833dda1388725714b"
+        },
+        "name": "heap",
+        "repeat": 1,
+        "batch_size": 4096
+      },
+      {
+        "seconds": 0.7915540740359575,
+        "rows": 633915,
+        "timeout": false,
+        "digests": {
+          "spike_times.npy": "406822d4ef328994eaa17957e723d7e188420c2e4d7db68f6adc8c56d5e4efc0",
+          "spike_clusters.npy": "d3ec4a4dbab822961968ee51668d733777043af1821bcf9fcf07b8cd3390cf6f",
+          "amplitudes.npy": "5225776edb75aa704702ddefb9b10e1ceb585d55a840183833dda1388725714b"
+        },
+        "name": "heap",
+        "repeat": 2,
+        "batch_size": 4096
+      },
+      {
+        "seconds": 0.051470178994350135,
+        "rows": 633915,
+        "timeout": false,
+        "digests": {
+          "spike_times.npy": "406822d4ef328994eaa17957e723d7e188420c2e4d7db68f6adc8c56d5e4efc0",
+          "spike_clusters.npy": "d3ec4a4dbab822961968ee51668d733777043af1821bcf9fcf07b8cd3390cf6f",
+          "amplitudes.npy": "5225776edb75aa704702ddefb9b10e1ceb585d55a840183833dda1388725714b"
+        },
+        "name": "watermark",
+        "repeat": 2,
+        "batch_size": 4096
+      }
+    ]
+  },
+  "synthetic": [
+    {
+      "units": 32,
+      "skew": false,
+      "chunk_size": 1,
+      "runs": [
+        {
+          "seconds": 0.01131366309709847,
+          "rows": 2080,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "afe6d39b7215a919a64840f0752a266b140dc972c4286fce5e0ec37482ae31fe",
+            "spike_clusters.npy": "dbb3551dbf8a7a318dc40c540ea0c0ad66b474830c22907db303c4fd48e80dc1",
+            "amplitudes.npy": "1c4830559de15d7747311e691d427b0caaf3948887a1a755243ba357b719a18c"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.18596818600781262,
+          "rows": 2080,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "afe6d39b7215a919a64840f0752a266b140dc972c4286fce5e0ec37482ae31fe",
+            "spike_clusters.npy": "dbb3551dbf8a7a318dc40c540ea0c0ad66b474830c22907db303c4fd48e80dc1",
+            "amplitudes.npy": "1c4830559de15d7747311e691d427b0caaf3948887a1a755243ba357b719a18c"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 32,
+      "skew": false,
+      "chunk_size": 8,
+      "runs": [
+        {
+          "seconds": 0.0037885349011048675,
+          "rows": 2080,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "afe6d39b7215a919a64840f0752a266b140dc972c4286fce5e0ec37482ae31fe",
+            "spike_clusters.npy": "dbb3551dbf8a7a318dc40c540ea0c0ad66b474830c22907db303c4fd48e80dc1",
+            "amplitudes.npy": "1c4830559de15d7747311e691d427b0caaf3948887a1a755243ba357b719a18c"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.02553037495817989,
+          "rows": 2080,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "afe6d39b7215a919a64840f0752a266b140dc972c4286fce5e0ec37482ae31fe",
+            "spike_clusters.npy": "dbb3551dbf8a7a318dc40c540ea0c0ad66b474830c22907db303c4fd48e80dc1",
+            "amplitudes.npy": "1c4830559de15d7747311e691d427b0caaf3948887a1a755243ba357b719a18c"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 32,
+      "skew": false,
+      "chunk_size": 28,
+      "runs": [
+        {
+          "seconds": 0.0029331359546631575,
+          "rows": 2080,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "afe6d39b7215a919a64840f0752a266b140dc972c4286fce5e0ec37482ae31fe",
+            "spike_clusters.npy": "dbb3551dbf8a7a318dc40c540ea0c0ad66b474830c22907db303c4fd48e80dc1",
+            "amplitudes.npy": "1c4830559de15d7747311e691d427b0caaf3948887a1a755243ba357b719a18c"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.0077927400125190616,
+          "rows": 2080,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "afe6d39b7215a919a64840f0752a266b140dc972c4286fce5e0ec37482ae31fe",
+            "spike_clusters.npy": "dbb3551dbf8a7a318dc40c540ea0c0ad66b474830c22907db303c4fd48e80dc1",
+            "amplitudes.npy": "1c4830559de15d7747311e691d427b0caaf3948887a1a755243ba357b719a18c"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 32,
+      "skew": false,
+      "chunk_size": 64,
+      "runs": [
+        {
+          "seconds": 0.0027352659963071346,
+          "rows": 2080,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "afe6d39b7215a919a64840f0752a266b140dc972c4286fce5e0ec37482ae31fe",
+            "spike_clusters.npy": "dbb3551dbf8a7a318dc40c540ea0c0ad66b474830c22907db303c4fd48e80dc1",
+            "amplitudes.npy": "1c4830559de15d7747311e691d427b0caaf3948887a1a755243ba357b719a18c"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.004704730003140867,
+          "rows": 2080,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "afe6d39b7215a919a64840f0752a266b140dc972c4286fce5e0ec37482ae31fe",
+            "spike_clusters.npy": "dbb3551dbf8a7a318dc40c540ea0c0ad66b474830c22907db303c4fd48e80dc1",
+            "amplitudes.npy": "1c4830559de15d7747311e691d427b0caaf3948887a1a755243ba357b719a18c"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 32,
+      "skew": false,
+      "chunk_size": 4096,
+      "runs": [
+        {
+          "seconds": 0.002580540021881461,
+          "rows": 2080,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "afe6d39b7215a919a64840f0752a266b140dc972c4286fce5e0ec37482ae31fe",
+            "spike_clusters.npy": "dbb3551dbf8a7a318dc40c540ea0c0ad66b474830c22907db303c4fd48e80dc1",
+            "amplitudes.npy": "1c4830559de15d7747311e691d427b0caaf3948887a1a755243ba357b719a18c"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.0018121020402759314,
+          "rows": 2080,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "afe6d39b7215a919a64840f0752a266b140dc972c4286fce5e0ec37482ae31fe",
+            "spike_clusters.npy": "dbb3551dbf8a7a318dc40c540ea0c0ad66b474830c22907db303c4fd48e80dc1",
+            "amplitudes.npy": "1c4830559de15d7747311e691d427b0caaf3948887a1a755243ba357b719a18c"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 32,
+      "skew": true,
+      "chunk_size": 1,
+      "runs": [
+        {
+          "seconds": 0.018304239958524704,
+          "rows": 3315,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "618175a1d60e61bc84611d3a81ba3fb488cb9eb7daa750497677dab520346b02",
+            "spike_clusters.npy": "3c1211ba1a5a04ee33a966018192b291462ba3142a1ea9c6255670f6eb86ade9",
+            "amplitudes.npy": "f939361b9593e961506c9efd64ebc89043c4b2df3674d1df6265863d6c62e4a8"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.21679266297724098,
+          "rows": 3315,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "618175a1d60e61bc84611d3a81ba3fb488cb9eb7daa750497677dab520346b02",
+            "spike_clusters.npy": "3c1211ba1a5a04ee33a966018192b291462ba3142a1ea9c6255670f6eb86ade9",
+            "amplitudes.npy": "f939361b9593e961506c9efd64ebc89043c4b2df3674d1df6265863d6c62e4a8"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 32,
+      "skew": true,
+      "chunk_size": 8,
+      "runs": [
+        {
+          "seconds": 0.006263762013986707,
+          "rows": 3315,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "618175a1d60e61bc84611d3a81ba3fb488cb9eb7daa750497677dab520346b02",
+            "spike_clusters.npy": "3c1211ba1a5a04ee33a966018192b291462ba3142a1ea9c6255670f6eb86ade9",
+            "amplitudes.npy": "f939361b9593e961506c9efd64ebc89043c4b2df3674d1df6265863d6c62e4a8"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.028883174993097782,
+          "rows": 3315,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "618175a1d60e61bc84611d3a81ba3fb488cb9eb7daa750497677dab520346b02",
+            "spike_clusters.npy": "3c1211ba1a5a04ee33a966018192b291462ba3142a1ea9c6255670f6eb86ade9",
+            "amplitudes.npy": "f939361b9593e961506c9efd64ebc89043c4b2df3674d1df6265863d6c62e4a8"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 32,
+      "skew": true,
+      "chunk_size": 28,
+      "runs": [
+        {
+          "seconds": 0.004771231091581285,
+          "rows": 3315,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "618175a1d60e61bc84611d3a81ba3fb488cb9eb7daa750497677dab520346b02",
+            "spike_clusters.npy": "3c1211ba1a5a04ee33a966018192b291462ba3142a1ea9c6255670f6eb86ade9",
+            "amplitudes.npy": "f939361b9593e961506c9efd64ebc89043c4b2df3674d1df6265863d6c62e4a8"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.009072407032363117,
+          "rows": 3315,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "618175a1d60e61bc84611d3a81ba3fb488cb9eb7daa750497677dab520346b02",
+            "spike_clusters.npy": "3c1211ba1a5a04ee33a966018192b291462ba3142a1ea9c6255670f6eb86ade9",
+            "amplitudes.npy": "f939361b9593e961506c9efd64ebc89043c4b2df3674d1df6265863d6c62e4a8"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 32,
+      "skew": true,
+      "chunk_size": 64,
+      "runs": [
+        {
+          "seconds": 0.004444357939064503,
+          "rows": 3315,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "618175a1d60e61bc84611d3a81ba3fb488cb9eb7daa750497677dab520346b02",
+            "spike_clusters.npy": "3c1211ba1a5a04ee33a966018192b291462ba3142a1ea9c6255670f6eb86ade9",
+            "amplitudes.npy": "f939361b9593e961506c9efd64ebc89043c4b2df3674d1df6265863d6c62e4a8"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.005160508910194039,
+          "rows": 3315,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "618175a1d60e61bc84611d3a81ba3fb488cb9eb7daa750497677dab520346b02",
+            "spike_clusters.npy": "3c1211ba1a5a04ee33a966018192b291462ba3142a1ea9c6255670f6eb86ade9",
+            "amplitudes.npy": "f939361b9593e961506c9efd64ebc89043c4b2df3674d1df6265863d6c62e4a8"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 32,
+      "skew": true,
+      "chunk_size": 4096,
+      "runs": [
+        {
+          "seconds": 0.004135351977311075,
+          "rows": 3315,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "618175a1d60e61bc84611d3a81ba3fb488cb9eb7daa750497677dab520346b02",
+            "spike_clusters.npy": "3c1211ba1a5a04ee33a966018192b291462ba3142a1ea9c6255670f6eb86ade9",
+            "amplitudes.npy": "f939361b9593e961506c9efd64ebc89043c4b2df3674d1df6265863d6c62e4a8"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.0018653409788385034,
+          "rows": 3315,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "618175a1d60e61bc84611d3a81ba3fb488cb9eb7daa750497677dab520346b02",
+            "spike_clusters.npy": "3c1211ba1a5a04ee33a966018192b291462ba3142a1ea9c6255670f6eb86ade9",
+            "amplitudes.npy": "f939361b9593e961506c9efd64ebc89043c4b2df3674d1df6265863d6c62e4a8"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 1055,
+      "skew": false,
+      "chunk_size": 1,
+      "runs": [
+        {
+          "seconds": 0.38444089400582016,
+          "rows": 68575,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "cfbee8498be1ccada7adba61e68df9e9149fce9aeec5123b07fbf43c270b08b0",
+            "spike_clusters.npy": "8e22be319fbf9da2f9f44ee280f695d0600bcc2330ba58f6bd4a28d153470a32",
+            "amplitudes.npy": "015724d6583a1217351fa08947c8eb5c73fef4960fd765396d69f886de2d4a9b"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.7527059169951826,
+          "rows": 273,
+          "timeout": true,
+          "digests": {
+            "spike_times.npy": "adcf79dba3e6d9ac76c96b454a6a6ac3330831c154d506c0ad3ddf520a4a8538",
+            "spike_clusters.npy": "105d755b01d3b72146dafbe0040345b405994f3231efe8638c337481550fccbe",
+            "amplitudes.npy": "9d0f78f5fcdcf8e5a927a8a5c175c766e8f190d642643ad0df9750e9e2fb0f64"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 1055,
+      "skew": false,
+      "chunk_size": 8,
+      "runs": [
+        {
+          "seconds": 0.1329273619921878,
+          "rows": 68575,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "cfbee8498be1ccada7adba61e68df9e9149fce9aeec5123b07fbf43c270b08b0",
+            "spike_clusters.npy": "8e22be319fbf9da2f9f44ee280f695d0600bcc2330ba58f6bd4a28d153470a32",
+            "amplitudes.npy": "015724d6583a1217351fa08947c8eb5c73fef4960fd765396d69f886de2d4a9b"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.7515927799977362,
+          "rows": 7644,
+          "timeout": true,
+          "digests": {
+            "spike_times.npy": "26d58212690aaf4e0ff4680d15c543b584b1f96548dbda8e81ff6ecb2eda69f0",
+            "spike_clusters.npy": "781039079349942529544d4e248e598d9c8399426767574afa891dd7ccf298db",
+            "amplitudes.npy": "cab899dba04a0ca8d916946158af6896e68482eb421704a4d10d64edf3ab03fa"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 1055,
+      "skew": false,
+      "chunk_size": 28,
+      "runs": [
+        {
+          "seconds": 0.10496549704112113,
+          "rows": 68575,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "cfbee8498be1ccada7adba61e68df9e9149fce9aeec5123b07fbf43c270b08b0",
+            "spike_clusters.npy": "8e22be319fbf9da2f9f44ee280f695d0600bcc2330ba58f6bd4a28d153470a32",
+            "amplitudes.npy": "015724d6583a1217351fa08947c8eb5c73fef4960fd765396d69f886de2d4a9b"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.7514952899655327,
+          "rows": 28757,
+          "timeout": true,
+          "digests": {
+            "spike_times.npy": "50f04e29eab3b0dcd50ec755cb84cc8dac7ef7b1f736514f1f84115f0e10acda",
+            "spike_clusters.npy": "8f80bf7058214578bdbc09ca0fa689f864647f86992af90dcebf326547f930e0",
+            "amplitudes.npy": "bf2944a7e2bf1069ede8c157e47e441813e8023e530eb6d815ed02795ff46c4a"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 1055,
+      "skew": false,
+      "chunk_size": 64,
+      "runs": [
+        {
+          "seconds": 0.09803854103665799,
+          "rows": 68575,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "cfbee8498be1ccada7adba61e68df9e9149fce9aeec5123b07fbf43c270b08b0",
+            "spike_clusters.npy": "8e22be319fbf9da2f9f44ee280f695d0600bcc2330ba58f6bd4a28d153470a32",
+            "amplitudes.npy": "015724d6583a1217351fa08947c8eb5c73fef4960fd765396d69f886de2d4a9b"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.752275325008668,
+          "rows": 66731,
+          "timeout": true,
+          "digests": {
+            "spike_times.npy": "501bdc4c2406f590cb7f121a0d4b21929384b715c5c3966ff98f238efa81f25f",
+            "spike_clusters.npy": "67db574dd305bb80258b5275a017dc957256e876ebe11dcd0c28655c4124b560",
+            "amplitudes.npy": "ac0ef98b682200808ede3bd255db36d4ed1233f112e12386d75cafbf489d6946"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 1055,
+      "skew": false,
+      "chunk_size": 4096,
+      "runs": [
+        {
+          "seconds": 0.09224238095339388,
+          "rows": 68575,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "cfbee8498be1ccada7adba61e68df9e9149fce9aeec5123b07fbf43c270b08b0",
+            "spike_clusters.npy": "8e22be319fbf9da2f9f44ee280f695d0600bcc2330ba58f6bd4a28d153470a32",
+            "amplitudes.npy": "015724d6583a1217351fa08947c8eb5c73fef4960fd765396d69f886de2d4a9b"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.7512083830079064,
+          "rows": 67855,
+          "timeout": true,
+          "digests": {
+            "spike_times.npy": "c88c078f3cc82fa0058b2ecbe99d90e1f6e25d195f2102a52e3577198150ef2a",
+            "spike_clusters.npy": "a8e3eb660495e49b01a6fa3c3d19ca2082786d244237ced0a3352bf66fef0da5",
+            "amplitudes.npy": "617f60073d05cf9cde236b784134177f14e83b11635a1e58a442e46ff84e8921"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 1055,
+      "skew": true,
+      "chunk_size": 1,
+      "runs": [
+        {
+          "seconds": 0.39595989289227873,
+          "rows": 69810,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "514929c1d8bf75022847b790ef0216f2bf16a2ff621f4f36f3e815e9a79619c8",
+            "spike_clusters.npy": "58639600f7de2ac527070502f0f45693f41e12abb2c7e55c9c37e6d06fc11683",
+            "amplitudes.npy": "e8a71c8594f3ec9478b22f0d4cc0916667553fad5a11ff29f761c3b18790b72b"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.7509105069329962,
+          "rows": 271,
+          "timeout": true,
+          "digests": {
+            "spike_times.npy": "881a1012df3848b1bb90785a11a19efc68cb5d70463a41a5e449b7f39abcc97f",
+            "spike_clusters.npy": "f3b35998743b183aeecaaa98b1ead6caab382ef94e0da9327dfb7d34e4528471",
+            "amplitudes.npy": "5e13bf7c5e99fee46ca8baa085e322c5fff99ad23a7f8a5f44bd69898c457a43"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 1055,
+      "skew": true,
+      "chunk_size": 8,
+      "runs": [
+        {
+          "seconds": 0.14358015591278672,
+          "rows": 69810,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "514929c1d8bf75022847b790ef0216f2bf16a2ff621f4f36f3e815e9a79619c8",
+            "spike_clusters.npy": "58639600f7de2ac527070502f0f45693f41e12abb2c7e55c9c37e6d06fc11683",
+            "amplitudes.npy": "e8a71c8594f3ec9478b22f0d4cc0916667553fad5a11ff29f761c3b18790b72b"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.751685932977125,
+          "rows": 2112,
+          "timeout": true,
+          "digests": {
+            "spike_times.npy": "867e7c7a39637f0402d3a354c001b009099a2310b0746671b94dc08838dabe56",
+            "spike_clusters.npy": "c3589c6e293c2574b15444741c67b42ed6274b50b99144b2120d49d319745d0c",
+            "amplitudes.npy": "a464afc5e3b4b4bd69784ac5e54f12d1f9960b8c8f74424cfc3f9a63228743b4"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 1055,
+      "skew": true,
+      "chunk_size": 28,
+      "runs": [
+        {
+          "seconds": 0.11251985689159483,
+          "rows": 69810,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "514929c1d8bf75022847b790ef0216f2bf16a2ff621f4f36f3e815e9a79619c8",
+            "spike_clusters.npy": "58639600f7de2ac527070502f0f45693f41e12abb2c7e55c9c37e6d06fc11683",
+            "amplitudes.npy": "e8a71c8594f3ec9478b22f0d4cc0916667553fad5a11ff29f761c3b18790b72b"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.7514608869096264,
+          "rows": 6500,
+          "timeout": true,
+          "digests": {
+            "spike_times.npy": "3ae7410e7003118cd988626ddd60fc6c654e0037b1d8453e3aad932a28ea7716",
+            "spike_clusters.npy": "07568fbdb9b476c535a747b91e7199a2c17fc727575d81dd72c7d7fe5c76140a",
+            "amplitudes.npy": "cb868c50d8044cad261f26586849c9329a6258ab79fe7934499f2436314ef02b"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 1055,
+      "skew": true,
+      "chunk_size": 64,
+      "runs": [
+        {
+          "seconds": 0.10529693402349949,
+          "rows": 69810,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "514929c1d8bf75022847b790ef0216f2bf16a2ff621f4f36f3e815e9a79619c8",
+            "spike_clusters.npy": "58639600f7de2ac527070502f0f45693f41e12abb2c7e55c9c37e6d06fc11683",
+            "amplitudes.npy": "e8a71c8594f3ec9478b22f0d4cc0916667553fad5a11ff29f761c3b18790b72b"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.7508626109920442,
+          "rows": 10334,
+          "timeout": true,
+          "digests": {
+            "spike_times.npy": "a58a8ead5f51323dbf836ce4659e45f07539811495f1309080c7b564e5316c8b",
+            "spike_clusters.npy": "f3f37708180fc56dc330766df83b70981ec97d2e4db6f92051ba1037a8b15413",
+            "amplitudes.npy": "e3ced9c513f26be1ded728ef96593503bd5e2b3750c25b36022c839c72c0536a"
+          },
+          "name": "watermark"
+        }
+      ]
+    },
+    {
+      "units": 1055,
+      "skew": true,
+      "chunk_size": 4096,
+      "runs": [
+        {
+          "seconds": 0.09897035802714527,
+          "rows": 69810,
+          "timeout": false,
+          "digests": {
+            "spike_times.npy": "514929c1d8bf75022847b790ef0216f2bf16a2ff621f4f36f3e815e9a79619c8",
+            "spike_clusters.npy": "58639600f7de2ac527070502f0f45693f41e12abb2c7e55c9c37e6d06fc11683",
+            "amplitudes.npy": "e8a71c8594f3ec9478b22f0d4cc0916667553fad5a11ff29f761c3b18790b72b"
+          },
+          "name": "heap"
+        },
+        {
+          "seconds": 0.7522167270071805,
+          "rows": 22490,
+          "timeout": true,
+          "digests": {
+            "spike_times.npy": "dcc54598a28fb9376de3880c952ec8cc13e7089e2cb84d86c1ce57985d024830",
+            "spike_clusters.npy": "76a817bcdc70a7df9769a39006700259de9514e7851cb93c7adb357178204782",
+            "amplitudes.npy": "30c2e7cb9620b15d753bb5ec5b33f28ffc5c381833a845f70637d1706d85a914"
+          },
+          "name": "watermark"
+        }
+      ]
+    }
+  ]
+}

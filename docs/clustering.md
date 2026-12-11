@@ -20,14 +20,13 @@ selection. Cluster View is dimmed and read-only while the workspace is active, b
 scrollable; its overlay reminds you that `V` returns to the normal workflow.
 
 Every row in Merge View is part of the pending merge. Continue exploring Similarity View, where
-sorting, filtering, `Control+Space`/`Control+Shift+Space`, and multi-selection remain available.
-The Merge View status shows the number of staged clusters, selected similar clusters, and the
-total that `G` will merge.
+sorting, filtering, `Control+Space`, `Control+Shift+Space`, and multi-selection remain available.
+The Merge View status shows the number of staged clusters, selected similar clusters, and the total that `G` will merge.
 
 Move candidates between the two views with right-click or drag-and-drop. Drag within
-Merge View to reorder any row, including the blue reference. Reordering preserves the reference
-identity and every cluster's color. The blue reference can also be transferred when another
-staged row remains. The first remaining row then becomes the blue reference and
+Merge View to reorder any staged row, including the blue reference. Reordering preserves the
+reference identity and color. The reference can be transferred when another staged row remains.
+The first remaining staged row then becomes the blue reference and
 the old reference remains selected in Similarity. The final staged row cannot be transferred, and
 the selection order shown by scientific views is always the Merge View order followed by selected
 Similarity View rows in visible table order. Transfers, table sorting, and Merge reordering redraw
@@ -72,6 +71,19 @@ derived from `P12`; this release does not generate derived proposition rows.
 Click a pending row to stage it in Merge View immediately; this atomically
 replaces any manual or proposition workspace already open in the same dock.
 Clicking a completed, stale, or invalid row cancels any active workspace and only highlights that row.
+
+Use **Ctrl+left-click** to add or remove pending suggestions from the selection.
+Their units appear together in one Merge workspace, with shared units included
+once and the first selected suggestion supplying the reference order. Plain
+click selects one suggestion again. Selecting suggestions only changes the
+comparison; it does not modify spike assignments or mark reviews accepted.
+Clearing the selection or cancelling restores the Normal selection from before
+review. Completed or stale suggestions cannot be mixed into a combined review.
+
+Pressing `G` explicitly merges the displayed combined set and records each
+selected suggestion's acceptance in one undoable operation; a changed candidate
+set is marked `accepted_modified`. Unselected suggestions are never accepted
+automatically. Reject and reset shortcuts require a single selected suggestion.
 You can still add, remove, and reorder candidates in a pending review. `Alt+Down`
 and `Alt+Up` replace the current workspace with the next or previous pending
 proposition in the current visible table order, wrapping at either end.
@@ -141,7 +153,9 @@ from the final batch. Both shortcuts use the current sorting, filtering, and sav
 To choose a different number, use **Select > Select N Similar**; the preference is remembered
 across sessions. When no primary reference remains, Similarity View and batch selection are empty.
 
-Wizard navigation skips clusters labeled `noise` or `mua` by default. To include them when moving through either table or when selecting N similar clusters, uncheck **Select > Skip Noise and MUA**. This preference is remembered across sessions. Direct selection with the mouse, a cluster ID, or a snippet can always select these clusters. Code that creates a `Supervisor` can choose the initial behavior with `skip_masked_clusters=False`; saved GUI state takes precedence when present.
+Wizard navigation skips clusters labeled `noise` or `mua` by default, with one switch per table. **Select > Skip Noise and MUA in the Cluster View** applies to moving through the Cluster View. **Select > Skip Noise and MUA in the Similarity View** applies to moving through the Similarity View and to selecting N similar clusters (`Control+Space`, `Control+Shift+Space`); turn it off to keep candidates already labeled `mua` or `noise` among the closest ones, for example a fragment of the unit you are curating. Both preferences are remembered across sessions; a session saved with the former single switch starts both from its value. Direct selection with the mouse, a cluster ID, or a snippet can always select these clusters. Code that creates a `Supervisor` can choose the initial behavior with `skip_masked_clusters=False` and `skip_masked_similar=False`; saved GUI state takes precedence when present.
+
+The **label** column of the Cluster View, Similarity View and Merge View shows each cluster's group (`good`, `mua`, `noise`, or `unsorted` before assignment). Sort by it to bring good units together, see what is still unassigned, or review noise units in one block, and filter on it like any column, for example `label == 'unsorted'`. Row colors still follow the group. If the dataset already has its own `label` field, that column keeps its name and the group column is called `curation_label`.
 
 On macOS, both batch shortcuts use the physical Control key. If `Control+Space` is assigned to
 switching input sources in macOS System Settings, disable or remap that system shortcut so that
@@ -221,3 +235,55 @@ cluster_id	neurontype
 ## Undo and redo
 
 You can undo and redo clustering actions (merge, split, move, label) with the **Control+Z** and **Control+Y** keyboard shortcuts.
+
+## Restore a merged unit's parents
+
+Select a merged unit and choose **Restore parents in Merge Mode** from its
+Cluster View context menu or the View menu. One action restores all recorded
+merge levels and stages the components in Merge View. For example,
+`1 + 2 → 100`, then `100 + 3 → 101`: restoring `101` stages `1`, `2`, and `3`.
+The context menu shows a disabled **No recorded parents** for units without
+recorded merge ancestry. Restoration preserves unrelated later edits.
+
+Phy automatically follows the oldest certified earlier merge routes, including
+alternative routes inside nested components. It stops at genuine splits unless
+an exact earlier whole-unit identity is certified. A known merge with missing
+or inconsistent descendants rejects the entire action before changing assignments.
+Matching samples or counts never proves equality over the complete recording.
+
+An unchanged historical component returns with its original ID, recorded labels,
+producer metrics, and applicable SLAY review state. Review decisions remain
+recorded; their live applicability is recomputed from their original membership
+scope. Changed components receive fresh IDs, start unlabelled, and show **was N**
+in the parent-origin column. The merged unit's labels are not copied to its parents.
+An original ID already occupied by another live unit causes an atomic rejection.
+
+New histories retain metadata snapshots alongside certified membership. Older
+histories can restore exact IDs when their membership is certified, but attributes
+that were never saved cannot be recovered. Phy leaves those attributes unavailable
+rather than inferring them from another unit. Existing saved restoration events
+keep their original fresh-ID and metadata behaviour; the new command writes a
+new event version that requires an updated client.
+
+Compare the parents, add further Similarity candidates, and press `G` to merge
+the chosen combination. To leave a parent separate, click its Merge row and use
+**Exclude current row**. Right-click transfers a row to Similarity and leaves it
+selected; `G` includes selected Similarity rows as well as staged rows.
+
+Restoration is one undoable action. Undo restores the merged unit and its
+metadata; Redo restores the components and their Merge workspace. Pressing `V`,
+cancelling, or closing Merge View leaves restored clusters intact and returns to
+Normal mode. Saving stores the curation; transient staging is not reopened.
+To inspect parents, restore them in the real views and then Undo.
+
+Ordinary datasets save recorded partitions and available identity snapshots in
+`_phy_merge_parents.npz`; keep it with the dataset. Earlier merges without saved
+lineage remain unavailable. Bounded datasets use the validated curation journal
+and require retained evidence for every restored component. Restoration has no
+16-parent comparison limit and never substitutes retained evidence for complete
+source membership.
+
+Use [`apply-curation --keep-parent-history`](long-recordings.md#retaining-parents-for-the-next-round)
+and inherit it during preparation to preserve available ancestry and identity
+snapshots across rounds. The resulting output is self-contained; earlier folders
+are not needed. Keep older folders until you have verified the new output.

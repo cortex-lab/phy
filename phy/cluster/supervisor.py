@@ -8,7 +8,8 @@
 import inspect
 import logging
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
 from numbers import Integral
@@ -39,6 +40,7 @@ from ._propositions import PropositionStatus
 from ._selection import CurationSelectionController, SelectionChange
 from ._utils import create_cluster_meta
 from .clustering import Clustering
+from .similarity import SimilarityRows, combined_similarity
 
 logger = logging.getLogger(__name__)
 
@@ -407,6 +409,11 @@ class ClusterView(Table):
             self.select(selected)
 
 
+@dataclass(frozen=True)
+class _DeferredSimilarity:
+    resolve: object
+
+
 class SimilarityView(ClusterView):
     """Display a table of clusters with metrics and labels as columns, and an additional
     similarity column.
@@ -421,12 +428,38 @@ class SimilarityView(ClusterView):
 
     """
 
-    _required_columns = ('n_spikes', 'similarity')
+    _required_columns = ('n_spikes', 'similarity', 'closest_to')
+    _column_labels = {'closest_to': 'Closest to'}
     _view_name = 'similarity_view'
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._similarity_columns_fitted = False
+        self._collecting_background_rank = False
+        self._pending_scroll = None
+        self._selection_waits_for_rank = None
+        self._selection_after_rank = None
+
+    def select(self, ids, callback=None, **kwargs):
+        # Programmatic callers can give explicit IDs before the candidate model
+        # is populated. Apply the latest explicit selection against this rank.
+        if self._selection_waits_for_rank is not None and self._selection_waits_for_rank():
+            self._cancel_selection_after_rank()
+            self._selection_after_rank = (tuple(ids), callback, kwargs)
+            return
+        return super().select(ids, callback=callback, **kwargs)
+
+    def _cancel_selection_after_rank(self):
+        if self._selection_after_rank is not None:
+            _, callback, _ = self._selection_after_rank
+            self._selection_after_rank = None
+            self._schedule_callback(callback, None)
+
+    def _apply_selection_after_rank(self):
+        if self._selection_after_rank is not None:
+            ids, callback, kwargs = self._selection_after_rank
+            self._selection_after_rank = None
+            super().select(ids, callback=callback, **kwargs)
 
     def set_selected_index_offset(self, n):
         """Set the index of the selected cluster, used for correct coloring in the similarity
@@ -435,26 +468,58 @@ class SimilarityView(ClusterView):
 
     def reset(self, cluster_ids, reference_id=None):
         """Recreate the view for an explicit reference and Cluster-role exclusions."""
+        return self._reset(cluster_ids, reference_id=reference_id)
+
+    def _reset(self, cluster_ids, reference_id=None, request_rank=None):
         if not len(cluster_ids):
             self.remove_all_and_add([], fit_columns=False)
             return
         reference_id = cluster_ids[-1] if reference_id is None else reference_id
         if reference_id not in cluster_ids:
             raise ValueError('The similarity reference must be selected in the Cluster View.')
-        similar = emit('request_similar_clusters', self, reference_id)
-        # Clear the table.
-        if similar:
-            rows = [cl for cl in similar[0] if cl['id'] not in cluster_ids]
-            fit_columns = bool(rows) and not self._similarity_columns_fitted
-            self.remove_all_and_add(rows, fit_columns=fit_columns)
-            if fit_columns:
-                # The first real similarity payload establishes stable widths for subsequent
-                # populated and empty refreshes.
-                self.table_view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-                self._similarity_columns_fitted = True
-        else:  # pragma: no cover
+        responses = {}
+        self._collecting_background_rank = request_rank is not None
+        try:
+            for seed in cluster_ids:
+                similar = emit('request_similar_clusters', self, seed)
+                # Keep the first scalar responder authoritative, including an empty response.
+                responses[seed] = similar[0] if similar else []
+        finally:
+            self._collecting_background_rank = False
+        if all(isinstance(rows, _DeferredSimilarity) for rows in responses.values()):
             self.remove_all_and_add([], fit_columns=False)
-        return similar
+            request_rank(tuple(cluster_ids), reference_id)
+            return
+        responses = {
+            seed: rows.resolve() if isinstance(rows, _DeferredSimilarity) else rows
+            for seed, rows in responses.items()
+        }
+        rows_by_id = {row['id']: row for rows in responses.values() for row in rows}
+        scorers = [getattr(rows, 'score_candidates', None) for rows in responses.values()]
+        scorer = scorers[0] if scorers and all(s == scorers[0] for s in scorers) else None
+        ranked = combined_similarity(
+            cluster_ids,
+            lambda seed: [(row['id'], row['similarity']) for row in responses[seed]],
+            live_ids=getattr(self, '_live_cluster_ids', lambda: rows_by_id)(),
+            score_candidates=scorer,
+        )
+        self._set_ranked_rows(ranked, rows_by_id.__getitem__, singleton=len(responses) == 1)
+        return list(responses.values())
+
+    def _set_ranked_rows(self, ranked, cluster_info, *, singleton):
+        rows = [
+            dict(cluster_info(unit), similarity=score, closest_to=seed)
+            for unit, score, seed in ranked
+        ]
+        if singleton:
+            for rank, row in enumerate(rows):
+                row['_similarity_rank'] = rank
+        fit_columns = bool(rows) and not self._similarity_columns_fitted
+        self.remove_all_and_add(rows, fit_columns=fit_columns)
+        if fit_columns:
+            # Fit once; subsequent discovery must preserve the user's column widths.
+            self.table_view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+            self._similarity_columns_fitted = True
 
 
 class MergeView(Table):
@@ -462,7 +527,12 @@ class MergeView(Table):
 
     def __init__(self, *args, data=None, columns=(), **kwargs):
         super().__init__(*args, title='MERGE MODE', debounce_events=(), **kwargs)
-        columns = ['id'] + [column for column in columns if column != 'id']
+        columns = (
+            ['id']
+            + (['parent_origin'] if 'parent_origin' in columns else [])
+            + [column for column in columns if column not in ('id', 'parent_origin')]
+        )
+        self._column_labels = {'parent_origin': 'Parent'}
         self._init_table(
             columns=columns,
             value_names=columns + [{'data': ['group']}],
@@ -654,9 +724,23 @@ class ActionCreator:
             method_name='set_skip_masked_clusters',
             checkable=True,
             checked=getattr(self.supervisor, 'skip_masked_clusters', True),
-            docstring='Skip noise and MUA clusters during automatic navigation and selection.',
+            docstring='Skip noise and MUA clusters when navigating the cluster view.',
         )
-        self.select_actions.get('skip_noise_and_mua').setText('Skip noise and MUA')
+        self.select_actions.get('skip_noise_and_mua').setText(
+            'Skip noise and MUA in the cluster view'
+        )
+        self.add(
+            w,
+            'skip_noise_and_mua_in_similar',
+            method_name='set_skip_masked_similar',
+            checkable=True,
+            checked=getattr(self.supervisor, 'skip_masked_similar', True),
+            docstring='Skip noise and MUA clusters when navigating or selecting N similar '
+            'clusters in the similarity view.',
+        )
+        self.select_actions.get('skip_noise_and_mua_in_similar').setText(
+            'Skip noise and MUA in the similarity view'
+        )
         self.select_actions.separator()
 
         # Sort and filter
@@ -749,6 +833,11 @@ def _is_group_masked(group):
     return group in ('noise', 'mua')
 
 
+def _group_label(group):
+    """The label shown in the tables' label column: the group, or 'unsorted'."""
+    return group or 'unsorted'
+
+
 class Supervisor:
     """Component that brings manual clustering facilities to a GUI:
 
@@ -779,8 +868,16 @@ class Supervisor:
     n_similar_clusters_to_select : int
         Number of rows selected by the select-first-similar action. The default is 15.
     skip_masked_clusters : bool
-        Whether automatic navigation and similar-cluster selection skip noise and MUA
-        clusters. The default is True.
+        Whether automatic navigation in the cluster view skips noise and MUA clusters.
+        The default is True.
+    skip_masked_similar : bool, optional
+        Whether navigation and N-similar selection in the similarity view skip noise and
+        MUA clusters. Defaults to `skip_masked_clusters`.
+    clustering_factory : callable, optional
+        Construct the clustering model. Defaults to Clustering; bounded curation
+        supplies a guarded implementation with the same constructor interface.
+    cluster_meta_factory : callable, optional
+        Construct metadata from groups and labels. Defaults to create_cluster_meta.
 
     Events
     ------
@@ -815,12 +912,18 @@ class Supervisor:
         context=None,
         n_similar_clusters_to_select=None,
         skip_masked_clusters=True,
+        skip_masked_similar=None,
         merge_propositions=None,
+        clustering_factory=None,
+        cluster_meta_factory=None,
     ):
         super().__init__()
         self.context = context
         self.similarity = similarity  # function cluster => [(cl, sim), ...]
+        self._background_similarity = None  # optional (provider, scorer, worker factory)
+        self._similarity_worker = None
         self.actions = None  # will be set when attaching the GUI
+        self.select_actions = None
         self.gui = None
         self.merge_view = None
         self.merge_propositions_view = None
@@ -830,6 +933,8 @@ class Supervisor:
         self._table_column_orders = {}
         self._suspend_presentation_order_sync = False
         self._is_dirty = None
+        self.parent_lineage = None
+        self.parent_origins = {}
         self._sort = sort  # Initial sort requested in the constructor
         # This is populated alongside the existing TaskLogger-derived selection during the
         # migration to an explicit authoritative curation-selection model.
@@ -840,6 +945,9 @@ class Supervisor:
             else self.default_n_similar_clusters_to_select
         )
         self.skip_masked_clusters = self._validate_skip_masked_clusters(skip_masked_clusters)
+        self.skip_masked_similar = self._validate_skip_masked_clusters(
+            self.skip_masked_clusters if skip_masked_similar is None else skip_masked_similar
+        )
 
         # Cluster metrics.
         # This is a dict {name: func cluster_id => value}.
@@ -855,11 +963,15 @@ class Supervisor:
         self.columns += [
             label for label in self.cluster_labels.keys() if label not in self.columns + ['group']
         ]
+        # The group as a sortable, filterable column (row colours still follow the group).
+        # A producer's own 'label' field keeps its name.
+        self.label_column = 'label' if 'label' not in self.columns else 'curation_label'
+        self.columns.insert(1, self.label_column)
 
         # Create Clustering and ClusterMeta.
         # Load the cached spikes_per_cluster array.
         spc = context.load('spikes_per_cluster') if context else None
-        self.clustering = Clustering(
+        self.clustering = (clustering_factory or Clustering)(
             spike_clusters, spikes_per_cluster=spc, new_cluster_id=new_cluster_id
         )
 
@@ -867,7 +979,9 @@ class Supervisor:
         self._save_spikes_per_cluster()
 
         # Create the ClusterMeta instance.
-        self.cluster_meta = create_cluster_meta(cluster_groups or {}, self.cluster_labels)
+        self.cluster_meta = (cluster_meta_factory or create_cluster_meta)(
+            cluster_groups or {}, self.cluster_labels
+        )
 
         # Create the GlobalHistory instance.
         self._global_history = GlobalHistory(
@@ -884,12 +998,56 @@ class Supervisor:
         connect(self._log_action_meta, event='cluster', sender=self.cluster_meta)
 
         # Raise supervisor.cluster
+        @connect(event='request_undo_state', sender=self.clustering)
+        def on_request_cluster_metadata(sender, up):
+            # Clustering has updated assignments, but metadata inheritance has
+            # not run yet. Retain only the affected units, including explicit
+            # default values that inheritance must not overwrite during undo.
+            return {
+                '_phy_cluster_metadata_before': {
+                    int(unit): {
+                        field: deepcopy(self.cluster_meta.get(field, unit))
+                        for field in self.cluster_meta.fields
+                    }
+                    for unit in up.deleted
+                }
+            }
+
         @connect(sender=self.clustering)
         def on_cluster(sender, up):
             # NOTE: update the cluster meta of new clusters, depending on the values of the
             # ancestor clusters. In case of a conflict between the values of the old clusters,
             # the largest cluster wins and its value is set to its descendants.
-            if up.added:
+            before = None
+            if up.history == 'undo':
+                before = next(
+                    (
+                        state['_phy_cluster_metadata_before']
+                        for state in up.undo_state or ()
+                        if isinstance(state, dict) and '_phy_cluster_metadata_before' in state
+                    ),
+                    None,
+                )
+            if before is not None:
+                for unit in up.added:
+                    if unit in before:
+                        for field, default in self.cluster_meta._fields.items():
+                            self.cluster_meta.set(
+                                field, [unit], before[unit].get(field, default), add_to_stack=False
+                            )
+            elif up.get('restored_metadata') is not None:
+                restored = up.restored_metadata
+                for field in set(self.cluster_meta.fields) | set(restored):
+                    if field not in self.cluster_meta.fields:
+                        self.cluster_meta.add_field(field)
+                    for unit in up.added:
+                        self.cluster_meta.set(
+                            field, [unit], restored.get(field, {}).get(unit), add_to_stack=False
+                        )
+            elif up.get('clear_metadata'):
+                for field in self.cluster_meta.fields:
+                    self.cluster_meta.set(field, up.added, None, add_to_stack=False)
+            elif up.added:
                 self.cluster_meta.set_from_descendants(
                     up.descendants, largest_old_cluster=up.largest_old_cluster
                 )
@@ -977,6 +1135,7 @@ class Supervisor:
         gui.state['table_column_orders'] = self._table_column_orders
         gui.state['n_similar_clusters_to_select'] = self.n_similar_clusters_to_select
         gui.state['skip_masked_clusters'] = self.skip_masked_clusters
+        gui.state['skip_masked_similar'] = self.skip_masked_similar
 
         # Compatibility no-op on the native table implementation.
         self.cluster_view.clear_temporary_files()
@@ -985,21 +1144,116 @@ class Supervisor:
             unconnect(self._merge_close_callback)
             self._merge_close_callback = None
         self._dispose_merge_view()
+        self._close_similarity_worker()
         # The GUI is closing and Qt will destroy its native QObject. Do not retain the
         # corresponding Python wrapper until interpreter shutdown.
         self.gui = None
 
-    def _get_similar_clusters(self, sender, cluster_id):
+    def _get_similar_clusters(self, sender, cluster_id, *, allow_defer=True):
         """Return the clusters similar to a given cluster."""
+        if (
+            allow_defer
+            and self._uses_background_similarity()
+            and sender._collecting_background_rank
+        ):
+            return _DeferredSimilarity(
+                partial(self._get_similar_clusters, sender, cluster_id, allow_defer=False)
+            )
         sim = self.similarity(cluster_id) or []
         # Only keep existing clusters.
         clusters_set = set(self.clustering.cluster_ids)
-        data = [
-            dict(similarity=f'{s:.3f}', **self.get_cluster_info(c))
-            for c, s in sim
-            if c in clusters_set
-        ]
-        return data
+        return SimilarityRows(
+            [dict(self.get_cluster_info(c), similarity=s) for c, s in sim if c in clusters_set],
+            score_candidates=getattr(self.similarity, 'score_candidates', None),
+        )
+
+    def _uses_background_similarity(self):
+        if self._background_similarity is None:
+            return False
+        provider, scorer, _ = self._background_similarity
+        return (
+            self.similarity is provider and getattr(provider, 'score_candidates', None) is scorer
+        )
+
+    @property
+    def _similarity_pending(self):
+        return self._similarity_worker is not None and self._similarity_worker.pending
+
+    def _selection_waits_for_similarity(self):
+        self.cluster_view.debouncer.flush()
+        return self._similarity_pending
+
+    def _close_similarity_worker(self):
+        if self._similarity_worker is not None:
+            self.similarity_view._cancel_selection_after_rank()
+            self._similarity_worker.close()
+            self._similarity_worker = None
+
+    def _reset_similarity(self, cluster_ids, reference_id=None, *, for_navigation=False):
+        if self._similarity_pending:
+            self.similarity_view.dock.set_status('')
+        if self._similarity_worker is not None:
+            self._similarity_worker.cancel()
+        self.similarity_view._cancel_selection_after_rank()
+        self.similarity_view._pending_scroll = None
+        if self._uses_background_similarity():
+            request = partial(self._rank_similarity, for_navigation=for_navigation)
+            self.similarity_view._reset(
+                cluster_ids, reference_id=reference_id, request_rank=request
+            )
+        else:
+            self.similarity_view.reset(cluster_ids, reference_id=reference_id)
+
+    def _similarity_cluster_info(self, cluster_id):
+        return self.get_cluster_info(cluster_id)
+
+    def _rank_similarity(self, seeds, reference_id, *, for_navigation):
+        if self._similarity_worker is None:
+            self._similarity_worker = self._background_similarity[2]()
+        worker, view = self._similarity_worker, self.similarity_view
+        snapshot = worker.snapshot(self.clustering)
+        if for_navigation:
+            # Compound curation commands must capture the final selection in history.
+            ranked = worker.rank_for_navigation(snapshot, seeds)
+            view._set_ranked_rows(ranked, self._similarity_cluster_info, singleton=len(seeds) == 1)
+            return
+
+        seed_set = set(seeds)
+        view.dock.set_status('Ranking similar clusters…')
+
+        def publish(future):
+            state = self.selection.state
+            if self.gui is None or view is not self.similarity_view:
+                return
+            if (
+                not self._uses_background_similarity()
+                or state.reference_id != reference_id
+                or set(state.merge_ids) != seed_set
+                or tuple(self.cluster_view.get_selected_ids()) != state.cluster_ids
+                or not worker.matches(self.clustering, snapshot)
+            ):
+                view._cancel_selection_after_rank()
+                view._pending_scroll = None
+                view.dock.set_status('')
+                return
+            try:
+                ranked = future.result()
+                view._set_ranked_rows(
+                    ranked, self._similarity_cluster_info, singleton=len(seeds) == 1
+                )
+            except Exception:
+                logger.exception('Could not rank bounded template similarity.')
+                view.dock.set_status('Similarity unavailable')
+                view._cancel_selection_after_rank()
+                return
+            view.set_selected_ids(state.similar_ids)
+            if view._pending_scroll is not None:
+                view.table_view.verticalScrollBar().setValue(view._pending_scroll)
+                view._pending_scroll = None
+            view.dock.set_status(f'similar clusters: {", ".join(map(str, state.similar_ids))}')
+            view._apply_selection_after_rank()
+
+        worker.request(snapshot, seeds, publish)
 
     @staticmethod
     def _table_workflow_state(view):
@@ -1007,7 +1261,11 @@ class Supervisor:
         return {
             'sort': tuple(view._current_sort) if view._current_sort else None,
             'filter': view._filter_text,
-            'scroll': view.table_view.verticalScrollBar().value(),
+            'scroll': (
+                view._pending_scroll
+                if isinstance(view, SimilarityView) and view._pending_scroll is not None
+                else view.table_view.verticalScrollBar().value()
+            ),
         }
 
     def _workflow_context(self):
@@ -1033,12 +1291,16 @@ class Supervisor:
         try:
             self._restore_table_workflow_state(self.cluster_view, context.get('cluster'))
             self._restore_table_workflow_state(self.similarity_view, context.get('similarity'))
+            if self._similarity_pending and context.get('similarity'):
+                self.similarity_view._pending_scroll = context['similarity'].get('scroll', 0)
         finally:
             self._suspend_presentation_order_sync = False
 
     def get_cluster_info(self, cluster_id, exclude=()):
         """Return the data associated to a given cluster."""
         out = {'id': cluster_id}
+        if cluster_id in self.parent_origins:
+            out['parent_origin'] = f'was {self.parent_origins[cluster_id]}'
         # Cluster metrics.
         for key, func in self.cluster_metrics.items():
             out[key] = func(cluster_id)
@@ -1047,6 +1309,7 @@ class Supervisor:
             # includes group
             out[key] = self.cluster_meta.get(key, cluster_id)
         out['is_masked'] = _is_group_masked(out.get('group'))
+        out[self.label_column] = _group_label(out.get('group'))
         return {k: v for k, v in out.items() if k not in exclude}
 
     def _create_views(self, gui=None, sort=None):
@@ -1077,8 +1340,11 @@ class Supervisor:
             gui,
             columns=self.columns + ['similarity'],
             sort=('similarity', 'desc'),
-            skip_masked=self.skip_masked_clusters,
+            skip_masked=self.skip_masked_similar,
         )
+        self.similarity_view._live_cluster_ids = lambda: self.clustering.cluster_ids
+        if self._background_similarity is not None:
+            self.similarity_view._selection_waits_for_rank = self._selection_waits_for_similarity
         connect(
             self._get_similar_clusters,
             event='request_similar_clusters',
@@ -1102,8 +1368,17 @@ class Supervisor:
             return self.merge_view
         state = state or self.selection.state
         data = [self.get_cluster_info(cluster_id) for cluster_id in state.merge_ids]
-        self.merge_view = MergeView(self.gui, data=data, columns=self.columns)
-        self.merge_view.set_column_order(self._table_column_orders.get('merge', ()))
+        self.merge_view = MergeView(self.gui, data=data, columns=self.columns + ['parent_origin'])
+        saved_order = self._table_column_orders.get('merge', ())
+        order = [
+            column
+            for column in saved_order or self.merge_view.columns
+            if column != 'parent_origin'
+        ]
+        if 'id' not in order:
+            order.insert(0, 'id')
+        order.insert(order.index('id') + 1, 'parent_origin')
+        self.merge_view.set_column_order(order)
         self.merge_view._reference_id = state.reference_id
         self.merge_view.configure_cluster_drag_drop(
             'merge', accepted_roles=('merge', 'similarity'), drag_selected_rows=False
@@ -1125,7 +1400,17 @@ class Supervisor:
             text='Cancel Merge Mode',
             callback=lambda checked: self.toggle_merge_mode(),
         )
+        self.merge_view.dock.add_button(
+            name='exclude_merge_row',
+            text='Exclude current row',
+            callback=lambda checked: self._exclude_current_merge_row(),
+        )
         return self.merge_view
+
+    def _exclude_current_merge_row(self):
+        row = self.merge_view._row_for_proxy_index(self.merge_view.table_view.currentIndex())
+        if row is not None:
+            self.deselect_from_merge((int(row['id']),))
 
     def _show_merge_view(self, state=None):
         """Reveal the persistent Merge View for the active workspace."""
@@ -1196,7 +1481,7 @@ class Supervisor:
         logger.log(5, 'Clusters added: %s; removed: %s', added, removed)
         data = [self.get_cluster_info(cluster_id) for cluster_id in added]
         self.cluster_view.add_remove(data, removed)
-        self.similarity_view.add_remove(data, removed)
+        self.similarity_view.add_remove([] if self._similarity_pending else data, removed)
         if self.merge_view is not None:
             self.merge_view.add_remove(data, removed)
 
@@ -1211,6 +1496,7 @@ class Supervisor:
                     field: self.cluster_meta.get(field, cluster_id),
                     'group': group,
                     'is_masked': _is_group_masked(group),
+                    self.label_column: _group_label(group),
                 }
             )
         self.cluster_view.change(data)
@@ -1242,7 +1528,7 @@ class Supervisor:
         change = self._set_table_presentation_order(change)
         self.task_logger.log(self.cluster_view, 'select', cluster_ids, output=obj)
         # Reset candidates for the newly selected reference without emitting.
-        self.similarity_view.reset(cluster_ids, reference_id=change.after.reference_id)
+        self._reset_similarity(cluster_ids, reference_id=change.after.reference_id)
         self.similarity_view.set_selected_ids(())
         self._update_selection_colors()
         self._project_merge_view()
@@ -1259,6 +1545,8 @@ class Supervisor:
         """When clusters are selected in the similarity view, register the action in the history
         stack, and emit the global supervisor.select event."""
         if sender != self.similarity_view:
+            return
+        if self._similarity_pending:
             return
         if obj.get('revision') not in (None, sender._selection_revision):
             logger.debug('Ignoring stale Similarity View selection revision.')
@@ -1370,9 +1658,12 @@ class Supervisor:
         state = self.selection.state
         staged = len(state.merge_ids)
         similar = len(state.similar_ids)
+        keys = self._active_merge_proposition_keys()
         source = (
-            f' — PROPOSITION {state.merge.proposition_id}'
-            if state.merge is not None and state.merge.proposition_id
+            f' — {len(keys)} PROPOSITIONS'
+            if len(keys) > 1
+            else f' — PROPOSITION {keys[0]}'
+            if keys
             else ''
         )
         return (
@@ -1384,10 +1675,10 @@ class Supervisor:
         """Project durable propositions and current live-cluster validity for the view."""
         if self.merge_propositions is None:
             return []
-        self.merge_propositions.project_live_ids(self.clustering.cluster_ids)
+        self._project_proposition_state()
         catalog = self.merge_propositions.catalog
         live_ids = set(catalog.live_unit_ids)
-        active_key = self._active_merge_proposition_key()
+        active_keys = set(self._active_merge_proposition_keys())
         rows = []
         for entry in catalog.entries:
             proposition = entry.proposition
@@ -1395,7 +1686,7 @@ class Supervisor:
             catalog_status = (
                 catalog.status_for(key) if entry.key is not None else PropositionStatus.INVALID
             )
-            status = 'active' if key == active_key else catalog_status.value
+            status = 'active' if key in active_keys else catalog_status.value
             unit_ids = proposition.unit_ids if proposition is not None else ()
             rows.append(
                 {
@@ -1427,6 +1718,10 @@ class Supervisor:
             return state.merge.proposition_id
         return None
 
+    def _active_merge_proposition_keys(self):
+        state = self.selection.state
+        return state.merge.proposition_ids if state.is_merge_mode and state.merge else ()
+
     def _update_proposition_actions(self):
         """Keep proposition shortcuts aligned with the current queue state."""
         if self.select_actions is None:
@@ -1451,11 +1746,13 @@ class Supervisor:
             view is not None
             and current is not None
             and self._active_merge_proposition_key() == current
+            and len(self._active_merge_proposition_keys()) == 1
             and view.can_trigger('reject')
         )
         can_reset = bool(
             view is not None
             and not self.selection.state.is_merge_mode
+            and len(view.selected_keys) == 1
             and view.can_trigger('reset')
         )
         enabled = {
@@ -1467,13 +1764,37 @@ class Supervisor:
         for name, value in enabled.items():
             (self.select_actions.enable if value else self.select_actions.disable)(name)
 
+    def _project_proposition_state(self):
+        if self.merge_propositions is None:
+            return
+        kwargs = {}
+        if self.parent_lineage is not None and not hasattr(self, 'session'):
+            controlled, current = self.parent_lineage.proposition_retirements()
+            retired = {
+                unit: value
+                for unit, value in self.merge_propositions.catalog.retired_units.items()
+                if value['operation'] != 'restore_parents' and unit not in controlled
+            }
+            retired.update(current)
+            kwargs = {
+                'retired_units': retired,
+                'reassembled_results': self.parent_lineage.reassembled_results(
+                    self.merge_propositions.catalog
+                ),
+            }
+        self.merge_propositions.project_live_ids(self.clustering.cluster_ids, **kwargs)
+
     def _refresh_propositions(self):
+        self._project_proposition_state()
         if self.merge_propositions_view is not None:
             self.merge_propositions_view.set_propositions(self._proposition_rows())
-            active_key = self._active_merge_proposition_key()
-            if active_key is not None:
-                self.merge_propositions_view.select_key(active_key)
+            active_keys = self._active_merge_proposition_keys()
+            if active_keys:
+                self.merge_propositions_view.select_keys(active_keys)
         self._update_proposition_actions()
+        # Annotation subscribers must also see review-only changes, even when
+        # selected cluster IDs (and therefore scientific view data) stay fixed.
+        emit('merge_propositions_changed', self)
 
     def _apply_selection_change(
         self, change, callback=None, refresh_similarity=True, publish=True, sync_presentation=True
@@ -1484,7 +1805,7 @@ class Supervisor:
         state = change.after
         cluster_payload = self.cluster_view.set_selected_ids(state.cluster_ids)
         if refresh_similarity or state.reference_id is None:
-            self.similarity_view.reset(state.merge_ids, reference_id=state.reference_id)
+            self._reset_similarity(state.merge_ids, reference_id=state.reference_id)
         similar_payload = self.similarity_view.set_selected_ids(state.similar_ids)
         self._update_selection_colors()
         self._project_merge_view()
@@ -1520,8 +1841,8 @@ class Supervisor:
             if active:
                 can_undo_proposition = (
                     self._active_merge_proposition_key() is not None
-                    and self._global_history.current_position > 0
-                )
+                    or self._can_undo_parent_restore()
+                ) and self._global_history.current_position > 0
                 index = self._global_history.current_position + 1
                 history = self._global_history._history
                 can_redo_merge = index < len(history) and self._is_merge_history_context(
@@ -1545,6 +1866,7 @@ class Supervisor:
                 'next',
                 'previous',
                 'skip_noise_and_mua',
+                'skip_noise_and_mua_in_similar',
                 'next_merge_proposition',
                 'previous_merge_proposition',
                 'reject_merge_proposition',
@@ -1592,9 +1914,8 @@ class Supervisor:
         context = self.selection.state.merge.entry_snapshot.workflow_context
         change = self.selection.cancel_merge_mode()
         self._set_merge_mode_ui(False)
-        # Merge mode rebuilds Similarity while excluding every staged row. Rebuild it
-        # again from the restored Cluster role so the pre-merge Similarity rows are
-        # present before their selection and table context are restored.
+        # Rank the restored Cluster role. A background result will project the
+        # restored Similarity selection and scroll position when it arrives.
         self._apply_selection_change(change, refresh_similarity=True, sync_presentation=False)
         self._restore_workflow_context(context)
         if close_view:
@@ -1605,9 +1926,8 @@ class Supervisor:
         if selection.is_merge_mode:
             self._ensure_merge_view(selection)
         change = self.selection.restore(selection)
-        # Rebuild Similarity against the restored reference before restoring its
-        # filter, sort, selection, and scroll context. Reusing post-action rows can
-        # expose staged Merge IDs as candidates after undo.
+        # Request the restored reference before projecting its table context.
+        # Post-action candidates could include staged Merge IDs after undo.
         self._apply_selection_change(change, refresh_similarity=True, sync_presentation=False)
         if selection.is_merge_mode:
             self._set_merge_mode_ui(True)
@@ -1646,11 +1966,14 @@ class Supervisor:
             if set(up.deleted).intersection(similar_ids) and next_similar is not None:
                 similar_ids = (next_similar,)
             reference_id = up.added[0]
-            self.similarity_view.reset((reference_id,), reference_id=reference_id)
+            self._reset_similarity((reference_id,), reference_id=reference_id, for_navigation=True)
             visible = set(self.similarity_view.get_ids())
             similar_ids = tuple(cluster_id for cluster_id in similar_ids if cluster_id in visible)
         change = self.selection.set_normal_selection((up.added[0],), similar_ids)
-        self._apply_selection_change(change)
+        refreshed = (
+            auto_select and selection_before is not None and self._uses_background_similarity()
+        )
+        self._apply_selection_change(change, refresh_similarity=not refreshed)
 
     def _finish_merge(self, up, selection_before):
         """Return a committed Merge workspace to its visible Cluster View result."""
@@ -1679,23 +2002,32 @@ class Supervisor:
         moved = set(moved_cluster_ids)
         cluster_ids = set(selection_before.cluster_ids)
         similar_ids = set(selection_before.similar_ids)
+        refreshed = False
 
         if moved <= cluster_ids:
             next_clusters = self.cluster_view.selection_after_navigation()
             next_similar = ()
         elif moved <= similar_ids:
             next_clusters = selection_before.cluster_ids
+            if self._similarity_pending:
+                self._reset_similarity(
+                    next_clusters, selection_before.reference_id, for_navigation=True
+                )
+                self.similarity_view.set_selected_ids(selection_before.similar_ids)
             next_similar = self.similarity_view.selection_after_navigation()
         else:
             next_clusters = self.cluster_view.selection_after_navigation()
             next_similar = ()
             if next_clusters:
                 reference_id = next_clusters[0]
-                self.similarity_view.reset(next_clusters, reference_id=reference_id)
+                self._reset_similarity(
+                    next_clusters, reference_id=reference_id, for_navigation=True
+                )
+                refreshed = self._uses_background_similarity()
                 next_similar = self.similarity_view.selection_after_navigation()
 
         change = self.selection.set_normal_selection(next_clusters, next_similar)
-        self._apply_selection_change(change)
+        self._apply_selection_change(change, refresh_similarity=not refreshed)
 
     def _transfer_row_on_right_click(self, sender, cluster_id):
         """Transfer exactly the secondary-clicked row to the opposite workflow role."""
@@ -1704,7 +2036,7 @@ class Supervisor:
         elif sender is self.similarity_view:
             self.transfer_to_primary((cluster_id,))
 
-    def _settle_selection(self):
+    def _settle_selection(self, *, require_similarity=False):
         """Deliver table selections before capturing action targets or history."""
         if getattr(self, '_settling_selection', False):
             raise RuntimeError('Cannot mutate curation while selection observers are running.')
@@ -1719,6 +2051,11 @@ class Supervisor:
                 # Primary selection resets invalidate old candidate operations first.
                 for view in views:
                     view.debouncer.flush()
+                if self._similarity_pending and (
+                    require_similarity or self.similarity_view._selection_after_rank is not None
+                ):
+                    self._similarity_worker.finish_active()
+                    continue
                 if not any(view.debouncer.has_pending for view in views):
                     return
             raise RuntimeError('Selection observers did not settle before the curation action.')
@@ -1743,7 +2080,9 @@ class Supervisor:
             'previous_best',
             'undo',
         }
-        if name == 'undo' and self._active_merge_proposition_key() is not None:
+        if name == 'undo' and (
+            self._active_merge_proposition_key() is not None or self._can_undo_parent_restore()
+        ):
             blocked_in_merge.remove('undo')
         if self.selection.state.is_merge_mode and name in blocked_in_merge:
             logger.warning('Action `%s` is unavailable in Merge mode.', name)
@@ -1786,10 +2125,13 @@ class Supervisor:
         # the post-action navigation policy.
         cluster_ids = self.cluster_view.get_selected_ids()
         similar_ids = self.similarity_view.get_selected_ids()
+        if self._similarity_pending:
+            live = self.clustering.spikes_per_cluster
+            similar_ids = [unit for unit in self.selection.state.similar_ids if unit in live]
         if tuple(cluster_ids) != self.selection.state.cluster_ids:
             self.selection.set_cluster_selection(cluster_ids)
         if self.selection.state.reference_id is None:
-            self.similarity_view.reset(())
+            self._reset_similarity(())
         if (
             self.selection.state.reference_id is not None
             and tuple(similar_ids) != self.selection.state.similar_ids
@@ -1930,6 +2272,21 @@ class Supervisor:
                 'Ignoring invalid saved skip_masked_clusters value: %r.',
                 saved_skip_masked,
             )
+        # Sessions saved before the switches were separate had one switch for both
+        # lists: it becomes the initial similar-list switch.
+        saved_skip_similar = gui.state.get(
+            'skip_masked_similar',
+            saved_skip_masked
+            if 'skip_masked_clusters' in gui.state and isinstance(saved_skip_masked, bool)
+            else self.skip_masked_similar,
+        )
+        try:
+            self.skip_masked_similar = self._validate_skip_masked_clusters(saved_skip_similar)
+        except ValueError:
+            logger.warning(
+                'Ignoring invalid saved skip_masked_similar value: %r.',
+                saved_skip_similar,
+            )
 
         # Make sure the selected field in cluster and similarity views are saved in the local
         # supervisor state, as this information is dataset-dependent.
@@ -1949,7 +2306,7 @@ class Supervisor:
             supervisor=self,
         )
 
-        connect(self._save_gui_state, event='close', sender=gui)
+        connect(self._save_gui_state, event='close_accepted', sender=gui)
 
         @connect(event='close_view')
         def on_close_view(view, sender):
@@ -1979,6 +2336,11 @@ class Supervisor:
             connect(
                 self._activate_merge_proposition,
                 event='activate_merge_proposition',
+                sender=self.merge_propositions_view,
+            )
+            connect(
+                self._activate_merge_propositions,
+                event='activate_merge_propositions',
                 sender=self.merge_propositions_view,
             )
             connect(
@@ -2021,7 +2383,7 @@ class Supervisor:
             self._busy[sender] = is_busy
             self._set_busy(any(self._busy.values()))
 
-        @connect(sender=gui)
+        @connect(event='closed', sender=gui)
         def on_close(e):
             # The event registry holds strong references to senders and callbacks.
             # Release every object owned by this attachment before Qt destroys its
@@ -2114,6 +2476,7 @@ class Supervisor:
         workflow_context = (
             {'mode': 'merge', 'tables': self._workflow_context()} if merge_mode else None
         )
+        proposition_ids = selection_before.merge.proposition_ids if proposition_id else ()
         prepared_review = None
         review_before = None
         if proposition_id is not None:
@@ -2122,11 +2485,18 @@ class Supervisor:
             # necessarily describe the same unit.
             to = int(self.clustering.new_cluster_id() if to is None else to)
             review_before = self.merge_propositions.snapshot()
-            prepared_review = self.merge_propositions.prepare_accept(
-                proposition_id, cluster_ids, to
-            )
+            if len(proposition_ids) > 1:
+                prepared_review = self.merge_propositions.prepare_accept_many(
+                    proposition_ids, cluster_ids, to
+                )
+            else:
+                prepared_review = self.merge_propositions.prepare_accept(
+                    proposition_id, cluster_ids, to
+                )
         elif to is not None:
             to = int(to)
+        # Display-only observers must see source colors before cluster callbacks reset selection.
+        emit('before_merge', self, cluster_ids)
         # A merge synchronously emits several related table mutations: metadata
         # inheritance, addition of the merged cluster, and removal of its
         # ancestors. Fit each attached table once after the complete operation
@@ -2150,7 +2520,7 @@ class Supervisor:
         if proposition_id is not None:
             self._set_merge_mode_ui(False)
             self._hide_merge_view()
-            self.merge_propositions_view.select_key(proposition_id)
+            self.merge_propositions_view.select_keys(proposition_ids)
         self._global_history.action(
             *controllers,
             description='merge',
@@ -2163,6 +2533,188 @@ class Supervisor:
             },
         )
         if self.selection.state.is_merge_mode:
+            self._set_merge_mode_ui(True)
+        return out
+
+    @contextmanager
+    def _parent_restore_transaction(self, target):
+        """Roll back a failed restore without copying the recording's assignment vector."""
+        clustering = self.clustering
+        rows = clustering.spikes_per_cluster.get(target)
+        if rows is None:
+            raise ValueError('Choose a current merged unit.')
+        spc, cluster_ids = dict(clustering._spikes_per_cluster), clustering._cluster_ids.copy()
+        restored = dict(clustering._restored_partitions)
+        allocator = clustering._new_cluster_id
+        metadata = deepcopy(self.cluster_meta._data)
+        histories = (clustering._undo_stack, self._global_history)
+        history_states = [(list(h._history), h._index) for h in histories]
+        selection, dirty = self.selection.snapshot(), self._is_dirty
+        workflow = self._workflow_context() if self.gui is not None else None
+        origins = dict(self.parent_origins)
+        lineage = self.parent_lineage
+        lineage_state = (
+            (
+                dict(lineage.records),
+                dict(lineage.color_records),
+                dict(lineage.origins),
+                dict(lineage.restorations),
+                set(lineage.known_merges),
+            )
+            if lineage is not None
+            else None
+        )
+        try:
+            yield
+        except Exception:
+            # Guarded bounded clustering permits writes while its outer semantic
+            # transaction holds the mutation policy.
+            clustering._spike_clusters[rows] = target
+            clustering._spikes_per_cluster, clustering._cluster_ids = spc, cluster_ids
+            clustering._restored_partitions = restored
+            clustering._new_cluster_id = allocator
+            self.cluster_meta._data = metadata
+            for history, (items, index) in zip(histories, history_states):
+                history._history, history._index = items, index
+            self.selection.restore(selection)
+            self.parent_origins = origins
+            self._is_dirty = dirty
+            if lineage_state is not None:
+                (
+                    lineage.records,
+                    lineage.color_records,
+                    lineage.origins,
+                    lineage.restorations,
+                    lineage.known_merges,
+                ) = lineage_state
+                # A refresh may have cached the temporary restored memberships
+                # before the failure. Recompute against the rolled-back state.
+                lineage._reassembly_cache = None
+            if self.gui is not None:
+                self._reset_cluster_view()
+                self._restore_history_context(
+                    selection, {'mode': 'post_merge', 'tables': workflow}, 'undo'
+                )
+                self._update_save_feedback()
+            raise
+
+    def restore_original_parents(self, target=None):
+        """Restore all certified original components in one undoable Merge workspace."""
+        self._settle_selection()
+        if self.selection.state.is_merge_mode:
+            raise ValueError('Leave Merge mode before restoring another unit.')
+        if target is None:
+            if len(self.selected) != 1:
+                raise ValueError('Select one merged unit to restore its parents.')
+            target = self.selected[0]
+        if self.parent_lineage is None:
+            raise ValueError('Merge-parent lineage is unavailable.')
+        groups, children, metadata = self.parent_lineage.original_partition(int(target))
+        colors = self.parent_lineage.colors(target, groups)
+        with self._parent_restore_transaction(target):
+            return self._restore_parent_partition(target, groups, colors, children, metadata)
+
+    def restore_parents_recursive(self, target=None, **kwargs):
+        """Explicitly flatten the recorded ancestry in one undoable action."""
+        return self.restore_parents(target, recursive=True, **kwargs)
+
+    def earlier_parent_partitions(self, target, *, max_bytes=67108864):
+        """Exact bounded choices from ordinary, complete recorded row partitions."""
+        if self.parent_lineage is None:
+            return []
+        if len(self.parent_lineage.records) > 8192:
+            return []
+        rows = self.clustering.spikes_per_cluster.get(int(target))
+        if rows is None or rows.nbytes * 4 > max_bytes:
+            return []
+        result = []
+        for origin, groups in self.parent_lineage.records.items():
+            if origin == target or sum(len(r) for r in groups.values()) != len(rows):
+                continue
+            if sum(r.nbytes for r in groups.values()) * 4 > max_bytes:
+                continue
+            candidate = np.sort(np.concatenate(list(groups.values())))
+            if len(candidate) and np.any(candidate[1:] == candidate[:-1]):
+                continue
+            if np.array_equal(candidate, rows):
+                result.append(
+                    {
+                        'node': int(origin),
+                        'parents': [
+                            {'unit': int(parent), 'count': len(group)}
+                            for parent, group in groups.items()
+                        ],
+                    }
+                )
+        return sorted(result, key=lambda c: c['node'])
+
+    def restore_earlier_parents(self, target, origin_node, **kwargs):
+        """Apply an explicit exact earlier partition without changing normal parents."""
+        if origin_node not in {c['node'] for c in self.earlier_parent_partitions(target)}:
+            raise ValueError('Earlier partition has no exact certificate for this membership.')
+        groups = self.parent_lineage.records[origin_node]
+        return self.restore_parents(target, groups=groups, **kwargs)
+
+    def restore_parents(
+        self, target=None, *, groups=None, colors=None, new_cluster_ids=None, recursive=False
+    ):
+        """Restore immediate recorded merge components as real units in the Merge workspace.
+
+        This is a new curation action; unrelated later edits are preserved.
+        Explicit groups and IDs support validated bounded semantic commands.
+        """
+        self._settle_selection()
+        if self.selection.state.is_merge_mode:
+            raise ValueError('Leave Merge mode before restoring another unit.')
+        if target is None:
+            if len(self.selected) != 1:
+                raise ValueError('Select one merged unit to restore its parents.')
+            target = self.selected[0]
+        target = int(target)
+        if groups is None:
+            if self.parent_lineage is None:
+                raise ValueError('Merge-parent lineage is unavailable.')
+            groups = self.parent_lineage.parents(target, recursive=recursive)
+        if colors is None and self.parent_lineage is not None:
+            colors = self.parent_lineage.colors(target, groups)
+        with self._parent_restore_transaction(target):
+            return self._restore_parent_partition(target, groups, colors, new_cluster_ids)
+
+    def _restore_parent_partition(
+        self, target, groups, colors, new_cluster_ids, historical_metadata=None
+    ):
+        selection_before = self.selection.snapshot()
+        workflow_before = self._workflow_context() if self.gui is not None else {}
+        out = self.clustering.restore_partition(
+            target,
+            groups,
+            new_cluster_ids=new_cluster_ids,
+            historical_metadata=historical_metadata,
+        )
+        self.parent_origins.update({c: p for c, p in out.parent_restore_origins.items() if c != p})
+        ordered = tuple(out.parent_restore_origins)
+        bindings = {
+            child: colors[parent]
+            for child, parent in out.parent_restore_origins.items()
+            if colors is not None and parent in colors
+        }
+        change = self.selection.enter_parent_restore(ordered, bindings, workflow_before)
+        if self.gui is not None:
+            self._show_merge_view(change.after)
+            self._set_merge_mode_ui(True)
+            self._apply_selection_change(change, refresh_similarity=True)
+        self._global_history.action(
+            self.clustering,
+            description='restore_parents',
+            selection_before=selection_before,
+            selection_after=self.selection.snapshot(),
+            workflow_context={'mode': 'post_merge', 'tables': workflow_before},
+            workflow_context_after={'mode': 'merge', 'tables': workflow_before},
+        )
+        self._refresh_propositions()
+        self._is_dirty = True
+        self._update_save_feedback()
+        if self.gui is not None:
             self._set_merge_mode_ui(True)
         return out
 
@@ -2276,6 +2828,11 @@ class Supervisor:
 
     def next(self, callback=None):
         """Select the next cluster in the similarity view."""
+        if self._background_similarity is not None:
+            self._settle_selection()
+        if self._similarity_pending:
+            self.similarity_view._schedule_callback(callback, None)
+            return
         if self.selection.state.is_merge_mode:
             self.similarity_view.next(callback=callback or partial(emit, 'wizard_done', self))
         elif not self.selected_clusters:
@@ -2285,6 +2842,11 @@ class Supervisor:
 
     def previous(self, callback=None):
         """Select the previous cluster in the similarity view."""
+        if self._background_similarity is not None:
+            self._settle_selection()
+        if self._similarity_pending:
+            self.similarity_view._schedule_callback(callback, None)
+            return
         self.similarity_view.previous(callback=callback or partial(emit, 'wizard_done', self))
 
     def unselect_similar(self, callback=None):
@@ -2343,11 +2905,11 @@ class Supervisor:
     def _activate_merge_proposition(self, sender, key):
         """Replace any temporary Merge workspace with the clicked proposition."""
         active_key = self._active_merge_proposition_key()
-        if active_key == key:
+        if self._active_merge_proposition_keys() == (key,):
             self.merge_propositions_view.select_key(key)
             return self.selection.state
         self.merge_propositions_view.select_key(key)
-        self.merge_propositions.project_live_ids(self.clustering.cluster_ids)
+        self._project_proposition_state()
         catalog = self.merge_propositions.catalog
         if (
             catalog.entry_for(key) is None
@@ -2373,6 +2935,55 @@ class Supervisor:
         self._update_proposition_actions()
         return change.after
 
+    def _activate_merge_propositions(self, sender, keys):
+        """Compare the stable ordered union; selection never accepts a suggestion."""
+        keys = tuple(dict.fromkeys(keys))
+        if not keys:
+            if self.selection.state.is_merge_mode:
+                self._cancel_merge_mode()
+            self.merge_propositions_view.set_active_keys(())
+            return self.selection.state
+        if len(keys) == 1:
+            return self._activate_merge_proposition(sender, keys[0])
+        self._project_proposition_state()
+        catalog = self.merge_propositions.catalog
+        if any(
+            catalog.entry_for(key) is None
+            or catalog.status_for(key) is not PropositionStatus.PENDING
+            for key in keys
+        ):
+            if self.selection.state.is_merge_mode:
+                self._cancel_merge_mode()
+            self._refresh_propositions()
+            self.merge_propositions_view.select_keys(keys)
+            logger.warning('Only pending suggestions with live units can be reviewed together.')
+            return self.selection.state
+        ordered = tuple(
+            dict.fromkeys(
+                unit for key in keys for unit in catalog.entry_for(key).proposition.unit_ids
+            )
+        )
+        self._settle_selection()
+        if self.selection.state.is_merge_mode:
+            change = self.selection.switch_merge_proposition(
+                keys[0],
+                ordered,
+                proposition_ids=keys,
+            )
+        else:
+            change = self.selection.enter_merge_proposition(
+                keys[0],
+                ordered,
+                self._workflow_context(),
+                proposition_ids=keys,
+            )
+        self._show_merge_view()
+        self._set_merge_mode_ui(True)
+        self._apply_selection_change(change)
+        self.merge_propositions_view.set_active_keys(keys)
+        self._update_proposition_actions()
+        return change.after
+
     def _review_merge_proposition(self, sender, key):
         """Compatibility alias for explicit programmatic review requests."""
         return self._activate_merge_proposition(sender, key)
@@ -2387,7 +2998,7 @@ class Supervisor:
             if self.merge_propositions_view is not None
             else None
         )
-        self.merge_propositions.project_live_ids(self.clustering.cluster_ids)
+        self._project_proposition_state()
         key = self._pending_proposition_relative_to(current, direction, ordered_keys)
         if key is not None:
             self._activate_merge_proposition(self.merge_propositions_view, key)
@@ -2417,7 +3028,7 @@ class Supervisor:
             if self._active_merge_proposition_key() != key:
                 logger.warning('Only the active merge proposition can be rejected.')
                 return
-        self.merge_propositions.project_live_ids(self.clustering.cluster_ids)
+        self._project_proposition_state()
         self.merge_propositions.reject(key)
         self._refresh_propositions()
         next_key = self._pending_proposition_relative_to(key, 'next', ordered_keys)
@@ -2444,6 +3055,11 @@ class Supervisor:
             if callback:
                 callback(self.selection.state)
             return
+        if len(self._active_merge_proposition_keys()) > 1:
+            logger.warning('Select one suggestion to reject it individually.')
+            if callback:
+                callback(self.selection.state)
+            return self.selection.state
         key = self._active_merge_proposition_key()
         if key is not None:
             self._reject_merge_proposition(self.merge_propositions_view, key)
@@ -2455,7 +3071,7 @@ class Supervisor:
         if self.selection.state.is_merge_mode:
             self._cancel_merge_mode()
         before = self.selection.snapshot()
-        self.merge_propositions.project_live_ids(self.clustering.cluster_ids)
+        self._project_proposition_state()
         try:
             self.merge_propositions.reset(key)
         except ValueError as e:
@@ -2483,6 +3099,11 @@ class Supervisor:
                 callback(self.selection.state)
             return
         view = self.merge_propositions_view
+        if self.merge_propositions_view and len(self.merge_propositions_view.selected_keys) > 1:
+            logger.warning('Select one suggestion to reset its review.')
+            if callback:
+                callback(self.selection.state)
+            return self.selection.state
         key = view.current_key if view is not None else None
         if key is not None and view.can_trigger('reset'):
             self._reset_merge_proposition(view, key)
@@ -2492,7 +3113,7 @@ class Supervisor:
 
     def add_to_merge(self, cluster_ids, insertion=None, callback=None):
         """Transfer candidate IDs into the Merge workspace."""
-        self._settle_selection()
+        self._settle_selection(require_similarity=True)
         cluster_ids = tuple(cluster_ids)
         candidates = set(self.similarity_view.get_ids())
         if not set(cluster_ids) <= candidates:
@@ -2585,6 +3206,9 @@ class Supervisor:
         if n is not None:
             self.n_similar_clusters_to_select = self._validate_n_similar_clusters_to_select(n)
         n = self.n_similar_clusters_to_select
+        if self._similarity_pending:
+            self.similarity_view._schedule_callback(callback, None)
+            return
 
         # Native tables expose current IDs synchronously. Create the mutation in
         # this turn: a deferred candidate-list callback can otherwise outlive its
@@ -2606,19 +3230,31 @@ class Supervisor:
         self.similarity_view.select(cluster_ids[start : start + n], callback=callback)
 
     def set_skip_masked_clusters(self, skip_masked, callback=None):
-        """Set whether automatic navigation and selection skip noise and MUA clusters."""
+        """Set whether navigation in the cluster view skips noise and MUA clusters."""
         self.skip_masked_clusters = self._validate_skip_masked_clusters(skip_masked)
-        for view_name in ('cluster_view', 'similarity_view'):
-            view = getattr(self, view_name, None)
-            if view is not None:
-                view.skip_masked = self.skip_masked_clusters
-        select_actions = getattr(self, 'select_actions', None)
-        if select_actions:
-            action = select_actions.get('skip_noise_and_mua')
-            if action is not None:
-                action.setChecked(self.skip_masked_clusters)
+        self._apply_skip_masked('cluster_view', 'skip_noise_and_mua', self.skip_masked_clusters)
         if callback:
             callback(self.skip_masked_clusters)
+
+    def set_skip_masked_similar(self, skip_masked, callback=None):
+        """Set whether navigation and N-similar selection in the similarity view skip
+        noise and MUA clusters."""
+        self.skip_masked_similar = self._validate_skip_masked_clusters(skip_masked)
+        self._apply_skip_masked(
+            'similarity_view', 'skip_noise_and_mua_in_similar', self.skip_masked_similar
+        )
+        if callback:
+            callback(self.skip_masked_similar)
+
+    def _apply_skip_masked(self, view_name, action_name, value):
+        view = getattr(self, view_name, None)
+        if view is not None:
+            view.skip_masked = value
+        select_actions = getattr(self, 'select_actions', None)
+        if select_actions:
+            action = select_actions.get(action_name)
+            if action is not None:
+                action.setChecked(value)
 
     def first(self, callback=None):
         """Select the first cluster in the cluster view."""
@@ -2659,10 +3295,20 @@ class Supervisor:
         if saved:
             self.gui.status_message = 'Curation changes saved.'
 
+    def _can_undo_parent_restore(self):
+        return (
+            self._global_history.current_position > 0
+            and self._global_history.current_item.description == 'restore_parents'
+        )
+
     def undo(self):
         """Undo the last action."""
         self._settle_selection()
-        if self.selection.state.is_merge_mode and self._active_merge_proposition_key() is None:
+        if (
+            self.selection.state.is_merge_mode
+            and self._active_merge_proposition_key() is None
+            and not self._can_undo_parent_restore()
+        ):
             logger.warning('Undo is unavailable while a Merge workspace is active.')
             return
         # Selection-only exploration does not create history entries. Preserve the exact
@@ -2744,7 +3390,13 @@ class Supervisor:
         for _ in range(100):
             for debouncer in debouncers:
                 debouncer.flush()
-            _block(lambda: self.task_logger.has_finished() and not self._is_busy)
+            _block(
+                lambda: (
+                    self.task_logger.has_finished()
+                    and not self._is_busy
+                    and not self._similarity_pending
+                )
+            )
             if not any(debouncer.has_pending for debouncer in debouncers):
                 break
         else:  # pragma: no cover

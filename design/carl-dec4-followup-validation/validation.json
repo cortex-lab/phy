@@ -1,0 +1,62 @@
+{
+  "runtime_commit": "3a467f8797e990e5a867609db4ce9d764f7af4f0",
+  "validated_utc": "2026-12-04T23:48:20.038518+00:00",
+  "checks": {
+    "full": {
+      "command": "xvfb-run -a env QT_QPA_PLATFORM=offscreen LIBGL_ALWAYS_SOFTWARE=1 make test-full UV_RUN='uv run --no-sync'",
+      "passed": 2460,
+      "skipped": 32,
+      "core_passed": 775,
+      "application_passed": 1685,
+      "log": "/tmp/phy-followup-test-full.log"
+    },
+    "native": {
+      "passed": 47,
+      "skipped": 0,
+      "log": "/tmp/phy-followup-native-final.log",
+      "scope": "full CCG view, exclusions, rendered pixels, similarity service, base CCG view; Xvfb/XCB/software GL"
+    },
+    "docs": {
+      "command": "make doc-check UV_RUN='uv run --no-sync'",
+      "log": "/tmp/phy-followup-doc-check.log",
+      "passed": true
+    },
+    "build": {
+      "command": "uv build --out-dir /tmp/phy-followup-build-final",
+      "log": "/tmp/phy-followup-build.log",
+      "passed": true,
+      "wheel_sha256": "c71317ee051e2b5c5a310558ae43632dc27c2c3476cf924072159e3b6087c175",
+      "three_changed_modules_match_source": true
+    },
+    "codespell": {
+      "passed": true,
+      "version": "2.4.1",
+      "log": "/tmp/phy-followup-codespell.log"
+    }
+  },
+  "source_pins_unchanged": true,
+  "feedback": {
+    "phy_PR1428_rate_line_patch_2026-12-04.diff": "760675f1dd98adb83c39e43fde5c74e6937448fc6a5e7dddab00611837b5b6fb",
+    "phy_PR1428_followup_2026-12-04.pdf": "e128ed6969b4c3261a57322243f4809b8a4422f12f0cbc815e6c6ba6ec844d80"
+  },
+  "probe_sha256": {
+    "probe_gui.py": "16aa9eba4bd4a6dc729cd2446901bc9ba8599c1aed60c4b514b904bf09fa224b",
+    "probe_gui_synthetic.py": "68a283e04cdf7b286f33d44ce0d2a21af6a32220e6b0441c94291749798aea43",
+    "probe_crop.py": "e28c9d733c5149f9a7490ee702d6cf9289175755c6a30a8ca3c5bd8464f9afd3",
+    "probe_render_baseline.py": "6ac33697099403d15cf4786738dbdb664d438640c0779c2f0e44ef76d29a69c6"
+  },
+  "scope": "Actual finite Carl AIND engineering copies plus explicitly synthetic scaling/GUI probes. No B01 dataset was available. OS caches and external host load uncontrolled; measurements sequential after tests. Cold means empty membership cache, not cold OS page cache.",
+  "benchmarks": {
+    "sequential": true,
+    "suite_log": "/tmp/phy-followup-bench-suite.log",
+    "all_stages_passed": true,
+    "prepared_and_crop_spike_reads": 0,
+    "large_gui_union_rows": 752,
+    "source_and_original_fixture_pins_unchanged": true,
+    "additional_probes": [
+      "similarity-gui-synthetic.json",
+      "prepared-16-display-baseline.json",
+      "prepared-32-display-baseline.json"
+    ]
+  }
+}

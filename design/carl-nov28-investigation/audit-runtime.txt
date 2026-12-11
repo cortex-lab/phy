@@ -1,0 +1,29 @@
+initial audit
+OpenAI Codex v0.172.0
+--------
+workdir: /tmp/phy-carl-nov28-investigation
+model: gpt-6.1-sol
+provider: openai
+approval: never
+sandbox: read-only
+reasoning effort: high
+reasoning summaries: none
+session id: 01a231c9-93bd-7712-b3de-69bbbb876bf4
+--------
+user
+
+delta audit
+OpenAI Codex v0.172.0
+--------
+workdir: /tmp/phy-carl-nov28-investigation
+model: gpt-6.1-sol
+provider: openai
+approval: never
+sandbox: read-only
+reasoning effort: high
+reasoning summaries: none
+session id: 01a231d2-0eee-73a3-bbe5-f628a789096a
+--------
+user
+
+Both invoked with CODEX_HOME=/home/cyrille/.aisw/profiles/codex/adikia-ai and service_tier="default".

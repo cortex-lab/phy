@@ -1,0 +1,851 @@
+{
+  "kind": "20M finite engineering rows, synthetic exposure; no full-recording or biological validation",
+  "numeric_cache_contract": "Six hash-pinned numerical modules, unchanged I/O entry points, native binary and environment; excludes later unexecuted publication/offline-reader/base integration code. Final full suite covers integration.",
+  "runs": [
+    {
+      "workers": 1,
+      "memory_bytes": 536870912,
+      "temp_bytes": 4294967296,
+      "cache": "uncontrolled OS cache; no cold-cache claim",
+      "environment": {
+        "python": "3.12.3 (main, Aug 31 2026, 10:18:26) [GCC 13.3.0]",
+        "numpy": "2.4.3",
+        "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.39"
+      },
+      "fixture_stats_before": {
+        "spike_times.npy": [
+          66306,
+          154175539,
+          160000128,
+          1796230359661097293,
+          1796230359661097293
+        ],
+        "spike_clusters.npy": [
+          66306,
+          154175546,
+          160000128,
+          1796230359792098194,
+          1796230359792098194
+        ],
+        "spike_templates.npy": [
+          66306,
+          154175547,
+          160000128,
+          1796230359921099080,
+          1796230359921099080
+        ],
+        "amplitudes.npy": [
+          66306,
+          154175552,
+          80000128,
+          1796230359987099534,
+          1796230359987099534
+        ]
+      },
+      "code_sha256": {
+        "parallel_preparation.py": "6d09427b07a3b756af091dcb9bf83aadfde92136fe849ee3c57787577423b75c",
+        "preparation_resources.py": "0dabaad46e67045d003939f7b13ab1e5d06d69a1f8f660efa4802568ed415764",
+        "preparation_worker.py": "0e05efd64e6376300d1f8aa6d2cebdbf1b8de9d2ac2209c45a067ecb91806ff5",
+        "correlograms.py": "397fed64ad2f40965042d78a439710b9bded12272645a9157295ac59d0d69027",
+        "_correlograms.c": "419ab69d5e39bed3ca428e6c9c4351d1fc8117b7735420f2ba3df0476f37c3cb",
+        "refractory.py": "69034da34c1057a79c2805d97f72bb54d83c9d7eb1789d9b73eb226b079a2531"
+      },
+      "native": {
+        "file": "_correlograms.cpython-312-x86_64-linux-gnu.so",
+        "sha256": "b00745304710aca6cbd2059ca2dbf79ddcbdda850ee813450c6eb4425e0ea990"
+      },
+      "decision_wall_seconds": 20.522150047007017,
+      "count_wall_seconds": 25.40989474602975,
+      "full_wall_seconds": 45.95042064797599,
+      "stats": {
+        "execution_plan": {
+          "workers": 1,
+          "batch_size": 100000,
+          "component_rows": 462270,
+          "tail_rows": 540840,
+          "rp_peak": 300188440,
+          "ccg_peak": 536870450,
+          "temp_bytes": 161567528,
+          "histogram_bytes": 156916112,
+          "io_bytes": 7866221363096,
+          "cache_bytes": 196608,
+          "required_memory_bytes": 536870450
+        },
+        "ranges": 4,
+        "worker_result_files": 1,
+        "max_inflight_ranges": 1,
+        "producer_rows": 20000000,
+        "producer_bytes_read": 400000000,
+        "bitmap_page_io": {
+          "read": 4213568,
+          "written": 6713568
+        },
+        "transport_queue_frames_per_direction": 1,
+        "decision_frame_bytes": 65536,
+        "input_frame_bytes": 3265536,
+        "rp_workers": [
+          {
+            "peak_rss_bytes": 218873856,
+            "pss_bytes": 32123904,
+            "rss_bytes": 46026752
+          }
+        ],
+        "workers": [
+          {
+            "adaptive_splits": 0,
+            "kernel_calls": 136212,
+            "raw_examined": 1718182132,
+            "dedup_examined": 10929097,
+            "smallest_call_rows": 100000,
+            "usage": {
+              "peak_rss_bytes": 247185408,
+              "rss_bytes": 215273472,
+              "pss_bytes": 201157632
+            },
+            "source_bytes_read": 320004296,
+            "qt_imported": false
+          }
+        ],
+        "worker_result_bytes": 156916112,
+        "coordinator_usage": {
+          "peak_rss_bytes": 402010112,
+          "rss_bytes": 403886080,
+          "pss_bytes": 390500352
+        },
+        "usage_measurement": "phase-end snapshots; interpreter baseline included"
+      },
+      "parent_peak_rss_bytes": 402272256,
+      "fixture_stats_after": {
+        "spike_times.npy": [
+          66306,
+          154175539,
+          160000128,
+          1796230359661097293,
+          1796230359661097293
+        ],
+        "spike_clusters.npy": [
+          66306,
+          154175546,
+          160000128,
+          1796230359792098194,
+          1796230359792098194
+        ],
+        "spike_templates.npy": [
+          66306,
+          154175547,
+          160000128,
+          1796230359921099080,
+          1796230359921099080
+        ],
+        "amplitudes.npy": [
+          66306,
+          154175552,
+          80000128,
+          1796230359987099534,
+          1796230359987099534
+        ]
+      },
+      "semantic_sha256": "eb8d4ee2400be0477a61d117f1b3a55dd2e1e3c402d593469d0acb331dfcea4d",
+      "raw_sha256": "fe29ffbad2510aae7207406c176f9631e10e1cbc4f919045b15945f97dd6b5f8",
+      "deduplicated_acgs_sha256": "1f11c78b48751a048c2c585aa94f548059886b39fcf9c62ca0a139bd8a2bc067",
+      "rp_sha256": "9ae47c1977d131865dbda98cc2026969fb620f02bdb2e67366aba4b05805ef2b",
+      "units": 705,
+      "unavailable": {}
+    },
+    {
+      "workers": 2,
+      "memory_bytes": 4294967296,
+      "temp_bytes": 4294967296,
+      "cache": "uncontrolled OS cache; no cold-cache claim",
+      "environment": {
+        "python": "3.12.3 (main, Aug 31 2026, 10:18:26) [GCC 13.3.0]",
+        "numpy": "2.4.3",
+        "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.39"
+      },
+      "fixture_stats_before": {
+        "spike_times.npy": [
+          66306,
+          154175539,
+          160000128,
+          1796230359661097293,
+          1796230359661097293
+        ],
+        "spike_clusters.npy": [
+          66306,
+          154175546,
+          160000128,
+          1796230359792098194,
+          1796230359792098194
+        ],
+        "spike_templates.npy": [
+          66306,
+          154175547,
+          160000128,
+          1796230359921099080,
+          1796230359921099080
+        ],
+        "amplitudes.npy": [
+          66306,
+          154175552,
+          80000128,
+          1796230359987099534,
+          1796230359987099534
+        ]
+      },
+      "code_sha256": {
+        "parallel_preparation.py": "6d09427b07a3b756af091dcb9bf83aadfde92136fe849ee3c57787577423b75c",
+        "preparation_resources.py": "0dabaad46e67045d003939f7b13ab1e5d06d69a1f8f660efa4802568ed415764",
+        "preparation_worker.py": "0e05efd64e6376300d1f8aa6d2cebdbf1b8de9d2ac2209c45a067ecb91806ff5",
+        "correlograms.py": "397fed64ad2f40965042d78a439710b9bded12272645a9157295ac59d0d69027",
+        "_correlograms.c": "419ab69d5e39bed3ca428e6c9c4351d1fc8117b7735420f2ba3df0476f37c3cb",
+        "refractory.py": "69034da34c1057a79c2805d97f72bb54d83c9d7eb1789d9b73eb226b079a2531"
+      },
+      "native": {
+        "file": "_correlograms.cpython-312-x86_64-linux-gnu.so",
+        "sha256": "b00745304710aca6cbd2059ca2dbf79ddcbdda850ee813450c6eb4425e0ea990"
+      },
+      "decision_wall_seconds": 12.932555520092137,
+      "count_wall_seconds": 15.080778265022673,
+      "full_wall_seconds": 28.02682478306815,
+      "stats": {
+        "execution_plan": {
+          "workers": 2,
+          "batch_size": 100000,
+          "component_rows": 1000000,
+          "tail_rows": 1000000,
+          "rp_peak": 627739904,
+          "ccg_peak": 1533197860,
+          "temp_bytes": 318550400,
+          "histogram_bytes": 156916112,
+          "io_bytes": 7866729178032,
+          "cache_bytes": 196608,
+          "required_memory_bytes": 1533197860
+        },
+        "ranges": 4,
+        "worker_result_files": 2,
+        "max_inflight_ranges": 2,
+        "producer_rows": 20000000,
+        "producer_bytes_read": 400000000,
+        "bitmap_page_io": {
+          "read": 4344640,
+          "written": 6844640
+        },
+        "transport_queue_frames_per_direction": 1,
+        "decision_frame_bytes": 65536,
+        "input_frame_bytes": 3265536,
+        "rp_workers": [
+          {
+            "peak_rss_bytes": 218689536,
+            "pss_bytes": 26864640,
+            "rss_bytes": 42168320
+          },
+          {
+            "peak_rss_bytes": 218689536,
+            "pss_bytes": 31295488,
+            "rss_bytes": 46563328
+          }
+        ],
+        "workers": [
+          {
+            "adaptive_splits": 0,
+            "kernel_calls": 68182,
+            "raw_examined": 869723358,
+            "dedup_examined": 5538589,
+            "smallest_call_rows": 100000,
+            "usage": {
+              "peak_rss_bytes": 252506112,
+              "rss_bytes": 215351296,
+              "pss_bytes": 199583744
+            },
+            "source_bytes_read": 160001280,
+            "qt_imported": false
+          },
+          {
+            "adaptive_splits": 0,
+            "kernel_calls": 68030,
+            "raw_examined": 848458774,
+            "dedup_examined": 5390508,
+            "smallest_call_rows": 100000,
+            "usage": {
+              "peak_rss_bytes": 252506112,
+              "rss_bytes": 217075712,
+              "pss_bytes": 201322496
+            },
+            "source_bytes_read": 160003016,
+            "qt_imported": false
+          }
+        ],
+        "worker_result_bytes": 313832224,
+        "coordinator_usage": {
+          "peak_rss_bytes": 407318528,
+          "rss_bytes": 409382912,
+          "pss_bytes": 396005376
+        },
+        "usage_measurement": "phase-end snapshots; interpreter baseline included"
+      },
+      "parent_peak_rss_bytes": 407580672,
+      "fixture_stats_after": {
+        "spike_times.npy": [
+          66306,
+          154175539,
+          160000128,
+          1796230359661097293,
+          1796230359661097293
+        ],
+        "spike_clusters.npy": [
+          66306,
+          154175546,
+          160000128,
+          1796230359792098194,
+          1796230359792098194
+        ],
+        "spike_templates.npy": [
+          66306,
+          154175547,
+          160000128,
+          1796230359921099080,
+          1796230359921099080
+        ],
+        "amplitudes.npy": [
+          66306,
+          154175552,
+          80000128,
+          1796230359987099534,
+          1796230359987099534
+        ]
+      },
+      "semantic_sha256": "eb8d4ee2400be0477a61d117f1b3a55dd2e1e3c402d593469d0acb331dfcea4d",
+      "raw_sha256": "fe29ffbad2510aae7207406c176f9631e10e1cbc4f919045b15945f97dd6b5f8",
+      "deduplicated_acgs_sha256": "1f11c78b48751a048c2c585aa94f548059886b39fcf9c62ca0a139bd8a2bc067",
+      "rp_sha256": "9ae47c1977d131865dbda98cc2026969fb620f02bdb2e67366aba4b05805ef2b",
+      "units": 705,
+      "unavailable": {}
+    },
+    {
+      "workers": 4,
+      "memory_bytes": 4294967296,
+      "temp_bytes": 4294967296,
+      "cache": "uncontrolled OS cache; no cold-cache claim",
+      "environment": {
+        "python": "3.12.3 (main, Aug 31 2026, 10:18:26) [GCC 13.3.0]",
+        "numpy": "2.4.3",
+        "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.39"
+      },
+      "fixture_stats_before": {
+        "spike_times.npy": [
+          66306,
+          154175539,
+          160000128,
+          1796230359661097293,
+          1796230359661097293
+        ],
+        "spike_clusters.npy": [
+          66306,
+          154175546,
+          160000128,
+          1796230359792098194,
+          1796230359792098194
+        ],
+        "spike_templates.npy": [
+          66306,
+          154175547,
+          160000128,
+          1796230359921099080,
+          1796230359921099080
+        ],
+        "amplitudes.npy": [
+          66306,
+          154175552,
+          80000128,
+          1796230359987099534,
+          1796230359987099534
+        ]
+      },
+      "code_sha256": {
+        "parallel_preparation.py": "6d09427b07a3b756af091dcb9bf83aadfde92136fe849ee3c57787577423b75c",
+        "preparation_resources.py": "0dabaad46e67045d003939f7b13ab1e5d06d69a1f8f660efa4802568ed415764",
+        "preparation_worker.py": "0e05efd64e6376300d1f8aa6d2cebdbf1b8de9d2ac2209c45a067ecb91806ff5",
+        "correlograms.py": "397fed64ad2f40965042d78a439710b9bded12272645a9157295ac59d0d69027",
+        "_correlograms.c": "419ab69d5e39bed3ca428e6c9c4351d1fc8117b7735420f2ba3df0476f37c3cb",
+        "refractory.py": "69034da34c1057a79c2805d97f72bb54d83c9d7eb1789d9b73eb226b079a2531"
+      },
+      "native": {
+        "file": "_correlograms.cpython-312-x86_64-linux-gnu.so",
+        "sha256": "b00745304710aca6cbd2059ca2dbf79ddcbdda850ee813450c6eb4425e0ea990"
+      },
+      "decision_wall_seconds": 9.19197526795324,
+      "count_wall_seconds": 11.009238052065484,
+      "full_wall_seconds": 20.232174935983494,
+      "stats": {
+        "execution_plan": {
+          "workers": 4,
+          "batch_size": 100000,
+          "component_rows": 1000000,
+          "tail_rows": 1000000,
+          "rp_peak": 732207312,
+          "ccg_peak": 3055672840,
+          "temp_bytes": 632516144,
+          "histogram_bytes": 156916112,
+          "io_bytes": 7867671342304,
+          "cache_bytes": 196608,
+          "required_memory_bytes": 3055672840
+        },
+        "ranges": 4,
+        "worker_result_files": 4,
+        "max_inflight_ranges": 4,
+        "producer_rows": 20000000,
+        "producer_bytes_read": 400000000,
+        "bitmap_page_io": {
+          "read": 4082496,
+          "written": 6582496
+        },
+        "transport_queue_frames_per_direction": 1,
+        "decision_frame_bytes": 65536,
+        "input_frame_bytes": 3265536,
+        "rp_workers": [
+          {
+            "peak_rss_bytes": 217026560,
+            "pss_bytes": 24605696,
+            "rss_bytes": 41041920
+          },
+          {
+            "peak_rss_bytes": 217026560,
+            "pss_bytes": 24914944,
+            "rss_bytes": 41349120
+          },
+          {
+            "peak_rss_bytes": 217288704,
+            "pss_bytes": 24427520,
+            "rss_bytes": 40865792
+          },
+          {
+            "peak_rss_bytes": 217288704,
+            "pss_bytes": 23130112,
+            "rss_bytes": 39538688
+          }
+        ],
+        "workers": [
+          {
+            "adaptive_splits": 0,
+            "kernel_calls": 34101,
+            "raw_examined": 427588880,
+            "dedup_examined": 2586341,
+            "smallest_call_rows": 100000,
+            "usage": {
+              "peak_rss_bytes": 245137408,
+              "rss_bytes": 215310336,
+              "pss_bytes": 198793216
+            },
+            "source_bytes_read": 80000008,
+            "qt_imported": false
+          },
+          {
+            "adaptive_splits": 0,
+            "kernel_calls": 33955,
+            "raw_examined": 391718632,
+            "dedup_examined": 2513531,
+            "smallest_call_rows": 100000,
+            "usage": {
+              "peak_rss_bytes": 245137408,
+              "rss_bytes": 214540288,
+              "pss_bytes": 198014976
+            },
+            "source_bytes_read": 80001560,
+            "qt_imported": false
+          },
+          {
+            "adaptive_splits": 0,
+            "kernel_calls": 34075,
+            "raw_examined": 456740142,
+            "dedup_examined": 2876977,
+            "smallest_call_rows": 100000,
+            "usage": {
+              "peak_rss_bytes": 245137408,
+              "rss_bytes": 216113152,
+              "pss_bytes": 199111680
+            },
+            "source_bytes_read": 80001456,
+            "qt_imported": false
+          },
+          {
+            "adaptive_splits": 0,
+            "kernel_calls": 34081,
+            "raw_examined": 442134478,
+            "dedup_examined": 2952248,
+            "smallest_call_rows": 100000,
+            "usage": {
+              "peak_rss_bytes": 245137408,
+              "rss_bytes": 214515712,
+              "pss_bytes": 198014976
+            },
+            "source_bytes_read": 80001272,
+            "qt_imported": false
+          }
+        ],
+        "worker_result_bytes": 627664448,
+        "coordinator_usage": {
+          "peak_rss_bytes": 400027648,
+          "rss_bytes": 403275776,
+          "pss_bytes": 389846016
+        },
+        "usage_measurement": "phase-end snapshots; interpreter baseline included"
+      },
+      "parent_peak_rss_bytes": 400289792,
+      "fixture_stats_after": {
+        "spike_times.npy": [
+          66306,
+          154175539,
+          160000128,
+          1796230359661097293,
+          1796230359661097293
+        ],
+        "spike_clusters.npy": [
+          66306,
+          154175546,
+          160000128,
+          1796230359792098194,
+          1796230359792098194
+        ],
+        "spike_templates.npy": [
+          66306,
+          154175547,
+          160000128,
+          1796230359921099080,
+          1796230359921099080
+        ],
+        "amplitudes.npy": [
+          66306,
+          154175552,
+          80000128,
+          1796230359987099534,
+          1796230359987099534
+        ]
+      },
+      "semantic_sha256": "eb8d4ee2400be0477a61d117f1b3a55dd2e1e3c402d593469d0acb331dfcea4d",
+      "raw_sha256": "fe29ffbad2510aae7207406c176f9631e10e1cbc4f919045b15945f97dd6b5f8",
+      "deduplicated_acgs_sha256": "1f11c78b48751a048c2c585aa94f548059886b39fcf9c62ca0a139bd8a2bc067",
+      "rp_sha256": "9ae47c1977d131865dbda98cc2026969fb620f02bdb2e67366aba4b05805ef2b",
+      "units": 705,
+      "unavailable": {}
+    },
+    {
+      "workers": 8,
+      "memory_bytes": 4294967296,
+      "temp_bytes": 4294967296,
+      "cache": "uncontrolled OS cache; no cold-cache claim",
+      "environment": {
+        "python": "3.12.3 (main, Aug 31 2026, 10:18:26) [GCC 13.3.0]",
+        "numpy": "2.4.3",
+        "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.39"
+      },
+      "fixture_stats_before": {
+        "spike_times.npy": [
+          66306,
+          154175539,
+          160000128,
+          1796230359661097293,
+          1796230359661097293
+        ],
+        "spike_clusters.npy": [
+          66306,
+          154175546,
+          160000128,
+          1796230359792098194,
+          1796230359792098194
+        ],
+        "spike_templates.npy": [
+          66306,
+          154175547,
+          160000128,
+          1796230359921099080,
+          1796230359921099080
+        ],
+        "amplitudes.npy": [
+          66306,
+          154175552,
+          80000128,
+          1796230359987099534,
+          1796230359987099534
+        ]
+      },
+      "code_sha256": {
+        "parallel_preparation.py": "6d09427b07a3b756af091dcb9bf83aadfde92136fe849ee3c57787577423b75c",
+        "preparation_resources.py": "0dabaad46e67045d003939f7b13ab1e5d06d69a1f8f660efa4802568ed415764",
+        "preparation_worker.py": "0e05efd64e6376300d1f8aa6d2cebdbf1b8de9d2ac2209c45a067ecb91806ff5",
+        "correlograms.py": "397fed64ad2f40965042d78a439710b9bded12272645a9157295ac59d0d69027",
+        "_correlograms.c": "419ab69d5e39bed3ca428e6c9c4351d1fc8117b7735420f2ba3df0476f37c3cb",
+        "refractory.py": "69034da34c1057a79c2805d97f72bb54d83c9d7eb1789d9b73eb226b079a2531"
+      },
+      "native": {
+        "file": "/home/cyrille/GIT/IBL/phy/phy/apps/large_recording/_correlograms.cpython-312-x86_64-linux-gnu.so",
+        "sha256": "b00745304710aca6cbd2059ca2dbf79ddcbdda850ee813450c6eb4425e0ea990"
+      },
+      "decision_wall_seconds": 8.671372717013583,
+      "count_wall_seconds": 14.361138300038874,
+      "full_wall_seconds": 23.048141568084247,
+      "stats": {
+        "execution_plan": {
+          "workers": 8,
+          "batch_size": 100000,
+          "component_rows": 1000000,
+          "tail_rows": 559166,
+          "rp_peak": 941142128,
+          "ccg_peak": 4294966736,
+          "temp_bytes": 1260447632,
+          "histogram_bytes": 156916112,
+          "io_bytes": 7869520404128,
+          "cache_bytes": 196608,
+          "required_memory_bytes": 4294966736
+        },
+        "ranges": 4,
+        "worker_result_files": 8,
+        "max_inflight_ranges": 4,
+        "producer_rows": 20000000,
+        "producer_bytes_read": 400000000,
+        "bitmap_page_io": {
+          "read": 4410176,
+          "written": 6910176
+        },
+        "transport_queue_frames_per_direction": 1,
+        "decision_frame_bytes": 65536,
+        "input_frame_bytes": 3265536,
+        "rp_workers": [
+          {
+            "peak_rss_bytes": 217767936,
+            "pid": 3985583,
+            "pss_bytes": 20311040,
+            "rss_bytes": 37662720
+          },
+          {
+            "peak_rss_bytes": 217767936,
+            "pid": 3985586,
+            "pss_bytes": 20833280,
+            "rss_bytes": 38178816
+          },
+          {
+            "peak_rss_bytes": 217767936,
+            "pid": 3985589,
+            "pss_bytes": 20816896,
+            "rss_bytes": 38154240
+          },
+          {
+            "peak_rss_bytes": 217767936,
+            "pid": 3985592,
+            "pss_bytes": 21150720,
+            "rss_bytes": 38486016
+          },
+          {
+            "peak_rss_bytes": 217767936,
+            "pid": 3985595,
+            "pss_bytes": 21265408,
+            "rss_bytes": 38629376
+          },
+          {
+            "peak_rss_bytes": 217767936,
+            "pid": 3985598,
+            "pss_bytes": 21065728,
+            "rss_bytes": 38375424
+          },
+          {
+            "peak_rss_bytes": 218030080,
+            "pid": 3985601,
+            "pss_bytes": 20738048,
+            "rss_bytes": 38100992
+          },
+          {
+            "peak_rss_bytes": 218030080,
+            "pid": 3985604,
+            "pss_bytes": 20628480,
+            "rss_bytes": 37982208
+          }
+        ],
+        "workers": [
+          {
+            "adaptive_splits": 0,
+            "kernel_calls": 34101,
+            "raw_examined": 427588880,
+            "dedup_examined": 2586341,
+            "smallest_call_rows": 100000,
+            "usage": {
+              "pid": 3985708,
+              "peak_rss_bytes": 241885184,
+              "rss_bytes": 215289856,
+              "pss_bytes": 197366784
+            },
+            "source_bytes_read": 80000008,
+            "qt_imported": false
+          },
+          {
+            "adaptive_splits": 0,
+            "kernel_calls": 33955,
+            "raw_examined": 391718632,
+            "dedup_examined": 2513531,
+            "smallest_call_rows": 100000,
+            "usage": {
+              "pid": 3985723,
+              "peak_rss_bytes": 241885184,
+              "rss_bytes": 215277568,
+              "pss_bytes": 197427200
+            },
+            "source_bytes_read": 80001560,
+            "qt_imported": false
+          },
+          {
+            "adaptive_splits": 0,
+            "kernel_calls": 34075,
+            "raw_examined": 456740142,
+            "dedup_examined": 2876977,
+            "smallest_call_rows": 100000,
+            "usage": {
+              "pid": 3985726,
+              "peak_rss_bytes": 241885184,
+              "rss_bytes": 215330816,
+              "pss_bytes": 197371904
+            },
+            "source_bytes_read": 80001456,
+            "qt_imported": false
+          },
+          {
+            "adaptive_splits": 0,
+            "kernel_calls": 34081,
+            "raw_examined": 442134478,
+            "dedup_examined": 2952248,
+            "smallest_call_rows": 100000,
+            "usage": {
+              "pid": 3985730,
+              "peak_rss_bytes": 241885184,
+              "rss_bytes": 212905984,
+              "pss_bytes": 195011584
+            },
+            "source_bytes_read": 80001272,
+            "qt_imported": false
+          },
+          {
+            "adaptive_splits": 0,
+            "kernel_calls": 0,
+            "raw_examined": 0,
+            "dedup_examined": 0,
+            "smallest_call_rows": null,
+            "usage": {
+              "pid": 3985733,
+              "peak_rss_bytes": 241885184,
+              "rss_bytes": 44527616,
+              "pss_bytes": 27160576
+            },
+            "source_bytes_read": 0,
+            "qt_imported": false
+          },
+          {
+            "adaptive_splits": 0,
+            "kernel_calls": 0,
+            "raw_examined": 0,
+            "dedup_examined": 0,
+            "smallest_call_rows": null,
+            "usage": {
+              "pid": 3985743,
+              "peak_rss_bytes": 241885184,
+              "rss_bytes": 44519424,
+              "pss_bytes": 27149312
+            },
+            "source_bytes_read": 0,
+            "qt_imported": false
+          },
+          {
+            "adaptive_splits": 0,
+            "kernel_calls": 0,
+            "raw_examined": 0,
+            "dedup_examined": 0,
+            "smallest_call_rows": null,
+            "usage": {
+              "pid": 3985746,
+              "peak_rss_bytes": 241885184,
+              "rss_bytes": 44564480,
+              "pss_bytes": 27176960
+            },
+            "source_bytes_read": 0,
+            "qt_imported": false
+          },
+          {
+            "adaptive_splits": 0,
+            "kernel_calls": 0,
+            "raw_examined": 0,
+            "dedup_examined": 0,
+            "smallest_call_rows": null,
+            "usage": {
+              "pid": 3985749,
+              "peak_rss_bytes": 241885184,
+              "rss_bytes": 44535808,
+              "pss_bytes": 27285504
+            },
+            "source_bytes_read": 0,
+            "qt_imported": false
+          }
+        ],
+        "worker_result_bytes": 1255328896,
+        "coordinator_usage": {
+          "pid": 3985505,
+          "peak_rss_bytes": 397115392,
+          "rss_bytes": 400277504,
+          "pss_bytes": 386576384
+        },
+        "usage_measurement": "phase-end snapshots; interpreter baseline included"
+      },
+      "parent_peak_rss_bytes": 397377536,
+      "fixture_stats_after": {
+        "spike_times.npy": [
+          66306,
+          154175539,
+          160000128,
+          1796230359661097293,
+          1796230359661097293
+        ],
+        "spike_clusters.npy": [
+          66306,
+          154175546,
+          160000128,
+          1796230359792098194,
+          1796230359792098194
+        ],
+        "spike_templates.npy": [
+          66306,
+          154175547,
+          160000128,
+          1796230359921099080,
+          1796230359921099080
+        ],
+        "amplitudes.npy": [
+          66306,
+          154175552,
+          80000128,
+          1796230359987099534,
+          1796230359987099534
+        ]
+      },
+      "semantic_sha256": "eb8d4ee2400be0477a61d117f1b3a55dd2e1e3c402d593469d0acb331dfcea4d",
+      "raw_sha256": "fe29ffbad2510aae7207406c176f9631e10e1cbc4f919045b15945f97dd6b5f8",
+      "deduplicated_acgs_sha256": "1f11c78b48751a048c2c585aa94f548059886b39fcf9c62ca0a139bd8a2bc067",
+      "rp_sha256": "9ae47c1977d131865dbda98cc2026969fb620f02bdb2e67366aba4b05805ef2b",
+      "units": 705,
+      "unavailable": {},
+      "semantic_equality_checked_against_workers": 1
+    }
+  ],
+  "fixture": {
+    "kind": "finite engineering copy; synthetic full-span exposure; no biological claim",
+    "source_rows": [
+      100000000,
+      120000000
+    ],
+    "pairs": 48209,
+    "pair_sha256": "c391dbc2c1d558e5b78f5cfcda525b6565d5384bcf42b5fc81566c77e44b0a97",
+    "fixture_sha256": {
+      "spike_times.npy": "f6823f38d9858cf3b679b0931edf1ddfb23de3f8c35dcfeed7f4bca71bdb6704",
+      "spike_clusters.npy": "d7bbf01add556c228b800dd407a4b5eec72f587024d8fd7aa21bf6cb59a1146a",
+      "spike_templates.npy": "d7bbf01add556c228b800dd407a4b5eec72f587024d8fd7aa21bf6cb59a1146a",
+      "amplitudes.npy": "ddae4bc95dcd96c5ce5a7f1b4d052cb941aa7bb824cf8ecf7e57288f9b23b961"
+    },
+    "source_unchanged": true,
+    "original_source_rows": 469725567,
+    "original_immutability_check": "Read-only copying; before/after original file stat signatures unchanged."
+  }
+}

@@ -809,6 +809,150 @@ def test_merge_mode_rejects_cluster_mutations(supervisor):
     assert set(supervisor.clustering.cluster_ids) >= {30, 20}
 
 
+def test_restore_parents_preserves_later_edits_and_workspace_history(supervisor, qtbot):
+    _select(supervisor, [30], [20])
+    groups = {p: supervisor.clustering.spikes_per_cluster[p].copy() for p in (30, 20)}
+    merged = supervisor.merge().added[0]
+    supervisor.block()
+    _select(supervisor, [10], [11])
+    unrelated = supervisor.merge().added[0]
+    supervisor.block()
+    supervisor.label('group', 'mua', [unrelated])
+    supervisor.block()
+    supervisor.label('group', 'good', [merged])
+    supervisor.block()
+    _select(supervisor, [merged])
+    before = supervisor.clustering.spike_clusters.copy()
+    position = supervisor._global_history.current_position
+    out = supervisor.restore_parents(merged, groups=groups, colors={30: 0, 20: 1})
+    supervisor.block()
+    children = list(out.parent_restore_origins)
+    assert supervisor.selected_merge == children
+    assert supervisor.actions.get('undo').isEnabled()
+    assert supervisor._global_history.current_position == position + 1
+    assert supervisor.cluster_meta.get('group', unrelated) == 'mua'
+    assert all(supervisor.cluster_meta.get('group', child) is None for child in children)
+    assert supervisor.get_cluster_info(children[0])['parent_origin'] == 'was 30'
+    assert supervisor.merge_view.column_order()[:2] == ['id', 'parent_origin']
+    parent_column = supervisor.merge_view.columns.index('parent_origin')
+    assert supervisor.merge_view._model.headerData(parent_column, Qt.Horizontal) == 'Parent'
+    assert supervisor.cluster_view._model.headerData(0, Qt.Horizontal) == 'id'
+    restored = supervisor.clustering.spike_clusters.copy()
+
+    supervisor.undo()
+    supervisor.block()
+    ae(supervisor.clustering.spike_clusters, before)
+    assert supervisor.selected == [merged]
+    assert supervisor.cluster_meta.get('group', merged) == 'good'
+    assert supervisor.cluster_meta.get('group', unrelated) == 'mua'
+    supervisor.redo()
+    supervisor.block()
+    ae(supervisor.clustering.spike_clusters, restored)
+    assert supervisor.selected_merge == children
+    assert all(supervisor.cluster_meta.get('group', child) is None for child in children)
+
+    # The visible exclusion button acts on an actual clicked row. G must not
+    # include that parent through an accidental Similarity selection.
+    view = supervisor.merge_view
+    index = view._proxy_index_for_id(children[1])
+    qtbot.mouseClick(
+        view.table_view.viewport(), Qt.LeftButton, pos=view.table_view.visualRect(index).center()
+    )
+    qtbot.mouseClick(view.dock.get_widget('exclude_merge_row'), Qt.LeftButton)
+    supervisor.block()
+    assert children[1] not in supervisor.selected
+    assert children[1] in supervisor.clustering.cluster_ids
+    supervisor.toggle_merge_mode()
+    supervisor.block()
+    assert supervisor.selected_clusters == children
+    ae(supervisor.clustering.spike_clusters, restored)
+
+    supervisor.toggle_merge_mode()
+    supervisor.deselect_from_merge([children[1]])
+    supervisor.add_to_merge([2])
+    supervisor.action_creator.edit_actions.get('merge').trigger()
+    supervisor.block()
+    assert children[1] in supervisor.clustering.cluster_ids
+    result = supervisor.selected_clusters[0]
+    ae(
+        supervisor.clustering.spikes_per_cluster[result],
+        np.sort(np.concatenate([groups[30], [4, 5]])),
+    )
+    assert supervisor.cluster_meta.get('group', unrelated) == 'mua'
+
+
+def test_restore_workspace_physical_right_click_preserves_transfer_contract(supervisor, qtbot):
+    _select(supervisor, [30], [20])
+    groups = {p: supervisor.clustering.spikes_per_cluster[p].copy() for p in (30, 20)}
+    target = supervisor.merge().added[0]
+    supervisor.block()
+    out = supervisor.restore_parents(target, groups=groups)
+    supervisor.block()
+    child = list(out.parent_restore_origins)[1]
+    view = supervisor.merge_view
+    index = view._proxy_index_for_id(child)
+    qtbot.mouseClick(
+        view.table_view.viewport(), Qt.RightButton, pos=view.table_view.visualRect(index).center()
+    )
+    supervisor.block()
+    assert child not in supervisor.selected_merge
+    assert child in supervisor.selected_similar
+    # Transfer deliberately preserves the effective selection; exclusion has
+    # its own explicit button and is tested above.
+    assert child in supervisor.selected
+
+
+@mark.parametrize('restored_quality', [None, 'mua'])
+def test_remerge_restored_parent_undo_preserves_exact_metadata(supervisor, restored_quality):
+    _select(supervisor, [30], [20])
+    groups = {p: supervisor.clustering.spikes_per_cluster[p].copy() for p in (30, 20)}
+    target = supervisor.merge().added[0]
+    supervisor.block()
+    out = supervisor.restore_parents(target, groups=groups)
+    supervisor.block()
+    first, excluded = out.parent_restore_origins
+    supervisor.toggle_merge_mode()
+    if restored_quality is not None:
+        supervisor.label('group', restored_quality, [first])
+        supervisor.block()
+    assert supervisor.cluster_meta.get('group', 1) == 'good'
+    _select(supervisor, [first], [1])
+    supervisor.toggle_merge_mode()
+    supervisor.merge()
+    supervisor.block()
+    supervisor.undo()
+    supervisor.block()
+    assert supervisor.cluster_meta.get('group', first) == restored_quality
+    assert supervisor.cluster_meta.get('group', excluded) is None
+    assert supervisor.cluster_meta.get('group', 1) == 'good'
+    assert first in supervisor.selected_merge
+    supervisor.redo()
+    supervisor.block()
+    assert excluded in supervisor.clustering.cluster_ids
+
+
+def test_restore_parents_rolls_back_observer_failure(supervisor, monkeypatch):
+    _select(supervisor, [30], [20])
+    groups = {p: supervisor.clustering.spikes_per_cluster[p].copy() for p in (30, 20)}
+    target = supervisor.merge().added[0]
+    supervisor.block()
+    before = supervisor.clustering.spike_clusters.copy()
+    selection = supervisor.selection.snapshot()
+    history = supervisor._global_history.current_position
+    workflow = supervisor._workflow_context()
+
+    def fail(*args, **kwargs):
+        raise RuntimeError('injected restore presentation failure')
+
+    monkeypatch.setattr(supervisor, '_show_merge_view', fail)
+    with raises(RuntimeError, match='injected'):
+        supervisor.restore_parents(target, groups=groups)
+    ae(supervisor.clustering.spike_clusters, before)
+    assert supervisor.selection.state == selection
+    assert supervisor._global_history.current_position == history
+    assert supervisor._workflow_context() == workflow
+
+
 def test_merge_mode_next_navigates_similarity_not_cluster(supervisor):
     _select(supervisor, [30], [20])
     supervisor.toggle_merge_mode()
@@ -1068,6 +1212,311 @@ def _proposition_supervisor(
     return supervisor
 
 
+def test_ordinary_restoration_preserves_accepted_review_with_derived_status(
+    gui, cluster_ids, cluster_groups, cluster_labels, similarity, tempdir
+):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from phy.apps._parent_review import ParentInspection, ParentLineage
+
+    supervisor = _proposition_supervisor(
+        gui, cluster_ids, cluster_groups, cluster_labels, similarity, tempdir
+    )
+    lineage = ParentLineage(
+        SimpleNamespace(
+            dir_path=Path(tempdir),
+            supervisor=supervisor,
+            model=SimpleNamespace(spike_times=np.arange(supervisor.clustering.n_spikes)),
+        )
+    )
+    supervisor.parent_lineage = lineage
+    try:
+        key = supervisor.merge_propositions.catalog.propositions[0].key
+        supervisor._activate_merge_proposition(supervisor.merge_propositions_view, key)
+        target = supervisor.merge().added[0]
+        supervisor.block()
+        review = supervisor.merge_propositions.catalog.reviews[key]
+        assert review.result_unit_id == target
+        supervisor.restore_parents(target)
+        supervisor.block()
+        assert supervisor.merge_propositions.catalog.reviews[key] == review
+        assert supervisor.merge_propositions.catalog.status_for(key).value == 'accepted_restored'
+        emit('curation_saved', supervisor)
+        reopened = Supervisor(
+            supervisor.clustering.spike_clusters.copy(),
+            merge_propositions=MergePropositionController(supervisor.merge_propositions.catalog),
+        )
+        # Producer/review loading does not supply ordinary retirement projection;
+        # the saved parent sidecar must establish it before GUI attachment.
+        reopened.merge_propositions.project_live_ids(
+            reopened.clustering.cluster_ids, retired_units={}
+        )
+        assert reopened.merge_propositions.catalog.status_for(key) is PropositionStatus.ACCEPTED
+        inspection = ParentInspection(
+            SimpleNamespace(
+                dir_path=Path(tempdir),
+                supervisor=reopened,
+                model=SimpleNamespace(spike_times=np.arange(reopened.clustering.n_spikes)),
+            )
+        )
+        try:
+            assert reopened.merge_propositions.catalog.status_for(key).value == 'accepted_restored'
+        finally:
+            inspection.close()
+        supervisor.undo()
+        supervisor.block()
+        assert supervisor.merge_propositions.catalog.status_for(key) is PropositionStatus.ACCEPTED
+        supervisor.redo()
+        supervisor.block()
+        assert supervisor.merge_propositions.catalog.status_for(key).value == 'accepted_restored'
+        supervisor.toggle_merge_mode()
+    finally:
+        lineage.close()
+
+
+@fixture
+def lineage_supervisor(gui, cluster_ids, cluster_groups, cluster_labels, similarity, tempdir):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from phy.apps._parent_review import ParentLineage
+
+    supervisor = _proposition_supervisor(
+        gui, cluster_ids, cluster_groups, cluster_labels, similarity, tempdir
+    )
+    lineage = ParentLineage(
+        SimpleNamespace(
+            dir_path=Path(tempdir),
+            supervisor=supervisor,
+            model=SimpleNamespace(spike_times=np.arange(supervisor.clustering.n_spikes)),
+        )
+    )
+    supervisor.parent_lineage = lineage
+    try:
+        yield supervisor
+    finally:
+        lineage.close()
+
+
+def _accept_first_proposition(supervisor):
+    key = supervisor.merge_propositions.catalog.propositions[0].key
+    supervisor._activate_merge_proposition(supervisor.merge_propositions_view, key)
+    target = supervisor.merge().added[0]
+    supervisor.block()
+    assert supervisor.merge_propositions.catalog.status_for(key) is PropositionStatus.ACCEPTED
+    return key, target
+
+
+def test_recursive_restore_reaches_original_components_as_one_undoable_action(
+    lineage_supervisor,
+):
+    supervisor = lineage_supervisor
+    original = supervisor.clustering.spike_clusters.copy()
+    key, first = _accept_first_proposition(supervisor)
+    _select(supervisor, [first], [10])
+    nested = supervisor.merge().added[0]
+    supervisor.block()
+    _select(supervisor, [0], [2])
+    unrelated = supervisor.merge().added[0]
+    supervisor.block()
+    supervisor.label('group', 'mua', [unrelated])
+    supervisor.block()
+    _select(supervisor, [nested])
+    before = supervisor.clustering.spike_clusters.copy()
+    history_position = supervisor._global_history.current_position
+    review = supervisor.merge_propositions.catalog.reviews[key]
+
+    out = supervisor.restore_parents_recursive(nested)
+    supervisor.block()
+
+    assert set(out.parent_restore_origins.values()) == {30, 20, 10}
+    assert len(out.added) == 3
+    assert set(out.added).isdisjoint({30, 20, 10, first, nested})
+    for child, parent in out.parent_restore_origins.items():
+        ae(supervisor.clustering.spikes_per_cluster[child], np.flatnonzero(original == parent))
+        assert supervisor.get_cluster_info(child)['parent_origin'] == f'was {parent}'
+    assert supervisor._global_history.current_position == history_position + 1
+    assert supervisor.cluster_meta.get('group', unrelated) == 'mua'
+    assert (
+        supervisor.merge_propositions.catalog.status_for(key)
+        is PropositionStatus.ACCEPTED_RESTORED
+    )
+    assert supervisor.merge_propositions.catalog.reviews[key] == review
+    restored = supervisor.clustering.spike_clusters.copy()
+
+    supervisor.undo()
+    supervisor.block()
+    ae(supervisor.clustering.spike_clusters, before)
+    assert supervisor.cluster_meta.get('group', unrelated) == 'mua'
+    assert supervisor.merge_propositions.catalog.status_for(key) is PropositionStatus.ACCEPTED
+    supervisor.redo()
+    supervisor.block()
+    ae(supervisor.clustering.spike_clusters, restored)
+    assert supervisor.selected_merge == list(out.parent_restore_origins)
+    assert supervisor.cluster_meta.get('group', unrelated) == 'mua'
+    supervisor.toggle_merge_mode()
+    supervisor.block()
+    ae(supervisor.clustering.spike_clusters, restored)
+
+
+def test_ordinary_exact_remerge_recovers_green_through_undo_redo_and_repeated_restore(
+    lineage_supervisor,
+):
+    supervisor = lineage_supervisor
+    key, target = _accept_first_proposition(supervisor)
+    historical_review = supervisor.merge_propositions.catalog.review_mapping()
+    expected_parents = {30, 20}
+    for _ in range(2):
+        out = supervisor.restore_parents(target)
+        supervisor.block()
+        assert set(out.parent_restore_origins.values()) == expected_parents
+        expected_parents = set(out.added)
+        assert (
+            supervisor.merge_propositions.catalog.status_for(key)
+            is PropositionStatus.ACCEPTED_RESTORED
+        )
+        restored = supervisor.clustering.spike_clusters.copy()
+        # Exercise the real G action from the editable workspace.
+        supervisor.action_creator.edit_actions.get('merge').trigger()
+        supervisor.block()
+        target = supervisor.selected_clusters[0]
+        remerged = supervisor.clustering.spike_clusters.copy()
+        assert supervisor.merge_propositions.catalog.status_for(key) is PropositionStatus.ACCEPTED
+        assert supervisor.merge_propositions_view._model.row_by_id(0)['status'] == 'accepted'
+        assert supervisor.merge_propositions.catalog.review_mapping() == historical_review
+        supervisor.undo()
+        supervisor.block()
+        ae(supervisor.clustering.spike_clusters, restored)
+        assert (
+            supervisor.merge_propositions.catalog.status_for(key)
+            is PropositionStatus.ACCEPTED_RESTORED
+        )
+        supervisor.redo()
+        supervisor.block()
+        ae(supervisor.clustering.spike_clusters, remerged)
+        assert supervisor.merge_propositions.catalog.status_for(key) is PropositionStatus.ACCEPTED
+        assert supervisor.merge_propositions.catalog.review_mapping() == historical_review
+
+
+def test_failed_restore_discards_temporary_reassembly_cache(lineage_supervisor, monkeypatch):
+    supervisor = lineage_supervisor
+    key, target = _accept_first_proposition(supervisor)
+    supervisor.restore_parents(target)
+    supervisor.action_creator.edit_actions.get('merge').trigger()
+    supervisor.block()
+    target = supervisor.selected_clusters[0]
+    assert supervisor.merge_propositions.catalog.status_for(key) is PropositionStatus.ACCEPTED
+    assignments = supervisor.clustering.spike_clusters.copy()
+    selection = supervisor.selection.snapshot()
+    history = supervisor._global_history.current_position
+    reviews = supervisor.merge_propositions.catalog.review_mapping()
+    restore = supervisor._restore_parent_partition
+
+    def fail_after_refresh(*args, **kwargs):
+        restore(*args, **kwargs)
+        assert (
+            supervisor.merge_propositions.catalog.status_for(key)
+            is PropositionStatus.ACCEPTED_RESTORED
+        )
+        assert supervisor.parent_lineage._reassembly_cache[1] == {}
+        raise RuntimeError('injected failure after restoration refresh')
+
+    monkeypatch.setattr(supervisor, '_restore_parent_partition', fail_after_refresh)
+    with raises(RuntimeError, match='after restoration refresh'):
+        supervisor.restore_parents(target)
+    supervisor.block()
+    ae(supervisor.clustering.spike_clusters, assignments)
+    assert supervisor.selection.state == selection
+    assert supervisor._global_history.current_position == history
+    assert supervisor.merge_propositions.catalog.review_mapping() == reviews
+    assert supervisor.merge_propositions.catalog.status_for(key) is PropositionStatus.ACCEPTED
+    row_id = supervisor.merge_propositions_view._id_by_key[key]
+    row = supervisor.merge_propositions_view._model.row_by_id(row_id)
+    assert row['status'] == 'accepted'
+    assert (
+        supervisor.merge_propositions_view._foreground_color(row, 'proposition').name()
+        == '#86d16d'
+    )
+
+
+def test_partial_remerge_stays_white_then_complete_with_extra_becomes_modified_green(
+    lineage_supervisor,
+):
+    supervisor = lineage_supervisor
+    key, target = _accept_first_proposition(supervisor)
+    historical_review = supervisor.merge_propositions.catalog.review_mapping()
+    out = supervisor.restore_parents(target)
+    supervisor.block()
+    _, excluded = out.parent_restore_origins
+    supervisor.deselect_from_merge([excluded])
+    supervisor.add_to_merge([10])
+    supervisor.action_creator.edit_actions.get('merge').trigger()
+    supervisor.block()
+    partial = supervisor.selected_clusters[0]
+    assert excluded in supervisor.clustering.cluster_ids
+    assert (
+        supervisor.merge_propositions.catalog.status_for(key)
+        is PropositionStatus.ACCEPTED_RESTORED
+    )
+
+    _select(supervisor, [partial, excluded])
+    supervisor.toggle_merge_mode()
+    supervisor.action_creator.edit_actions.get('merge').trigger()
+    supervisor.block()
+    assert (
+        supervisor.merge_propositions.catalog.status_for(key)
+        is PropositionStatus.ACCEPTED_MODIFIED
+    )
+    assert supervisor.merge_propositions.catalog.review_mapping() == historical_review
+    supervisor.undo()
+    supervisor.block()
+    assert (
+        supervisor.merge_propositions.catalog.status_for(key)
+        is PropositionStatus.ACCEPTED_RESTORED
+    )
+    supervisor.redo()
+    supervisor.block()
+    assert (
+        supervisor.merge_propositions.catalog.status_for(key)
+        is PropositionStatus.ACCEPTED_MODIFIED
+    )
+    assert supervisor.merge_propositions.catalog.review_mapping() == historical_review
+
+
+def test_split_membership_revokes_reassembled_acceptance_even_with_origin_aliases(
+    lineage_supervisor,
+):
+    supervisor = lineage_supervisor
+    key, target = _accept_first_proposition(supervisor)
+    out = supervisor.restore_parents(target)
+    supervisor.block()
+    source_child = next(
+        child for child, parent in out.parent_restore_origins.items() if parent == 30
+    )
+    one_spike = supervisor.clustering.spikes_per_cluster[source_child][:1].copy()
+    supervisor.action_creator.edit_actions.get('merge').trigger()
+    supervisor.block()
+    assert supervisor.merge_propositions.catalog.status_for(key) is PropositionStatus.ACCEPTED
+    before_split = supervisor.clustering.spike_clusters.copy()
+    supervisor.split(one_spike)
+    supervisor.block()
+    assert (
+        supervisor.merge_propositions.catalog.status_for(key)
+        is PropositionStatus.ACCEPTED_RESTORED
+    )
+    supervisor.undo()
+    supervisor.block()
+    ae(supervisor.clustering.spike_clusters, before_split)
+    assert supervisor.merge_propositions.catalog.status_for(key) is PropositionStatus.ACCEPTED
+    supervisor.redo()
+    supervisor.block()
+    assert (
+        supervisor.merge_propositions.catalog.status_for(key)
+        is PropositionStatus.ACCEPTED_RESTORED
+    )
+
+
 def test_merge_proposition_review_cancel_restores_exact_entry(
     gui, cluster_ids, cluster_groups, cluster_labels, similarity, tempdir
 ):
@@ -1164,8 +1613,10 @@ def test_merge_proposition_navigation_shortcuts_and_text_focus(
     assert supervisor.merge_view.dock is merge_dock
     assert supervisor.selection.state.merge.proposition_id == first.key
 
-    supervisor.merge_propositions_view.filter_edit.setFocus()
-    qtbot.wait(1)
+    gui.activateWindow()
+    field = supervisor.merge_propositions_view.filter_edit
+    field.setFocus()
+    qtbot.waitUntil(field.hasFocus)
     supervisor.next_merge_proposition()
     assert supervisor.selection.state.merge.proposition_id == first.key
     assert third.key in supervisor.merge_propositions_view.actionable_keys()
@@ -1469,6 +1920,32 @@ def test_supervisor_close_releases_owned_event_callbacks(
     )
 
 
+def test_cancelled_close_preserves_merge_workspace_and_callbacks(supervisor):
+    _select(supervisor, [30], [20])
+    supervisor.toggle_merge_mode()
+    gui, merge_view = supervisor.gui, supervisor.merge_view
+    selection = supervisor.selection.state
+
+    @connect(event='close', sender=gui)
+    def cancel(sender):
+        return False
+
+    try:
+        gui.close()
+        assert not gui._closed
+        assert supervisor.gui is gui
+        assert supervisor.merge_view is merge_view
+        assert supervisor.selection.state == selection
+        assert supervisor._merge_close_callback is not None
+        supervisor.toggle_merge_mode()
+        supervisor.label('group', 'good', [30])
+        assert supervisor._is_dirty
+        supervisor.undo()
+        assert supervisor.cluster_meta.get('group', 30) != 'good'
+    finally:
+        unconnect(cancel)
+
+
 def test_saving_gui_state_cancels_transient_merge_selection(supervisor):
     _select(supervisor, [30], [20])
     entry = supervisor.selection.snapshot()
@@ -1601,7 +2078,7 @@ def test_supervisor_multi_cluster_reference_is_explicit_and_blue(supervisor):
 
     # The first Cluster View row is the explicit Similarity reference and owns
     # the blue positional color slot.
-    assert requested == [10]
+    assert requested == [10, 30]
     assert supervisor.selected == [10, 30, 20]
 
     def rgb(color):
@@ -2041,9 +2518,12 @@ def test_supervisor_skip_masked_navigation_and_selection(supervisor):
     supervisor.block()
     assert supervisor.selected_clusters == [10]
 
+    # The two lists have independent switches.
     supervisor.set_skip_masked_clusters(False)
     assert supervisor.cluster_view.skip_masked is False
-    assert supervisor.similarity_view.skip_masked is False
+    assert supervisor.similarity_view.skip_masked is True
+    assert supervisor.select_actions.get('skip_noise_and_mua').isChecked() is False
+    assert supervisor.select_actions.get('skip_noise_and_mua_in_similar').isChecked() is True
 
     _select(supervisor, [11])
     supervisor.select_actions.next_best()
@@ -2054,7 +2534,24 @@ def test_supervisor_skip_masked_navigation_and_selection(supervisor):
     supervisor.similarity_view.sort_by('id', 'asc')
     supervisor.select_actions.next()
     supervisor.block()
+    assert supervisor.selected_similar == [11]
+
+    supervisor.set_skip_masked_clusters(True)
+    supervisor.set_skip_masked_similar(False)
+    assert supervisor.cluster_view.skip_masked is True
+    assert supervisor.similarity_view.skip_masked is False
+    assert supervisor.select_actions.get('skip_noise_and_mua_in_similar').isChecked() is False
+
+    _select(supervisor, [30], [2])
+    supervisor.similarity_view.sort_by('id', 'asc')
+    supervisor.select_actions.next()
+    supervisor.block()
     assert supervisor.selected_similar == [10]
+
+    _select(supervisor, [11])
+    supervisor.select_actions.next_best()
+    supervisor.block()
+    assert supervisor.selected_clusters == [2]
 
 
 def test_supervisor_select_first_similar_obeys_skip_masked_policy(supervisor):
@@ -2067,7 +2564,13 @@ def test_supervisor_select_first_similar_obeys_skip_masked_policy(supervisor):
     supervisor.block()
     assert supervisor.selected_similar == [1, 2]
 
+    # Only the similar-list switch applies to N-similar selection.
     supervisor.set_skip_masked_clusters(False)
+    supervisor.select_actions.select_n_similar(2)
+    supervisor.block()
+    assert supervisor.selected_similar == [1, 2]
+
+    supervisor.set_skip_masked_similar(False)
     supervisor.select_actions.select_n_similar(2)
     supervisor.block()
     assert supervisor.selected_similar == [0, 1]
@@ -2177,15 +2680,32 @@ def test_supervisor_skip_masked_config_menu_and_state(gui, cluster_ids, similari
     action = supervisor.select_actions.get('skip_noise_and_mua')
     assert not action.isChecked()
 
+    # A session saved with the former single switch: it initializes both switches.
+    similar = supervisor.select_actions.get('skip_noise_and_mua_in_similar')
+    assert supervisor.skip_masked_similar is False
+    assert not similar.isChecked()
+
     action.trigger()
     supervisor.block()
     assert supervisor.skip_masked_clusters is True
     assert supervisor.cluster_view.skip_masked is True
-    assert supervisor.similarity_view.skip_masked is True
+    assert supervisor.similarity_view.skip_masked is False
     assert action.isChecked()
 
     supervisor._save_gui_state(gui)
     assert gui.state['skip_masked_clusters'] is True
+    assert gui.state['skip_masked_similar'] is False
+
+
+def test_supervisor_skip_masked_similar_is_remembered_separately(gui, cluster_ids, similarity):
+    gui.state['skip_masked_clusters'] = True
+    gui.state['skip_masked_similar'] = False
+    supervisor = Supervisor(np.repeat(cluster_ids, 2), similarity=similarity)
+    supervisor.attach(gui)
+    assert supervisor.cluster_view.skip_masked is True
+    assert supervisor.similarity_view.skip_masked is False
+    assert supervisor.select_actions.get('skip_noise_and_mua').isChecked()
+    assert not supervisor.select_actions.get('skip_noise_and_mua_in_similar').isChecked()
 
 
 def test_supervisor_skip_masked_constructor_and_invalid_state(gui, cluster_ids, similarity):
@@ -2922,3 +3442,311 @@ def test_never_settling_selection_observer_blocks_curation(supervisor):
     finally:
         unconnect(selected)
         view.debouncer.flush()
+
+
+def test_multi_suggestions_compare_union_then_accept_atomically(
+    gui,
+    cluster_ids,
+    cluster_groups,
+    cluster_labels,
+    similarity,
+    tempdir,
+):
+    supervisor = _proposition_supervisor(
+        gui,
+        cluster_ids,
+        cluster_groups,
+        cluster_labels,
+        similarity,
+        tempdir,
+    )
+    first, overlap, _ = supervisor.merge_propositions.catalog.propositions
+    keys = (first.key, overlap.key)
+    _select(supervisor, [11], [10])
+    original = supervisor.clustering.spike_clusters.copy()
+    view = supervisor.merge_propositions_view
+    supervisor._activate_merge_propositions(view, keys)
+    assert supervisor.selected == [30, 20, 10]
+    assert supervisor.selection.state.merge.proposition_ids == keys
+    assert view.selected_keys == keys
+    assert not supervisor.merge_propositions.catalog.reviews
+    np.testing.assert_array_equal(supervisor.clustering.spike_clusters, original)
+    workspace = supervisor.selection.snapshot()
+    supervisor._refresh_propositions()
+    assert view.selected_keys == keys
+    supervisor.reject_merge_proposition()
+    assert supervisor.selection.snapshot() == workspace
+    assert not supervisor.merge_propositions.catalog.reviews
+    merged = supervisor.merge().added[0]
+    for key in keys:
+        review = supervisor.merge_propositions.catalog.reviews[key]
+        assert review.result_unit_id == merged
+        assert review.applied_unit_ids == (30, 20, 10)
+    supervisor.undo()
+    supervisor.block()
+    np.testing.assert_array_equal(supervisor.clustering.spike_clusters, original)
+    assert not supervisor.merge_propositions.catalog.reviews
+    assert supervisor.selection.snapshot() == workspace
+    assert view.selected_keys == keys
+    supervisor.redo()
+    supervisor.block()
+    assert len(supervisor.merge_propositions.catalog.reviews) == 2
+    supervisor._activate_merge_propositions(view, ())
+    assert not supervisor.selection.state.is_merge_mode
+
+
+def test_multi_suggestion_cancel_restores_entry_and_rejects_stale(
+    gui,
+    cluster_ids,
+    cluster_groups,
+    cluster_labels,
+    similarity,
+    tempdir,
+):
+    supervisor = _proposition_supervisor(
+        gui,
+        cluster_ids,
+        cluster_groups,
+        cluster_labels,
+        similarity,
+        tempdir,
+    )
+    _select(supervisor, [11], [10])
+    entry = supervisor.selection.snapshot()
+    first, overlap, _ = supervisor.merge_propositions.catalog.propositions
+    view = supervisor.merge_propositions_view
+    supervisor._activate_merge_propositions(view, (first.key, overlap.key))
+    supervisor._activate_merge_propositions(view, ())
+    assert supervisor.selection.snapshot() == entry
+    assert not supervisor.merge_propositions.catalog.reviews
+    supervisor.merge_propositions.reject(overlap.key)
+    supervisor._activate_merge_propositions(view, (first.key, overlap.key))
+    assert supervisor.selection.snapshot() == entry
+    assert supervisor.merge_propositions.catalog.status_for(first.key) is PropositionStatus.PENDING
+
+
+def test_multi_suggestion_preflight_failure_does_not_change_assignments(
+    monkeypatch,
+    gui,
+    cluster_ids,
+    cluster_groups,
+    cluster_labels,
+    similarity,
+    tempdir,
+):
+    supervisor = _proposition_supervisor(
+        gui,
+        cluster_ids,
+        cluster_groups,
+        cluster_labels,
+        similarity,
+        tempdir,
+    )
+    keys = tuple(p.key for p in supervisor.merge_propositions.catalog.propositions[:2])
+    supervisor._activate_merge_propositions(supervisor.merge_propositions_view, keys)
+    original = supervisor.clustering.spike_clusters.copy()
+    snapshot = supervisor.selection.snapshot()
+
+    def fail(*args):
+        raise ValueError('review preflight failed')
+
+    monkeypatch.setattr(supervisor.merge_propositions, 'prepare_accept_many', fail)
+    with raises(ValueError, match='review preflight failed'):
+        supervisor.merge()
+    np.testing.assert_array_equal(supervisor.clustering.spike_clusters, original)
+    assert supervisor.selection.snapshot() == snapshot
+    assert not supervisor.merge_propositions.catalog.reviews
+
+
+def test_combined_similarity_numeric_table_and_merge_seeds(supervisor):
+    calls = []
+    pairs = {
+        10: [(10, 1), (30, 1), (20, 0.90041), (11, -0.10041), (999, 1)],
+        30: [(1, 0.90049), (20, 0.90040), (0, -0.10049), (2, float('nan'))],
+        20: [(2, 0.99), (1, 0.8)],
+    }
+
+    def provider(seed):
+        assert isinstance(seed, (int, np.integer))
+        calls.append(seed)
+        return pairs.get(seed, [])
+
+    supervisor.similarity = provider
+    view = supervisor.similarity_view
+    resets = []
+    view._model.modelReset.connect(lambda: resets.append(True))
+    _select(supervisor, [10, 30])
+    assert calls == [10, 30]
+    assert len(resets) == 1
+    assert view.get_ids() == [1, 20, 11, 0]
+    score_col = view.columns.index('similarity')
+    index = view._proxy.index(0, score_col)
+    assert view._proxy.data(index, Qt.DisplayRole) == '0.900'
+    assert view._proxy.data(index, Qt.EditRole) == 0.90049
+    closest_col = view.columns.index('closest_to')
+    assert view._model.headerData(closest_col, Qt.Horizontal) == 'Closest to'
+    assert view._model.row_by_id(1)['closest_to'] == 30
+    assert view._model.row_by_id(20)['closest_to'] == 10
+    widths = [view.table_view.columnWidth(i) for i in range(len(view.columns))]
+    view.sort_by('closest_to', 'asc')
+    view.filter('similarity > 0')
+    supervisor.n_similar_clusters_to_select = 1
+    expected = view.get_navigable_ids()[0]
+    supervisor.select_first_similar()
+    supervisor.block()
+    assert supervisor.selected_similar == [expected]
+    assert calls == [10, 30]  # Exploratory rows never seed discovery.
+    supervisor.toggle_merge_mode()
+    assert set(calls[2:]) == {10, 30, expected}
+    assert view.get_current_sort() == ['closest_to', 'asc']
+    assert view._filter_text == 'similarity > 0'
+    assert [view.table_view.columnWidth(i) for i in range(len(view.columns))] == widths
+    before = list(view._model._rows)
+    calls.clear()
+    supervisor.reorder_merge((30,), 0)
+    assert calls == []
+    assert view._model._rows == before
+    supervisor.remove_from_merge(expected)
+    assert set(calls) == {10, 30}
+    assert view._model.row_by_id(expected) is not None
+
+
+def test_combined_similarity_first_scalar_responder_wins(qtbot, gui):
+    view = SimilarityView(gui, sort=('similarity', 'desc'))
+    _wait_until_table_ready(qtbot, view)
+
+    def first(sender, seed):
+        if seed == 99:
+            return []
+        return [{'id': 8, 'similarity': 0.5}, {'id': seed, 'similarity': 1}]
+
+    def second(sender, seed):
+        return [{'id': 9, 'similarity': 1}]
+
+    connect(first, event='request_similar_clusters', sender=view)
+    connect(second, event='request_similar_clusters', sender=view)
+    try:
+        view.reset([20, 10], reference_id=20)
+        assert view.get_ids() == [8]
+        assert view._model.row_by_id(8)['closest_to'] == 10
+        view.reset([10, 20], reference_id=20)
+        assert view._model.row_by_id(8)['closest_to'] == 10
+        view.reset([99])
+        assert view.get_ids() == []
+    finally:
+        unconnect(first, second)
+
+
+def test_singleton_similarity_preserves_scalar_plugin_ranking(supervisor):
+    supervisor.similarity = lambda seed: [(20, -0.5), (1, 0.90041), (11, 0.90049), (20, 1)]
+    assignments = supervisor.clustering.spike_clusters.copy()
+    _select(supervisor, [10])
+    view = supervisor.similarity_view
+    assert view.get_ids() == [20, 1, 11]
+    assert view._model.row_by_id(20)['similarity'] == -0.5
+    assert view._model.row_by_id(20)['closest_to'] == 10
+    view.sort_by('id', 'asc')
+    assert view.get_ids() == [1, 11, 20]
+    view.sort_by('similarity', 'desc')
+    assert view.get_ids() == [20, 1, 11]
+    np.testing.assert_array_equal(supervisor.clustering.spike_clusters, assignments)
+
+
+def test_original_restore_nested_identity_metadata_and_one_undo(lineage_supervisor):
+    supervisor = lineage_supervisor
+    before = supervisor.clustering.spike_clusters.copy()
+    supervisor.label('group', 'good', [10])
+    supervisor.label('notes', 'keep me', [20])
+    supervisor.block()
+    first = supervisor.merge([10, 20]).added[0]
+    supervisor.block()
+    target = supervisor.merge([first, 30]).added[0]
+    supervisor.block()
+    _select(supervisor, [target])
+    out = supervisor.restore_original_parents(target)
+    supervisor.block()
+    assert set(out.added) == {10, 20, 30}
+    ae(supervisor.clustering.spike_clusters, before)
+    assert supervisor.cluster_meta.get('group', 10) == 'good'
+    assert supervisor.cluster_meta.get('notes', 20) == 'keep me'
+    assert not any(u in supervisor.parent_origins for u in (10, 20, 30))
+    supervisor.undo()
+    supervisor.block()
+    assert target in supervisor.clustering.cluster_ids
+    assert not ({10, 20, 30} & set(supervisor.clustering.cluster_ids))
+    supervisor.redo()
+    supervisor.block()
+    ae(supervisor.clustering.spike_clusters, before)
+    assert supervisor.cluster_meta.get('group', 10) == 'good'
+    assert supervisor.cluster_meta.get('notes', 20) == 'keep me'
+
+
+def test_original_restore_preserves_slay_decision_and_live_scope(lineage_supervisor):
+    supervisor = lineage_supervisor
+    key, accepted = _accept_first_proposition(supervisor)
+    review = supervisor.merge_propositions.catalog.reviews[key]
+    nested = supervisor.merge([accepted, 10]).added[0]
+    supervisor.block()
+    out = supervisor.restore_original_parents(nested)
+    supervisor.block()
+    assert set(out.added) == {30, 20, 10}
+    assert supervisor.merge_propositions.catalog.reviews[key] == review
+    assert (
+        supervisor.merge_propositions.catalog.status_for(key)
+        is PropositionStatus.ACCEPTED_RESTORED
+    )
+    supervisor.undo()
+    supervisor.block()
+    supervisor.redo()
+    supervisor.block()
+    assert supervisor.merge_propositions.catalog.reviews[key] == review
+    assert (
+        supervisor.merge_propositions.catalog.status_for(key)
+        is PropositionStatus.ACCEPTED_RESTORED
+    )
+
+
+def test_supervisor_label_column_is_sortable_and_follows_the_group(supervisor):
+    assert supervisor.label_column == 'label'
+    for view in (supervisor.cluster_view, supervisor.similarity_view):
+        assert 'label' in view.columns
+    labels = {row['id']: row['label'] for row in supervisor.cluster_view.iter_rows()}
+    assert labels[0] == 'noise' and labels[1] == 'good' and labels[10] == 'mua'
+    assert labels[2] == 'unsorted'
+
+    supervisor.cluster_view.sort_by('label', 'asc')
+    order = supervisor.cluster_view.get_ids()
+    ranks = [{'good': 0, 'mua': 1, 'noise': 2, 'unsorted': 3}[labels[i]] for i in order]
+    assert ranks == sorted(ranks)
+
+    supervisor.cluster_view.filter("label == 'unsorted'")
+    assert set(supervisor.cluster_view.get_ids()) == {
+        i for i, v in labels.items() if v == 'unsorted'
+    }
+    supervisor.cluster_view.filter('')
+
+    supervisor.move('good', [2])
+    supervisor.block()
+    assert supervisor.cluster_view.get(2)['label'] == 'good'
+    assert supervisor.cluster_view.get(2)['group'] == 'good'  # row colours keep their source
+    supervisor.undo()
+    supervisor.block()
+    assert supervisor.cluster_view.get(2)['label'] == 'unsorted'
+
+    supervisor.select([10, 11])
+    supervisor.block()
+    supervisor.toggle_merge_mode()
+    assert 'label' in supervisor.merge_view.columns
+
+
+def test_supervisor_label_column_keeps_a_producer_label_field(gui, cluster_ids, similarity):
+    supervisor = Supervisor(
+        np.repeat(cluster_ids, 2),
+        cluster_groups={1: 'good'},
+        cluster_labels={'label': {1: 'pyramidal'}},
+        similarity=similarity,
+    )
+    supervisor.attach(gui)
+    assert supervisor.label_column == 'curation_label'
+    row = supervisor.cluster_view.get(1)
+    assert row['label'] == 'pyramidal' and row['curation_label'] == 'good'

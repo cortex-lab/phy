@@ -118,6 +118,7 @@ phy: interactive visualization and manual spike sorting of large-scale ephys dat
 * [phy.apps.capture_exceptions](#phyappscapture_exceptions)
 * [phy.apps.exceptionHandler](#phyappsexceptionhandler)
 * [phy.apps.BaseController](#phyappsbasecontroller)
+* [phy.apps.CancelledError](#phyappscancellederror)
 * [phy.apps.FeatureMixin](#phyappsfeaturemixin)
 * [phy.apps.Path](#phyappspath)
 * [phy.apps.QtDialogLogger](#phyappsqtdialoglogger)
@@ -1167,6 +1168,8 @@ A Qt main window containing docking widgets. This class derives from `QMainWindo
 **Events**
 
 close(gui)
+close_accepted(gui)  # Capture state after all vetoes, before state.save().
+closed(gui)  # Emitted only after closure is accepted.
 show(gui)
 close_view(view, gui)
 
@@ -1198,6 +1201,15 @@ Add a dock widget to the main window.
 
 * `persistent : boolean`
     Whether closing the dock should hide it without removing the view.
+
+---
+
+#### GUI.changeEvent
+
+
+**`GUI.changeEvent(self, e)`**
+
+changeEvent(self, a0: Optional[QEvent])
 
 ---
 
@@ -1289,6 +1301,15 @@ Lock the status bar.
 **`GUI.remove_menu(self, name)`**
 
 Remove a menu.
+
+---
+
+#### GUI.resizeEvent
+
+
+**`GUI.resizeEvent(self, e)`**
+
+resizeEvent(self, a0: Optional[QResizeEvent])
 
 ---
 
@@ -1902,6 +1923,15 @@ eventFilter(self, a0: Optional[QObject], a1: Optional[QEvent]) -> bool
 **`Table.is_ready(self)`**
 
 
+
+---
+
+#### Table.iter_rows
+
+
+**`Table.iter_rows(self)`**
+
+Iterate over read-only copies of all rows, including filtered-out ones.
 
 ---
 
@@ -6915,6 +6945,15 @@ eventFilter(self, a0: Optional[QObject], a1: Optional[QEvent]) -> bool
 
 ---
 
+#### ClusterView.iter_rows
+
+
+**`ClusterView.iter_rows(self)`**
+
+Iterate over read-only copies of all rows, including filtered-out ones.
+
+---
+
 #### ClusterView.last
 
 
@@ -7205,6 +7244,18 @@ is logically much simpler, and faster to execute.
 
 ---
 
+#### Clustering.membership_snapshot
+
+
+**`Clustering.membership_snapshot(self, cluster_ids)`**
+
+Read-only views of current per-unit original row IDs.
+
+Supported clustering operations replace these arrays, including undo;
+retained snapshots therefore remain valid after subsequent edits.
+
+---
+
 #### Clustering.merge
 
 
@@ -7266,6 +7317,20 @@ Redo the last cluster assignment operation.
 Reset the clustering to the original clustering.
 
 All changes are lost.
+
+---
+
+#### Clustering.restore_partition
+
+
+**`Clustering.restore_partition(self, target, groups, *, new_cluster_ids=None, historical_metadata=None)`**
+
+Restore an exact whole-unit partition as one undoable action.
+
+``groups`` maps historical parent IDs to sorted spike rows. The default
+allocates fresh IDs. A validated identity planner may supply historical
+metadata and explicit inactive IDs to revive certified memberships.
+Validation and assignment touch only this unit's rows.
 
 ---
 
@@ -9867,6 +9932,15 @@ eventFilter(self, a0: Optional[QObject], a1: Optional[QEvent]) -> bool
 
 ---
 
+#### SimilarityView.iter_rows
+
+
+**`SimilarityView.iter_rows(self)`**
+
+Iterate over read-only copies of all rows, including filtered-out ones.
+
+---
+
 #### SimilarityView.last
 
 
@@ -10114,8 +10188,19 @@ Component that brings manual clustering facilities to a GUI:
     Number of rows selected by the select-first-similar action. The default is 15.
 
 * `skip_masked_clusters : bool`
-    Whether automatic navigation and similar-cluster selection skip noise and MUA
-    clusters. The default is True.
+    Whether automatic navigation in the cluster view skips noise and MUA clusters.
+    The default is True.
+
+* `skip_masked_similar : bool, optional`
+    Whether navigation and N-similar selection in the similarity view skip noise and
+    MUA clusters. Defaults to `skip_masked_clusters`.
+
+* `clustering_factory : callable, optional`
+    Construct the clustering model. Defaults to Clustering; bounded curation
+    supplies a guarded implementation with the same constructor interface.
+
+* `cluster_meta_factory : callable, optional`
+    Construct metadata from groups and labels. Defaults to create_cluster_meta.
 
 **Events**
 
@@ -10179,6 +10264,15 @@ Only used in the automated testing suite.
 **`Supervisor.deselect_from_merge(self, cluster_ids, callback=None)`**
 
 Remove staged clusters entirely from the active Merge selection.
+
+---
+
+#### Supervisor.earlier_parent_partitions
+
+
+**`Supervisor.earlier_parent_partitions(self, target, *, max_bytes=67108864)`**
+
+Exact bounded choices from ordinary, complete recorded row partitions.
 
 ---
 
@@ -10380,6 +10474,45 @@ Reset the wizard.
 
 ---
 
+#### Supervisor.restore_earlier_parents
+
+
+**`Supervisor.restore_earlier_parents(self, target, origin_node, **kwargs)`**
+
+Apply an explicit exact earlier partition without changing normal parents.
+
+---
+
+#### Supervisor.restore_original_parents
+
+
+**`Supervisor.restore_original_parents(self, target=None)`**
+
+Restore all certified original components in one undoable Merge workspace.
+
+---
+
+#### Supervisor.restore_parents
+
+
+**`Supervisor.restore_parents(self, target=None, *, groups=None, colors=None, new_cluster_ids=None, recursive=False)`**
+
+Restore immediate recorded merge components as real units in the Merge workspace.
+
+This is a new curation action; unrelated later edits are preserved.
+Explicit groups and IDs support validated bounded semantic commands.
+
+---
+
+#### Supervisor.restore_parents_recursive
+
+
+**`Supervisor.restore_parents_recursive(self, target=None, **kwargs)`**
+
+Explicitly flatten the recorded ancestry in one undoable action.
+
+---
+
 #### Supervisor.save
 
 
@@ -10425,7 +10558,17 @@ Select the preceding batch of eligible similar clusters in visible order.
 
 **`Supervisor.set_skip_masked_clusters(self, skip_masked, callback=None)`**
 
-Set whether automatic navigation and selection skip noise and MUA clusters.
+Set whether navigation in the cluster view skips noise and MUA clusters.
+
+---
+
+#### Supervisor.set_skip_masked_similar
+
+
+**`Supervisor.set_skip_masked_similar(self, skip_masked, callback=None)`**
+
+Set whether navigation and N-similar selection in the similarity view skip
+noise and MUA clusters.
 
 ---
 
@@ -12782,6 +12925,12 @@ peak channel.
 
 ---
 
+### phy.apps.CancelledError
+
+The Future was cancelled.
+
+---
+
 ### phy.apps.FeatureMixin
 
 
@@ -13249,6 +13398,15 @@ Create a trace view.
 
 ---
 
+#### TemplateController.create_unit_stability_view
+
+
+**`TemplateController.create_unit_stability_view(self)`**
+
+Optionally inspect selected-unit activity over the loaded recording.
+
+---
+
 #### TemplateController.create_waveform_view
 
 
@@ -13511,6 +13669,15 @@ peak channel.
 **`TemplateController.template_similarity(self, cluster_id)`**
 
 Return the list of similar clusters to a given cluster.
+
+---
+
+#### TemplateController.template_similarity_scores
+
+
+**`TemplateController.template_similarity_scores(self, cluster_id, candidates)`**
+
+Rescore a bounded candidate union using the current bounded evidence.
 
 ---
 

@@ -1,0 +1,424 @@
+{
+  "package": "/tmp/phy-followup-prepared-of8tvwox/bounded",
+  "units": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    32,
+    33,
+    34
+  ],
+  "grid": {
+    "version": 1,
+    "grid": "centered-outward-ties",
+    "sample_rate": 30000.0,
+    "bin_size": 0.0002,
+    "window_size": 0.1
+  },
+  "cold_catalog_seconds": 1.146204803022556,
+  "reads": {
+    "spike_inputs": 0,
+    "catalog": 0,
+    "records": 1088
+  },
+  "retained_bytes": {
+    "catalog": 46412062,
+    "evidence": 2552320,
+    "derived": 0
+  },
+  "trials": [
+    {
+      "trial": 0,
+      "dedup": false,
+      "auto": false,
+      "cross": false,
+      "seconds": 0.15806692594196647,
+      "arrivals": [
+        {
+          "seconds": 0.09332089696545154,
+          "cells": 528
+        }
+      ],
+      "sha256": "0aecc6be8e18e4a6e5c9e039b9f6fee69fe48d09f19d2019973d735149477583"
+    },
+    {
+      "trial": 0,
+      "dedup": false,
+      "auto": true,
+      "cross": false,
+      "seconds": 0.03718161804135889,
+      "arrivals": [
+        {
+          "seconds": 0.03649927896913141,
+          "cells": 528
+        }
+      ],
+      "sha256": "b6926f03cd809d8728b58f49b9b9b8bbc8a62230d06e8a19755e1853aa921aad"
+    },
+    {
+      "trial": 0,
+      "dedup": false,
+      "auto": false,
+      "cross": true,
+      "seconds": 0.04627575702033937,
+      "arrivals": [
+        {
+          "seconds": 0.04556174494791776,
+          "cells": 528
+        }
+      ],
+      "sha256": "d6f168ee77314ed543bfa401a3ced7e6569dc6a28da7d66fd15c8429022f83d0"
+    },
+    {
+      "trial": 0,
+      "dedup": false,
+      "auto": true,
+      "cross": true,
+      "seconds": 0.046767460997216403,
+      "arrivals": [
+        {
+          "seconds": 0.04598263592924923,
+          "cells": 528
+        }
+      ],
+      "sha256": "a08ba507b53629b193d344363ca534c7ae29560a456466f33d760de9600a6665"
+    },
+    {
+      "trial": 0,
+      "dedup": true,
+      "auto": false,
+      "cross": false,
+      "seconds": 0.04580134397838265,
+      "arrivals": [
+        {
+          "seconds": 0.03702029795385897,
+          "cells": 528
+        }
+      ],
+      "sha256": "d291cda608b36771aa18c748fa867ed4217cd1573bfb1a9865caf367f5416ac9"
+    },
+    {
+      "trial": 0,
+      "dedup": true,
+      "auto": true,
+      "cross": false,
+      "seconds": 0.03610535291954875,
+      "arrivals": [
+        {
+          "seconds": 0.035370913916267455,
+          "cells": 528
+        }
+      ],
+      "sha256": "d291cda608b36771aa18c748fa867ed4217cd1573bfb1a9865caf367f5416ac9"
+    },
+    {
+      "trial": 0,
+      "dedup": true,
+      "auto": false,
+      "cross": true,
+      "seconds": 0.04602672706823796,
+      "arrivals": [
+        {
+          "seconds": 0.04528082301840186,
+          "cells": 528
+        }
+      ],
+      "sha256": "ab4842c2ba526e3d3f076f7ac0ccd5e52d7e9e39cba513e0214fbef0e6f61f1f"
+    },
+    {
+      "trial": 0,
+      "dedup": true,
+      "auto": true,
+      "cross": true,
+      "seconds": 0.04645414499100298,
+      "arrivals": [
+        {
+          "seconds": 0.045637771021574736,
+          "cells": 528
+        }
+      ],
+      "sha256": "ab4842c2ba526e3d3f076f7ac0ccd5e52d7e9e39cba513e0214fbef0e6f61f1f"
+    },
+    {
+      "trial": 1,
+      "dedup": false,
+      "auto": false,
+      "cross": false,
+      "seconds": 0.035987348994240165,
+      "arrivals": [
+        {
+          "seconds": 0.0351926339790225,
+          "cells": 528
+        }
+      ],
+      "sha256": "0aecc6be8e18e4a6e5c9e039b9f6fee69fe48d09f19d2019973d735149477583"
+    },
+    {
+      "trial": 1,
+      "dedup": false,
+      "auto": true,
+      "cross": false,
+      "seconds": 0.03695507999509573,
+      "arrivals": [
+        {
+          "seconds": 0.03622350702062249,
+          "cells": 528
+        }
+      ],
+      "sha256": "b6926f03cd809d8728b58f49b9b9b8bbc8a62230d06e8a19755e1853aa921aad"
+    },
+    {
+      "trial": 1,
+      "dedup": false,
+      "auto": false,
+      "cross": true,
+      "seconds": 0.04587830801028758,
+      "arrivals": [
+        {
+          "seconds": 0.045138158020563424,
+          "cells": 528
+        }
+      ],
+      "sha256": "d6f168ee77314ed543bfa401a3ced7e6569dc6a28da7d66fd15c8429022f83d0"
+    },
+    {
+      "trial": 1,
+      "dedup": false,
+      "auto": true,
+      "cross": true,
+      "seconds": 0.046451947069726884,
+      "arrivals": [
+        {
+          "seconds": 0.045652822009287775,
+          "cells": 528
+        }
+      ],
+      "sha256": "a08ba507b53629b193d344363ca534c7ae29560a456466f33d760de9600a6665"
+    },
+    {
+      "trial": 1,
+      "dedup": true,
+      "auto": false,
+      "cross": false,
+      "seconds": 0.03602399199735373,
+      "arrivals": [
+        {
+          "seconds": 0.035217611002735794,
+          "cells": 528
+        }
+      ],
+      "sha256": "d291cda608b36771aa18c748fa867ed4217cd1573bfb1a9865caf367f5416ac9"
+    },
+    {
+      "trial": 1,
+      "dedup": true,
+      "auto": true,
+      "cross": false,
+      "seconds": 0.03604963794350624,
+      "arrivals": [
+        {
+          "seconds": 0.03531675902195275,
+          "cells": 528
+        }
+      ],
+      "sha256": "d291cda608b36771aa18c748fa867ed4217cd1573bfb1a9865caf367f5416ac9"
+    },
+    {
+      "trial": 1,
+      "dedup": true,
+      "auto": false,
+      "cross": true,
+      "seconds": 0.04582923790439963,
+      "arrivals": [
+        {
+          "seconds": 0.04510062700137496,
+          "cells": 528
+        }
+      ],
+      "sha256": "ab4842c2ba526e3d3f076f7ac0ccd5e52d7e9e39cba513e0214fbef0e6f61f1f"
+    },
+    {
+      "trial": 1,
+      "dedup": true,
+      "auto": true,
+      "cross": true,
+      "seconds": 0.04627358901780099,
+      "arrivals": [
+        {
+          "seconds": 0.04547731694765389,
+          "cells": 528
+        }
+      ],
+      "sha256": "ab4842c2ba526e3d3f076f7ac0ccd5e52d7e9e39cba513e0214fbef0e6f61f1f"
+    },
+    {
+      "trial": 2,
+      "dedup": false,
+      "auto": false,
+      "cross": false,
+      "seconds": 0.03610159200616181,
+      "arrivals": [
+        {
+          "seconds": 0.03530703589785844,
+          "cells": 528
+        }
+      ],
+      "sha256": "0aecc6be8e18e4a6e5c9e039b9f6fee69fe48d09f19d2019973d735149477583"
+    },
+    {
+      "trial": 2,
+      "dedup": false,
+      "auto": true,
+      "cross": false,
+      "seconds": 0.03698863601312041,
+      "arrivals": [
+        {
+          "seconds": 0.03625507594551891,
+          "cells": 528
+        }
+      ],
+      "sha256": "b6926f03cd809d8728b58f49b9b9b8bbc8a62230d06e8a19755e1853aa921aad"
+    },
+    {
+      "trial": 2,
+      "dedup": false,
+      "auto": false,
+      "cross": true,
+      "seconds": 0.0460714059881866,
+      "arrivals": [
+        {
+          "seconds": 0.045322392019443214,
+          "cells": 528
+        }
+      ],
+      "sha256": "d6f168ee77314ed543bfa401a3ced7e6569dc6a28da7d66fd15c8429022f83d0"
+    },
+    {
+      "trial": 2,
+      "dedup": false,
+      "auto": true,
+      "cross": true,
+      "seconds": 0.046465486055240035,
+      "arrivals": [
+        {
+          "seconds": 0.04566588904708624,
+          "cells": 528
+        }
+      ],
+      "sha256": "a08ba507b53629b193d344363ca534c7ae29560a456466f33d760de9600a6665"
+    },
+    {
+      "trial": 2,
+      "dedup": true,
+      "auto": false,
+      "cross": false,
+      "seconds": 0.036113162990659475,
+      "arrivals": [
+        {
+          "seconds": 0.035305920988321304,
+          "cells": 528
+        }
+      ],
+      "sha256": "d291cda608b36771aa18c748fa867ed4217cd1573bfb1a9865caf367f5416ac9"
+    },
+    {
+      "trial": 2,
+      "dedup": true,
+      "auto": true,
+      "cross": false,
+      "seconds": 0.03613244695588946,
+      "arrivals": [
+        {
+          "seconds": 0.035402567009441555,
+          "cells": 528
+        }
+      ],
+      "sha256": "d291cda608b36771aa18c748fa867ed4217cd1573bfb1a9865caf367f5416ac9"
+    },
+    {
+      "trial": 2,
+      "dedup": true,
+      "auto": false,
+      "cross": true,
+      "seconds": 0.04636741301510483,
+      "arrivals": [
+        {
+          "seconds": 0.045614112983457744,
+          "cells": 528
+        }
+      ],
+      "sha256": "ab4842c2ba526e3d3f076f7ac0ccd5e52d7e9e39cba513e0214fbef0e6f61f1f"
+    },
+    {
+      "trial": 2,
+      "dedup": true,
+      "auto": true,
+      "cross": true,
+      "seconds": 0.046098842984065413,
+      "arrivals": [
+        {
+          "seconds": 0.04530627699568868,
+          "cells": 528
+        }
+      ],
+      "sha256": "ab4842c2ba526e3d3f076f7ac0ccd5e52d7e9e39cba513e0214fbef0e6f61f1f"
+    }
+  ],
+  "code_sha256": {
+    "phy/apps/large_recording/correlogram_engine.py": "e9de42b254bcdbb6b9529468fe5dcffb0647cc4da528269380028030f8baded6",
+    "phy/apps/large_recording/correlogram_evidence.py": "c5a95a4e8c953db77cbe35c6bfb42fea6e6189361cbf291859daab2369eb07f9",
+    "phy/apps/large_recording/correlogram_graph.py": "d1ee39716767c6b7212098728cec247119f589461827f2225198aac6b8e016de",
+    "phy/apps/large_recording/correlogram_projection.py": "7349b28a17fc2d190cc8b5d93d284766f8a1e46446569c90e854ec0c8bd3f920",
+    "phy/apps/large_recording/correlogram_service.py": "529dd8eab52fb5cb294b2d67f05ea32cc1fd6fbd5fc6e5a5bef01387968ed5bf",
+    "phy/apps/large_recording/correlogram_session_cache.py": "a798dd9cbcd934736ce86c6ee181913a925fe243b0de80300b3268e07644f823",
+    "phy/apps/large_recording/correlogram_store.py": "f23b3e33818bbd96828dfa9a02922f8c89d0f2ba61b2eeb5b83c8678e88ed8ee",
+    "phy/apps/large_recording/correlograms.py": "b0c43a4cd7208ac0ac24ccf02af1250810fd54d388567a9d12f34a90ae65a6cd",
+    "tools/benchmark_correlogram_queries.py": "25b0a0a7a09c0c7000aa7374114c8b2b5f8fedbac6d5f76393e7316f53b01fe4",
+    "phy/apps/large_recording/views.py": "88fbc5b11f1cbcab57c63666bba1ded0de826ff8e12a23881e6a84a094ad503d",
+    "phy/plot/visuals.py": "b0484f3bfc2265f5d4620656675a37896fadb3dbc098e51bd6b4fe8d07d685f8"
+  },
+  "scope": "32 covered units / 528 cells; worker queries; optional GUI measured separately; warm OS cache",
+  "render": {
+    "seconds": [
+      0.48315765301231295,
+      0.26005827996414155,
+      0.260508632985875,
+      0.24560582404956222,
+      0.2463878650451079,
+      0.2519880150211975
+    ],
+    "scope": "plot + Qt event processing + framebuffer readback; six complete 32x32 redraws; first is cold"
+  },
+  "pins_unchanged": true,
+  "injected_view_baseline": {
+    "revision": "44fc19dd",
+    "sha256": "2f46f8814d38e5e7b997cf219f9533cba7982ce20d7a574c09192b48d34f3abf",
+    "scope": "Only the view module is replaced; engine and benchmark source use the final implementation."
+  }
+}

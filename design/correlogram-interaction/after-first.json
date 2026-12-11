@@ -1,0 +1,302 @@
+{
+  "scope": "Warm real service, QTest key delivery to actually focused native canvas; endpoint frameSwapped with latest exact displayed data; Mesa/Xvfb, not physical monitor latency. Disposable package copy; source inputs forbidden.",
+  "cases": [
+    {
+      "units": [
+        0,
+        5,
+        7,
+        8,
+        10,
+        13,
+        14,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25
+      ],
+      "trials": [
+        {
+          "auto": true,
+          "cross": false,
+          "seconds": 0.17017779406160116,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": true,
+          "cross": true,
+          "seconds": 0.16045938502065837,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": false,
+          "cross": true,
+          "seconds": 0.1567789390683174,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": false,
+          "cross": false,
+          "seconds": 0.1550090879900381,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": true,
+          "cross": false,
+          "seconds": 0.15984679793473333,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": true,
+          "cross": true,
+          "seconds": 0.16720314300619066,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": false,
+          "cross": true,
+          "seconds": 0.15263606701046228,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": false,
+          "cross": false,
+          "seconds": 0.14667980198282748,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": true,
+          "cross": false,
+          "seconds": 0.15008095698431134,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": true,
+          "cross": true,
+          "seconds": 0.16160935105290264,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": false,
+          "cross": true,
+          "seconds": 0.15856478293426335,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": false,
+          "cross": false,
+          "seconds": 0.15833894594106823,
+          "plots_to_frame": 2
+        }
+      ],
+      "pixel_sha256": "c3226e0c2d4a49b9b80754bff42cb492cf8df48ee70eb173772ac87eb7841ea3",
+      "frame_size": [
+        1280,
+        806
+      ],
+      "truth_sha256": {
+        "(False, False)": "100f022b161a79de625f5d4a40022bb179b9802032ba5aa79eb1cd5226464b68",
+        "(True, False)": "3f55310c0b060021f1ed9668b7e85f87539b1019acab7c97fd45f6f21a54666d",
+        "(True, True)": "2ec0a95345676e55210064fd06b1831790b2f14a9444b427e6bf9750af601d03",
+        "(False, True)": "4487bf72138d4f343c1d28ecb0f55ac096ce301bc9f49226bf670e1f3c1c2eb1"
+      },
+      "plot_seconds": 0.044212453067302704
+    },
+    {
+      "units": [
+        0,
+        5,
+        7,
+        8,
+        10,
+        13,
+        14,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        30,
+        34,
+        37,
+        38,
+        39,
+        40,
+        42,
+        44,
+        46,
+        48,
+        49,
+        50,
+        53
+      ],
+      "trials": [
+        {
+          "auto": true,
+          "cross": false,
+          "seconds": 0.5177492970833555,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": true,
+          "cross": true,
+          "seconds": 0.5380772720091045,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": false,
+          "cross": true,
+          "seconds": 0.544496888993308,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": false,
+          "cross": false,
+          "seconds": 0.5051345210522413,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": true,
+          "cross": false,
+          "seconds": 0.5148309560026973,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": true,
+          "cross": true,
+          "seconds": 0.529009105055593,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": false,
+          "cross": true,
+          "seconds": 0.5311212959932163,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": false,
+          "cross": false,
+          "seconds": 0.5159255999606103,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": true,
+          "cross": false,
+          "seconds": 0.5410831189947203,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": true,
+          "cross": true,
+          "seconds": 0.542326403898187,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": false,
+          "cross": true,
+          "seconds": 0.5294976599980146,
+          "plots_to_frame": 2
+        },
+        {
+          "auto": false,
+          "cross": false,
+          "seconds": 0.5021432279609144,
+          "plots_to_frame": 2
+        }
+      ],
+      "pixel_sha256": "14208de7ce9452bdee7ceaf0fab2846d2ebb7e5617e17ea58766fdd17ab6a92c",
+      "frame_size": [
+        1280,
+        806
+      ],
+      "truth_sha256": {
+        "(False, False)": "5380528381fe7471cd716133b37bd230ceec4f964ad0c9fc04e82de15b9c3619",
+        "(True, False)": "c89e16f3d94cd198a316bdcf5ef4ec412fa95d87717ed65ba5da20f8c5011924",
+        "(True, True)": "7cade1bf62ca6542fa6aa6a107369fb6f9a03722f73e338c410737b428bfb708",
+        "(False, True)": "ae21608c01b5b9a182dc9952da653a8dd47d03c832417931e0a6610f25644422"
+      },
+      "plot_seconds": 0.1581134059233591
+    }
+  ],
+  "code_sha256": {
+    "phy/apps/large_recording/views.py": "92d867ad1ac8ae109bdf6f1008d9e0d5b2ab5b5b62d0b312adc1f03bdd63c37d",
+    "phy/apps/large_recording/correlogram_service.py": "45d9c836b875ffbdeb69498821256e7fe8f2a9da80e3a4761b48b2cc1ad2e581"
+  },
+  "stress": {
+    "cycles": 12,
+    "key_toggles": 48,
+    "merges": 12,
+    "splits": 12,
+    "restores": 24,
+    "verified_final_memberships": true,
+    "verified_final_counts": "100f022b161a79de625f5d4a40022bb179b9802032ba5aa79eb1cd5226464b68",
+    "max_job_queue_observed": 0,
+    "max_delivery_lanes_observed": 0,
+    "memory_after_cycle_bytes": [
+      {
+        "Rss": 920027136,
+        "Pss": 878251008
+      },
+      {
+        "Rss": 938692608,
+        "Pss": 896913408
+      },
+      {
+        "Rss": 938692608,
+        "Pss": 896913408
+      },
+      {
+        "Rss": 938692608,
+        "Pss": 896913408
+      },
+      {
+        "Rss": 938692608,
+        "Pss": 896913408
+      },
+      {
+        "Rss": 938692608,
+        "Pss": 896913408
+      },
+      {
+        "Rss": 938692608,
+        "Pss": 896913408
+      },
+      {
+        "Rss": 938692608,
+        "Pss": 896913408
+      },
+      {
+        "Rss": 938692608,
+        "Pss": 896912384
+      },
+      {
+        "Rss": 938692608,
+        "Pss": 896912384
+      },
+      {
+        "Rss": 938692608,
+        "Pss": 896912384
+      },
+      {
+        "Rss": 938692608,
+        "Pss": 896912384
+      }
+    ],
+    "scope": "Real merge/split/undo and rapid native key requests; demand lease held during missing split work, then cancelled and restored to covered selection. No uncancelled full split throughput claim."
+  },
+  "reads": {
+    "spike_inputs": 0
+  }
+}

@@ -1,0 +1,38 @@
+Thu Dec  3 20:32:18 2026    /tmp/phy-interaction-before-32.prof
+
+         542336 function calls (542196 primitive calls) in 1.068 seconds
+
+   Ordered by: cumulative time
+   List reduced from 225 to 30 due to restriction <30>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.000    0.000    1.068    1.068 benchmark_correlogram_interaction.py:158(plot)
+        1    0.000    0.000    1.068    1.068 views.py:285(plot)
+        1    0.001    0.001    0.706    0.706 correlogram.py:239(plot)
+     1024    0.020    0.000    0.533    0.001 views.py:237(_plot_pair)
+     9666    0.369    0.000    0.389    0.000 utils.py:50(_get_array)
+     1088    0.003    0.000    0.387    0.000 base.py:179(add_batch_data)
+        5    0.000    0.000    0.361    0.072 plot.py:141(update_visual)
+        1    0.001    0.001    0.301    0.301 visuals.py:101(set_data)
+     1025    0.004    0.000    0.266    0.000 visuals.py:78(validate)
+     1088    0.010    0.000    0.213    0.000 utils.py:119(add)
+        2    0.000    0.000    0.166    0.083 transform.py:513(apply)
+        2    0.000    0.000    0.166    0.083 transform.py:25(wrapped)
+        2    0.000    0.000    0.166    0.083 transform.py:348(apply)
+        1    0.000    0.000    0.165    0.165 benchmark_correlogram_interaction.py:149(data)
+        1    0.007    0.007    0.165    0.165 views.py:182(get_clusters_data)
+        2    0.103    0.051    0.153    0.077 geometry.py:40(range_transform)
+        1    0.005    0.005    0.150    0.150 correlogram.py:154(get_clusters_data)
+     7170    0.092    0.000    0.118    0.000 _index_tricks_impl.py:343(__getitem__)
+      992    0.003    0.000    0.087    0.000 color.py:58(_override_hsv)
+     2105    0.075    0.000    0.075    0.000 {method 'astype' of 'numpy.ndarray' objects}
+     1090    0.034    0.000    0.073    0.000 geometry.py:181(_get_data_bounds)
+     2224    0.001    0.000    0.055    0.000 {built-in method builtins.getattr}
+        2    0.000    0.000    0.054    0.027 utils.py:183(data)
+       15    0.054    0.004    0.054    0.004 utils.py:172(__getattr__)
+        1    0.003    0.003    0.050    0.050 views.py:478(_get_correlograms_data)
+      992    0.030    0.000    0.047    0.000 colors.py:3074(rgb_to_hsv)
+     1025    0.005    0.000    0.045    0.000 correlograms.py:28(__init__)
+      992    0.026    0.000    0.034    0.000 colors.py:3139(hsv_to_rgb)
+     2016    0.028    0.000    0.030    0.000 shape_base.py:378(stack)
+     4100    0.002    0.000    0.022    0.000 correlograms.py:33(<genexpr>)
