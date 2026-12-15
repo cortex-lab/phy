@@ -508,7 +508,10 @@ survey. This improves the chance of seeing rare units, but makes the evidence
 selection unequal: rescue windows must not be treated as a probability sample.
 The explicit `producer` policy uses only producer windows. The `auto` policy
 can supplement producer windows with generated rescue evidence for units still
-missing from the selected evidence.
+missing from the selected evidence, and with one-sample rescue windows for
+earlier parents recorded in the parent history whose representative spike lies
+outside every producer window. With the explicit `producer` policy, such a
+parent stops preparation with an error naming its current unit.
 
 Overlapping producer windows are allowed; selection uses their union while
 retaining their acquisition boundaries. Preparation records exact

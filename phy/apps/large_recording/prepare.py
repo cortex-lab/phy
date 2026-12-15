@@ -564,16 +564,24 @@ def _prepare_source(
             segment = int(np.searchsorted(source.valid_intervals[:, 0], sample, side='right') - 1)
             if segment < 0 or sample >= source.valid_intervals[segment, 1]:
                 raise ValueError('Historical representative lies outside acquisition intervals.')
+            candidates = ()
             if resolved_policy == 'producer':
                 bounds = producer[0]
                 candidates = np.flatnonzero((bounds[:, 0] <= sample) & (sample < bounds[:, 1]))
-                if not len(candidates):
-                    raise ValueError(
-                        'Producer windows omit a historical parent; provide an authorized '
-                        'window containing its evidence or use generated windows.'
-                    )
+            if len(candidates):
                 index = min(candidates, key=lambda k: (int(bounds[k, 1] - bounds[k, 0]), int(k)))
                 start, stop = map(int, bounds[index])
+            elif window_policy == 'producer':
+                # Only the explicit producer policy is limited to producer windows;
+                # auto supplements them with rescue evidence, as for missed units.
+                unit = int(source.arrays['spike_clusters.npy'].reshape(-1)[int(row)])
+                raise ValueError(
+                    'Producer windows omit historical parent evidence: the representative '
+                    f'spike of a parent now in unit {unit} (spike row {int(row)}, sample '
+                    f'{sample}) lies outside every producer window. Use --window-policy '
+                    'auto to add a rescue window for it, or provide a producer window '
+                    'containing it.'
+                )
             else:
                 start, stop = sample, sample + 1
             if not accept(start, stop, 'rescue', segment, -1):
