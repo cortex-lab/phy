@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .history_frames import FRAME_ROWS, PACK, BufferedFrames, FrameWriter
+from .history_frames import FRAME_ROWS, PACK, BufferedFrames, FrameWriter, index_heap_bytes
 from .history_memory import admission, encoded_size, object_admission, require, wire_admission
 from .history_v2 import MAX_METADATA, MAX_RECORDS, validate
 from .source import Source, hash_file, hash_json, publish_directory
@@ -85,6 +85,12 @@ def migrate_parent_history(
             raise ValueError('Migration ancestor metadata exceeds working budget.')
         ancestor_work = sum(
             admission(s.parent_history, memory_bytes) if s.parent_history else 0 for s in sources
+        )
+        # Every open ancestor reader keeps its frame endpoints for the whole migration.
+        ancestor_work += sum(
+            index_heap_bytes(len(reader.ends))
+            for reader in (s.arrays.get(TOKENS) for s in sources)
+            if hasattr(reader, 'ends')
         )
         require(ancestor_work + MAX_METADATA, memory_bytes)
         if any(s.identity != sources[0].identity for s in sources):

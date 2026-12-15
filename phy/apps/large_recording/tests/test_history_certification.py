@@ -202,7 +202,9 @@ def test_unchanged_1055_unit_migration_has_linear_refinement(tmp_path):
 
     with BoundedSession(final) as session:
         frame_count = (8_963_543_371 + FRAME_ROWS - 1) // FRAME_ROWS
-        assert frame_count * 96 + encoded_size(session.parent_history) < 16 * 1024**2
+        # Tables and header fit the metadata cap; the frame index is not charged to it.
+        assert encoded_size(session.parent_history) < 16 * 1024**2
+        assert frame_count * 96 > 12 * 1024**2
         assert (
             admission(
                 session.parent_history,

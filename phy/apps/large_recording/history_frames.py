@@ -12,6 +12,8 @@ from .source import hash_file
 
 PACK = '_phy_parent_history/frames.bin'
 FRAME_ROWS = 65536
+# Python and ndarray overhead of one decoded-frame cache entry, charged with its data.
+CACHE_ENTRY_BYTES = 256
 
 INDEX = '_phy_parent_history/frames.idx'
 INDEX_DTYPE = np.dtype(
@@ -178,8 +180,9 @@ class FrameWriter:
         self.index.write(record.tobytes())
         self.frame_count += 1
         self.payload_bytes += len(raw)
-        if self.frame_count * 96 > 16777216:
-            raise ValueError('History frame index metadata budget exceeded.')
+        # The index grows with the recording (96 bytes per frame of up to
+        # FRAME_ROWS rows): it is bounded by the row count and charged to disk
+        # above and to memory through index_heap_bytes, not to the metadata cap.
         self.rows += len(values)
 
     @property
@@ -356,12 +359,15 @@ class HistoryReader:
             raise ValueError('History frame has invalid frontier slot.')
         values = values.astype(self.dtype)
         values.flags.writeable = False
-        while self.cache and self.cached_bytes + values.nbytes > self.cache_bytes:
+        # Charge each entry's array and dictionary overhead, so that many tiny
+        # frames cannot hold more memory than the cache budget.
+        charge = values.nbytes + CACHE_ENTRY_BYTES
+        while self.cache and self.cached_bytes + charge > self.cache_bytes:
             _, old = self.cache.popitem(last=False)
-            self.cached_bytes -= old.nbytes
-        if values.nbytes <= self.cache_bytes:
+            self.cached_bytes -= old.nbytes + CACHE_ENTRY_BYTES
+        if charge <= self.cache_bytes:
             self.cache[index] = values
-            self.cached_bytes += values.nbytes
+            self.cached_bytes += charge
         return values
 
     def read(self, start, stop):

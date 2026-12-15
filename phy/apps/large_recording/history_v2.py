@@ -286,7 +286,9 @@ def validate(
         not isinstance(frames, dict)
         or frames['file'] != '_phy_parent_history/frames.idx'
         or frames['record_bytes'] != 96
-        or frames['count'] * 96 > MAX_METADATA
+        or type(frames['count']) is not int
+        # Frames hold 1 to FRAME_ROWS rows; an empty history has none.
+        or not -(-n_rows // FRAME_ROWS) <= frames['count'] <= n_rows
         or frames['rows'] != n_rows
         or frames['payload_bytes'] != catalog['payload_bytes']
     ):

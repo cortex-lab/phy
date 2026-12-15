@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from phy.apps.large_recording._immutable import freeze, retained_bytes
@@ -537,3 +538,47 @@ def test_restore_compilation_limit_follows_the_history_budget(monkeypatch):
     assert node_slots(c)  # the pinned test budget admits this small history
     monkeypatch.setenv(HISTORY_MEMORY_ENV, str(8 * 1024**3))
     assert node_slots(c)
+
+
+def test_frame_index_is_not_charged_to_the_metadata_cap(tmp_path):
+    from phy.apps.large_recording.history_frames import FrameWriter
+    from phy.apps.large_recording.history_tables import persist
+
+    # A recording long enough for a 15 MiB index (about 10.7 G spikes) used to leave
+    # 1 MiB for the tables, and failed at the end of the replay.
+    with open(tmp_path / 'frames.idx', 'wb') as stream:
+        stream.truncate(15 * 1024**2)
+    catalog = {'counts': [1_000_000] * 250_000, 'version': 2}  # about 2 MB of tables
+    on_disk = persist(tmp_path, catalog, memory_bytes=2**30)
+    # Over 16 MiB on disk in all; only the tables count against the metadata cap.
+    assert 16 * 1024**2 < on_disk < 18 * 1024**2
+
+    # More frames than 16 MiB of index records (above about 11.4 G spikes).
+    writer = FrameWriter(
+        tmp_path / 'frames.bin', max_bytes=2**40, metadata_reserve=0, memory_bytes=2**30
+    )
+    try:
+        writer.frame_count = 16 * 1024**2 // 96 + 1
+        writer.write(np.zeros(4, dtype=np.uint32), {})
+        assert writer.frame_count == 16 * 1024**2 // 96 + 2
+    finally:
+        writer.close()
+
+
+@pytest.mark.parametrize('count', [0, 13, 1.0, True])
+def test_frame_count_must_fit_the_rows(tmp_path, count):
+    from phy.apps.large_recording.history_v2 import validate
+    from phy.apps.large_recording.source import Source, hash_json
+    from phy.apps.large_recording.tests.test_parent_history import first_round
+
+    _, applied, _, _ = first_round(tmp_path)
+    with Source(applied / 'params.py', batch_size=2) as source:
+        catalog = copy.deepcopy(source.parent_history)
+        identity, revision, n_rows = source.identity, source.revision, source.n_spikes
+    assert n_rows == 12 and catalog['frames']['count'] >= 1
+    validate(copy.deepcopy(catalog), identity, revision, n_rows)
+    catalog['frames']['count'] = count
+    catalog.pop('binding')
+    catalog['binding'] = hash_json(catalog)
+    with pytest.raises(ValueError, match='frame index descriptor'):
+        validate(catalog, identity, revision, n_rows)

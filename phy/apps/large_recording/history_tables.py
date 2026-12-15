@@ -28,14 +28,20 @@ MAX_BYTES = 16777216
 
 
 def persist(path, catalog, *, memory_bytes=None, metadata_bytes=MAX_BYTES):
-    """Finalize page hashes before binding the attachment; return its full view."""
+    """Finalize page hashes before binding the attachment; return its full view.
+
+    ``metadata_bytes`` bounds the tables and header. The frame index
+    (``frames.idx``) is not charged to it: it grows with the recording, one
+    96-byte record per frame, and is bounded by the row count instead. The
+    returned size, for disk accounting, includes the index.
+    """
     from .history_memory import admission
 
     memory_bytes = history_memory_budget(memory_bytes)
     admission(catalog, memory_bytes)
     path = Path(path)
     pages = {}
-    charged = (path / 'frames.idx').stat().st_size if (path / 'frames.idx').exists() else 0
+    charged = 0
     for field in FIELDS:
         if field not in catalog:
             continue
@@ -60,7 +66,8 @@ def persist(path, catalog, *, memory_bytes=None, metadata_bytes=MAX_BYTES):
     if charged + len(raw) > metadata_bytes:
         raise ValueError('History metadata page/header budget exceeded.')
     (path / 'catalog.json').write_bytes(raw)
-    return charged + len(raw)
+    index = path / 'frames.idx'
+    return charged + len(raw) + (index.stat().st_size if index.exists() else 0)
 
 
 def hydrate(path, header, *, memory_bytes=None, metadata_bytes=MAX_BYTES):
