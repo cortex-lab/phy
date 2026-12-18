@@ -1,5 +1,6 @@
 """Manifest-gated template controller for bounded recording evidence."""
 
+import logging
 import weakref
 from copy import deepcopy
 from functools import partial
@@ -15,14 +16,23 @@ from phy.cluster._propositions import (
     decode_review_mapping,
 )
 
-from ..base import TemplateMixin, _allocate_spike_counts, _sample_spikes_evenly
+from ..base import TemplateMixin, WaveformMixin, _allocate_spike_counts, _sample_spikes_evenly
 from ..template.gui import TemplateController
 from .curation import BoundedSession
 from .model import BoundedTemplateModel
 from .similarity_service import BoundedSimilarityService
 from .statistics import window_correlograms, window_isi
 from .supervisor import BoundedSupervisor
+from .view_worker import (
+    LockedWaveforms,
+    ViewJobRunner,
+    identities_current,
+    membership_rows,
+    snapshot_window_correlograms,
+)
 from .views import EvidenceAmplitudeView, SampledCorrelogramView, SampledISIView
+
+logger = logging.getLogger(__name__)
 
 
 class BoundedTemplateController(TemplateController):
@@ -45,6 +55,10 @@ class BoundedTemplateController(TemplateController):
             raise ValueError(
                 'Open bounded packages from their directory, without a supplied model.'
             )
+        # Waveform loading/filtering and sampled window correlograms run in
+        # per-view workers; False restores synchronous GUI-thread evaluation.
+        self.async_evidence = bool(kwargs.pop('async_evidence', True))
+        self._view_runners = []
         self._recovery_enabled = kwargs.pop('recovery_enabled', True)
         self._recovery_root = kwargs.pop('recovery_root', None)
         if self._recovery_root is None and kwargs.get('config_dir') is not None:
@@ -73,6 +87,9 @@ class BoundedTemplateController(TemplateController):
         model.save_spike_clusters = reject_save
         model.save_metadata = reject_save
         model.save_spikes_subset_waveforms = reject_save
+        # Background waveform jobs and GUI-thread readers (features, raw
+        # amplitudes) share stateful raw/compressed readers: serialize them.
+        model.get_waveforms = LockedWaveforms(model.get_waveforms)
         model.freeze_source()
         return model
 
@@ -152,7 +169,35 @@ class BoundedTemplateController(TemplateController):
         provider = self.similarity_functions['template']
         self._builtin_similarity = (provider, getattr(provider, 'score_candidates', None))
 
+    def _new_view_runner(self, name):
+        if not self.async_evidence:
+            return None
+        runner = ViewJobRunner(name)
+        self._view_runners.append(runner)
+        return runner
+
+    def _close_view_runner(self, runner):
+        if runner is not None:
+            runner.close()
+            if runner in self._view_runners:
+                self._view_runners.remove(runner)
+
+    def wait_evidence_views(self, timeout=10.0):
+        """Deliver pending background view results now (tests and scripted use)."""
+        for _ in range(8):
+            runners = [r for r in self._view_runners if r.pending]
+            if not runners:
+                return True
+            for runner in runners:
+                if not runner.wait(timeout):
+                    return False
+        return not any(r.pending for r in self._view_runners)
+
     def close(self, close_model=True):
+        # Join view workers before anything they read (model arrays, readers)
+        # can be closed; no delivery reaches a view afterwards.
+        for runner in tuple(getattr(self, '_view_runners', ())):
+            self._close_view_runner(runner)
         supervisor = getattr(self, 'supervisor', None)
         if supervisor is not None:
             supervisor._close_similarity_worker()
@@ -335,6 +380,10 @@ class BoundedTemplateController(TemplateController):
                 table.visible_keys() if table is not None else None,
             )
 
+        runner = None
+        if type(self)._window_correlograms is BoundedTemplateController._window_correlograms:
+            # Subclasses overriding the provider keep their synchronous contract.
+            runner = self._new_view_runner('phy-sampled-ccg')
         view = SampledCorrelogramView(
             correlograms=partial(self._window_correlograms, return_baseline=True),
             exclusion_correlograms=partial(self._window_correlograms, return_baseline=True),
@@ -342,7 +391,22 @@ class BoundedTemplateController(TemplateController):
             sample_rate=self.model.sample_rate,
             full_service=CorrelogramService(self),
             full_default=(self.dir_path / '.phy' / 'correlograms.json').exists(),
+            sampled_async=(None if runner is None else (runner, self._sampled_correlogram_job)),
         )
+
+        def cluster_group(cluster_id):
+            # The curator's own label colors the edge IDs (white when not
+            # labelled, grey for MUA/noise), never producer propositions.
+            meta = self.supervisor.cluster_meta
+            return meta.get('group', cluster_id) if 'group' in meta.fields else None
+
+        view.cluster_group = cluster_group
+
+        @connect(event='cluster', sender=self.supervisor)
+        def on_cluster_group_changed(sender, up):
+            # Label, undo and redo: redraw only the edge-ID buffers.
+            if getattr(up, 'description', '') == 'metadata_group':
+                view.refresh_proposition_labels()
 
         @connect(sender=view)
         def on_request_correlogram_transfer(sender, row_cluster_id, column_cluster_id):
@@ -368,6 +432,7 @@ class BoundedTemplateController(TemplateController):
         @connect(sender=view)
         def on_view_attached(view_, gui):
             connect(on_gui_closed, event='closed', sender=gui)
+            connect(on_gui_close_accepted, event='close_accepted', sender=gui)
             table = self.supervisor.merge_propositions_view
             if table is not None:
                 # Qt model signals cover clearing a filter as well as applying
@@ -383,18 +448,30 @@ class BoundedTemplateController(TemplateController):
                 for signal in table_signals:
                     signal.connect(on_proposition_table_changed)
 
+        def stop_sampled():
+            # After every close veto, before Qt tears down docks and canvases.
+            view._cancel_sampled()
+            self._close_view_runner(runner)
+
+        def on_gui_close_accepted(sender):
+            stop_sampled()
+            unconnect(on_gui_close_accepted)
+
         def cleanup():
+            stop_sampled()
             for signal in table_signals:
                 signal.disconnect(on_proposition_table_changed)
             table_signals.clear()
             unconnect(
                 on_request_correlogram_transfer,
+                on_cluster_group_changed,
                 on_propositions_changed,
                 on_correlogram_membership_changed,
                 on_proposition_table_changed,
                 on_view_attached,
                 on_close_view,
                 on_gui_closed,
+                on_gui_close_accepted,
             )
 
         def on_gui_closed(sender):
@@ -405,6 +482,73 @@ class BoundedTemplateController(TemplateController):
             cleanup()
 
         return view
+
+    def _sampled_correlogram_job(self, cluster_ids, bin_size, window_size, **options):
+        """GUI thread: capture immutable inputs of a sampled correlogram request.
+
+        The worker never reads live assignments: it rebuilds the selected units'
+        rows from read-only membership snapshots, and its result equals
+        ``_window_correlograms`` for the memberships at capture time.
+        """
+        clustering = self.supervisor.clustering
+        cluster_ids = list(cluster_ids)
+        rows, identities = membership_rows(clustering, cluster_ids)
+        job = snapshot_window_correlograms(
+            window_correlograms,
+            self.model.spike_samples,
+            np.array(self.evidence_windows, copy=True),
+            rows,
+            cluster_ids,
+            sample_rate=self.model.sample_rate,
+            bin_size=bin_size,
+            window_size=window_size,
+            return_baseline=True,
+            display_normalized=True,
+            **options,
+        )
+        return job, partial(identities_current, clustering, cluster_ids, identities)
+
+    def _waveform_loader(self, cluster_id, waveforms_type, provider):
+        """GUI thread: return a worker callable for a built-in waveform provider.
+
+        Spike sampling, channel choice and the current filter are fixed here,
+        exactly as the synchronous provider would choose them. Returns None for
+        plugin or overridden providers, which keep their synchronous contract.
+        """
+        cls = type(self)
+        if (
+            getattr(provider, '__self__', None) is not self
+            or '_get_waveforms_with_n_spikes' in vars(self)
+            or cls._get_waveforms_with_n_spikes is not WaveformMixin._get_waveforms_with_n_spikes
+            or cls._get_waveforms is not WaveformMixin._get_waveforms
+        ):
+            return None
+        function = getattr(provider, '__func__', None)
+        if waveforms_type == 'waveforms' and function is WaveformMixin._get_waveforms:
+            mean = False
+        elif (
+            waveforms_type == 'mean_waveforms'
+            and function is WaveformMixin._get_mean_waveforms
+            and cls._get_mean_waveforms is WaveformMixin._get_mean_waveforms
+        ):
+            mean = True
+        else:
+            return None
+        load = self._prepare_waveforms_with_n_spikes(
+            cluster_id, self._get_waveform_spike_count(cluster_id)
+        )
+        if not mean:
+            return load
+
+        def load_mean():
+            b = load()
+            if b.data is not None:
+                b.data = b.data.mean(axis=0)[np.newaxis, ...]
+            b.pop('spike_ids', None)
+            b['alpha'] = 1.0
+            return b
+
+        return load_mean
 
     def _get_waveforms_dict(self):
         functions = super()._get_waveforms_dict()
@@ -418,16 +562,170 @@ class BoundedTemplateController(TemplateController):
         if view is None:
             return
         plot = view.plot
+        runner = self._new_view_runner('phy-waveforms')
+        # Latest request token, and the one displayed result reused for redraws
+        # that do not change the loaded traces (overlap, labels): bounded memory.
+        state = {'token': 0, 'last': None, 'shown': None}
 
-        def plot_and_clear_preview(**kwargs):
+        def clear_previews():
             # Sampling, waveform mode, and channel layout may change the drawn
             # traces. Require a fresh preview rather than leaving stale colors.
-            result = plot(**kwargs)
             for amplitude_view in getattr(self, '_evidence_amplitude_views', ()):
                 amplitude_view.clear_amplitude_split_threshold()
+
+        def plot_and_clear_preview(**kwargs):
+            result = plot(**kwargs)
+            clear_previews()
             return result
 
-        view.plot = plot_and_clear_preview
+        def plan(cluster_ids, waveforms_type):
+            provider = view.waveforms.get(waveforms_type)
+            loaders = []
+            for cluster_id in cluster_ids:
+                loader = self._waveform_loader(cluster_id, waveforms_type, provider)
+                if loader is None:
+                    return None
+                loaders.append(loader)
+            return loaders
+
+        def current_key(ids, waveforms_type):
+            return (
+                tuple(ids),
+                waveforms_type,
+                self.raw_data_filter.current,
+                self.n_spikes_waveforms,
+                self.n_spikes_waveforms_total,
+            )
+
+        def deliver(token, result, error):
+            if view._closed or token != state['token']:
+                return
+            if error is not None:
+                # The previous frame was hidden at request time; keep the view
+                # empty and non-interactive until a later request succeeds.
+                logger.warning('Waveform loading failed: %s', error)
+                view.clear_frame()
+                return
+            key, identities, bunchs = result
+            ids = list(key[0])
+            clustering = self.supervisor.clustering
+            if (
+                not ids
+                or not identities_current(clustering, ids, identities)
+                or list(view.cluster_ids or ()) != ids
+                or current_key(ids, view.waveforms_type) != key
+            ):
+                # Memberships or view inputs changed after capture without a
+                # newer request: never draw old rows; request the current frame.
+                async_plot()
+                return
+            state['last'] = (key, identities, bunchs)
+            show(bunchs, ids, key[1])
+            clear_previews()
+
+        def show(bunchs, ids, waveforms_type):
+            state['shown'] = waveforms_type
+            view._plot_bunchs(view._layout_bunchs(bunchs, ids))
+
+        def async_plot(**kwargs):
+            if runner is None:
+                state['shown'] = view.waveforms_type
+                return plot_and_clear_preview(**kwargs)
+            if runner.closed or view._closed:
+                return
+            ids = list(view.cluster_ids or ())
+            waveforms_type = view.waveforms_type
+            # Any request supersedes a pending result, whatever path it takes.
+            state['token'] += 1
+            token = state['token']
+            if not ids or waveforms_type not in view.waveforms:
+                runner.cancel()
+                if ids:
+                    # No provider for this type: nothing valid to display.
+                    view.clear_frame()
+                return plot_and_clear_preview(**kwargs)
+            if view._displayed_bunchs and (
+                view.data_bounds is None or state['shown'] != waveforms_type
+            ):
+                # The visible traces belong to another waveform type or scale:
+                # nothing may re-render them (e.g. a preview) until delivery.
+                view._displayed_bunchs = ()
+            clear_previews()
+            clustering = self.supervisor.clustering
+            loaders = plan(ids, waveforms_type)
+            if loaders is None:
+                # Plugin/overridden providers: synchronous, as before. Hide the
+                # previous frame first so a failed or empty load cannot leave it
+                # visible; a successful plot restores every layer.
+                runner.cancel()
+                state['last'] = None
+                state['shown'] = waveforms_type
+                view.clear_frame()
+                return plot(**kwargs)
+            _, identities = membership_rows(clustering, ids)
+            key = current_key(ids, waveforms_type)
+            last = state['last']
+            if (
+                last is not None
+                and last[0] == key
+                and identities_current(clustering, ids, last[1])
+            ):
+                runner.cancel()
+                show(last[2], ids, waveforms_type)
+                return
+            # The visible frame (traces, axes, labels, channel mapping) belongs
+            # to another selection, type, filter, or sampling: hide it and
+            # disable channel clicks until this request is delivered.
+            view.clear_frame()
+
+            def job(check):
+                bunchs = []
+                for load in loaders:
+                    check()
+                    bunchs.append(load())
+                return key, identities, bunchs
+
+            runner.submit(token, job, deliver)
+
+        view.plot = async_plot
+
+        @connect(event='select')
+        def on_empty_selection(sender, cluster_ids=None, **kwargs):
+            # Views ignore empty selections and keep their last frame, as in
+            # ordinary phy. A frame still pending (or failed) for the previous
+            # selection, however, must never be delivered afterwards.
+            if (
+                cluster_ids
+                or runner is None
+                or view._closed
+                or sender.__class__.__name__ in ('ClusterView', 'SimilarityView')
+                or view._displayed_bunchs
+            ):
+                return
+            state['token'] += 1
+            runner.cancel()
+            view.cluster_ids = []
+            view.clear_frame()
+
+        @connect(sender=view)
+        def on_view_attached(view_, gui):
+            # After every close veto, before Qt tears down docks and canvases.
+            connect(on_gui_closed, event='close_accepted', sender=gui)
+            connect(on_gui_closed, event='closed', sender=gui)
+
+        def cleanup(*args):
+            state['token'] += 1
+            state['last'] = None
+            self._close_view_runner(runner)
+            unconnect(on_view_attached, on_close_view, on_gui_closed, on_empty_selection)
+
+        def on_gui_closed(sender):
+            cleanup()
+
+        @connect(sender=view)
+        def on_close_view(view_, gui):
+            cleanup()
+
         return view
 
     def create_feature_view(self):

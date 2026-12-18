@@ -13,8 +13,16 @@ import numpy as np
 ROWS = 2097152
 
 
-def compact(raw_path, path, units, offsets, *, max_metadata=16777216):
+def compact(raw_path, path, units, offsets, *, max_metadata=16777216, max_bytes=None):
+    """Write the per-unit compressed row order; ``max_bytes`` caps its real size.
+
+    The cap is checked before every block is written, so an incompressible
+    order fails as soon as it would exceed the store budget.
+    """
     import json
+
+    if max_bytes is not None and max_bytes < 0:
+        raise ValueError('Summary store exceeds max_bytes before its global row order.')
 
     raw = np.memmap(raw_path, dtype='<u8', mode='r')
     index = {}
@@ -36,6 +44,13 @@ def compact(raw_path, path, units, offsets, *, max_metadata=16777216):
                         if len(encoded) < values.nbytes
                         else ('u64', memoryview(values).cast('B'))
                     )
+                    if max_bytes is not None and stream.tell() + len(payload) > max_bytes:
+                        raise ValueError(
+                            'Summary store exceeds max_bytes while writing its global row '
+                            f'order ({stream.tell() + len(payload):,} bytes of row order '
+                            f'at store row {start:,}, {max_bytes:,} available); '
+                            'increase max_bytes.'
+                        )
                     blocks.append(
                         {
                             'start': start,

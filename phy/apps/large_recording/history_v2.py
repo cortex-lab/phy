@@ -126,8 +126,8 @@ def trees(catalog):
     return _trees(catalog)
 
 
-def _trees(catalog):
-    sets = _descendants(catalog)
+def _trees(catalog, sets=None):
+    sets = _descendants(catalog) if sets is None else sets
     built = {}
     charged = 0
     for ref in node_order(catalog['nodes']):

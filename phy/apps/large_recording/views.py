@@ -1,20 +1,27 @@
 """Explicitly sampled statistics and source-amplitude evidence views."""
 
+import logging
 from decimal import Decimal
 
 import numpy as np
 from phylib.utils import connect, unconnect
 
-from phy.cluster._proposition_annotations import project_proposition_labels
+from phy.cluster._proposition_annotations import WHITE, project_proposition_labels
 from phy.cluster.views import AmplitudeView, CorrelogramView, ISIView
 from phy.gui.qt import QApplication, QKeySequence, QLabel, Qt, QWidget
 from phy.plot.visuals import PatchVisual, PlotAggVisual
 
 from .correlograms import CorrelogramGrid
 
+logger = logging.getLogger(__name__)
+
 
 class SampledISIView(ISIView):
     ex_status = 'Selected windows only; intervals crossing window boundaries excluded.'
+
+
+class _SampledPendingError(Exception):
+    """Sampled counts are being computed in the background; keep the old frame."""
 
 
 class SampledCorrelogramView(CorrelogramView):
@@ -43,10 +50,20 @@ class SampledCorrelogramView(CorrelogramView):
         proposition_context=None,
         full_service=None,
         full_default=True,
+        sampled_async=None,
         **kwargs,
     ):
         # An explicit provider preserves the original three-argument plugin API.
         self.exclusion_correlograms = exclusion_correlograms
+        # ``(runner, factory)``: ``factory(cluster_ids, bin_size, window_size,
+        # exclusion_ms=, exclude_auto=, exclude_cross=)`` captures immutable
+        # inputs on the GUI thread and returns ``(job, check_current)``. The
+        # job runs on ``runner``; ``check_current()`` validates the membership
+        # snapshot at delivery. Without it, sampled counts stay synchronous.
+        self.sampled_async = sampled_async
+        self._sampled_deferrable = False
+        self._sampled_request = None
+        self._sampled_failure = None
         self.full_service = full_service
         self._grid_setting_ready = False
         self.grid_mode = 'prepared'
@@ -474,9 +491,21 @@ class SampledCorrelogramView(CorrelogramView):
         self._frame_pending = True
         old_states = self._cell_states
         try:
-            bunches = self.get_clusters_data()
+            # Only interactive frames defer sampled counts; direct data calls
+            # remain synchronous for scripts and plugins.
+            self._sampled_deferrable = True
+            try:
+                bunches = self.get_clusters_data()
+            finally:
+                self._sampled_deferrable = False
             states = self._cell_states
             self._refresh_proposition_annotations(update_legend=False)
+        except _SampledPendingError:
+            # Delivery replots on the GUI thread; meanwhile the committed frame
+            # stays visible and noninteractive, as for a pending full result.
+            self._cell_states = old_states
+            self.update_status()
+            return
         except Exception:
             self._cell_states = old_states
             self.update_status()
@@ -537,6 +566,7 @@ class SampledCorrelogramView(CorrelogramView):
             return super().on_select(cluster_ids, **kwargs)
         # An explicit empty selection must not retain an interactive old frame.
         self.cluster_ids = []
+        self._cancel_sampled()
         self._request_full()
         visuals = [self.correlogram_visual, self.line_visual, self.text_visual]
         if self.full_service is not None:
@@ -625,6 +655,9 @@ class SampledCorrelogramView(CorrelogramView):
         if legend is None:
             return
         groups = self._proposition_labels.groups
+        # With curator colors, IDs never take proposition colors: the legend
+        # lists pending groups uncolored rather than implying colored IDs.
+        curator = self._curator_colors_enabled
         items, details = (
             [],
             ['SLAY source membership; pending now, not a guarantee of future review.'],
@@ -633,7 +666,11 @@ class SampledCorrelogramView(CorrelogramView):
             rgb = ','.join(str(round(component * 255)) for component in group.color[:3])
             suffix = ' (active)' if group.active else ''
             if len(items) < 4:
-                items.append(f'<span style="color:rgb({rgb})">{group.display_id}{suffix}</span>')
+                items.append(
+                    f'{group.display_id}{suffix}'
+                    if curator
+                    else f'<span style="color:rgb({rgb})">{group.display_id}{suffix}</span>'
+                )
             hidden = (
                 self._proposition_visible_keys is not None
                 and group.key not in self._proposition_visible_keys
@@ -658,24 +695,72 @@ class SampledCorrelogramView(CorrelogramView):
         if overlapping:
             items.append('* multiple groups')
             details.append(
-                'Overlapping IDs use their first listed color (active groups first); * retains all groups.'
+                '* marks IDs in several groups (active groups first).'
+                if curator
+                else 'Overlapping IDs use their first listed color (active groups first); '
+                '* retains all groups.'
             )
             details.extend(
                 f'{annotation.text}: ' + ', '.join(group.display_id for group in annotation.groups)
                 for annotation in overlapping
             )
-        legend.setText('SLAY IDs: ' + ' · '.join(items))
-        details.append('White IDs have no current pending source-proposition membership.')
+        if curator:
+            legend.setText(
+                'SLAY pending: '
+                + ' · '.join(items)
+                + ' — ID color: your label (white: not labelled or good; grey: MUA/noise)'
+            )
+            details.append(
+                'ID colors show your own labels, not SLAY propositions: white IDs are not '
+                'labelled yet (or good), grey IDs are labelled MUA or noise.'
+            )
+        else:
+            legend.setText('SLAY IDs: ' + ' · '.join(items))
+            details.append('White IDs have no current pending source-proposition membership.')
         legend.setToolTip('\n'.join(details))
         legend.setVisible(bool(groups))
+
+    # Curator-rejected units use the Cluster View's row shades for these groups.
+    _CURATOR_GROUP_LABEL_COLORS = {
+        'mua': (0xAF / 255, 0xAF / 255, 0xAF / 255, 1.0),
+        'noise': (0x77 / 255, 0x77 / 255, 0x77 / 255, 1.0),
+    }
+
+    # Optional ``cluster_id -> group`` callable (the bounded GUI sets it to the
+    # Supervisor's cluster metadata). When set, edge IDs show the curator's
+    # own labels instead of producer proposition colors.
+    cluster_group = None
+
+    @property
+    def _curator_colors_enabled(self):
+        return callable(self.cluster_group)
+
+    def _curator_label_colors(self, cluster_ids):
+        """Return the edge-ID color of every unit from the curator's label.
+
+        With a ``cluster_group`` provider, IDs labelled MUA or noise are grey and
+        all others (not labelled yet, or good) are white, whatever their pending
+        proposition membership. Without one, the mapping is empty and IDs keep
+        their proposition colors. Lookups are O(displayed labels): no table or
+        spike data is read.
+        """
+        provider = self.cluster_group
+        if not callable(provider):
+            return {}
+        return {
+            cluster_id: self._CURATOR_GROUP_LABEL_COLORS.get(provider(cluster_id), WHITE)
+            for cluster_id in cluster_ids
+        }
 
     def _plot_labels(self, refresh=True):
         if refresh:
             self._refresh_proposition_annotations()
         self._update_display_scale()
         n = len(self.cluster_ids)
+        curator_colors = self._curator_label_colors(self.cluster_ids)
         for k, cluster_id in enumerate(self.cluster_ids):
             annotation = self._proposition_labels.annotations[cluster_id]
+            color = curator_colors.get(cluster_id, annotation.color)
             for pos, anchor, box_index in (
                 ([-1, 0], [-1, 0], (k, 0)),
                 ([0, -1], [0, -1], (n - 1, k)),
@@ -683,7 +768,7 @@ class SampledCorrelogramView(CorrelogramView):
                 self.text_visual.add_batch_data(
                     pos=pos,
                     text=annotation.text,
-                    color=annotation.color,
+                    color=color,
                     anchor=anchor,
                     data_bounds=None,
                     box_index=box_index,
@@ -829,6 +914,12 @@ class SampledCorrelogramView(CorrelogramView):
         if key is not None and self._sampled_data_cache is not None:
             if self._sampled_data_cache[0] == key:
                 return self._sampled_data_cache[1]
+        if key is not None and self._sampled_failure is not None:
+            failed, self._sampled_failure = self._sampled_failure, None
+            if failed[0] == key:
+                raise failed[1]
+        if key is not None and self._submit_sampled(key):
+            raise _SampledPendingError()
         if self.exclusion_correlograms is not None:
             data = self.exclusion_correlograms(
                 self.cluster_ids,
@@ -844,6 +935,59 @@ class SampledCorrelogramView(CorrelogramView):
             size = sum(value.nbytes for value in data if isinstance(value, np.ndarray))
             self._sampled_data_cache = (key, data) if size <= 16 * 1024**2 else None
         return data
+
+    def _submit_sampled(self, key):
+        """Start (or keep) the background computation for ``key``; False if synchronous."""
+        if self.sampled_async is None or self._closed or not self._sampled_deferrable:
+            return False
+        runner, factory = self.sampled_async
+        if runner.closed:
+            return False
+        if self._sampled_request is not None and self._sampled_request[0] == key:
+            return True  # Already computing exactly this frame.
+        job, current = factory(
+            list(self.cluster_ids),
+            self.bin_size,
+            self.window_size,
+            exclusion_ms=self.exclusion_ms,
+            exclude_auto=self.exclude_auto,
+            exclude_cross=self.exclude_cross,
+        )
+        self._sampled_request = (key, current)
+        runner.submit(key, job, self._sampled_delivered)
+        return True
+
+    def _cancel_sampled(self):
+        if self._sampled_request is not None and self.sampled_async is not None:
+            self.sampled_async[0].cancel()
+        self._sampled_request = None
+
+    def _sampled_delivered(self, key, data, error):
+        """GUI thread: accept only the latest request, on unchanged memberships."""
+        request = self._sampled_request
+        if request is None or request[0] != key:
+            return
+        self._sampled_request = None
+        if self._closed:
+            return
+        if not request[1]():
+            # Memberships changed after capture: never draw counts for old rows.
+            if self.cluster_ids:
+                self.plot()
+            return
+        if error is not None:
+            # Raised by the next plot on the GUI thread, as a synchronous
+            # provider failure would be: the old frame remains, honestly labelled.
+            self._sampled_failure = (key, error)
+        else:
+            # One displayed entry is retained regardless of size: the frame
+            # holds these arrays anyway, and progress replots must not recompute.
+            self._sampled_data_cache = (key, data)
+        if self.cluster_ids:
+            try:
+                self.plot()
+            except Exception as e:
+                logger.warning('Sampled correlograms failed: %s', e)
 
     def _update_exclusion(self):
         if hasattr(self, 'actions'):
@@ -933,6 +1077,7 @@ class SampledCorrelogramView(CorrelogramView):
             self.plot()
 
     def _close_full(self, *args):
+        self._cancel_sampled()
         self._full_enabled = False
         if self.full_service:
             self.full_service.close()

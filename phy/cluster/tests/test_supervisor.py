@@ -6,6 +6,7 @@
 
 # from contextlib import contextmanager
 
+import logging
 import sys
 from timeit import default_timer
 
@@ -900,6 +901,105 @@ def test_restore_workspace_physical_right_click_preserves_transfer_contract(supe
     # Transfer deliberately preserves the effective selection; exclusion has
     # its own explicit button and is tested above.
     assert child in supervisor.selected
+
+
+def _right_click_row(qtbot, view, cluster_id):
+    index = view._proxy_index_for_id(cluster_id)
+    pos = view.table_view.visualRect(index).center()
+    qtbot.mouseClick(view.table_view.viewport(), Qt.RightButton, pos=pos)
+
+
+def test_context_menu_right_click_on_sole_primary_neither_transfers_nor_warns(
+    supervisor, qtbot, caplog
+):
+    # The right-click that opens the Cluster View restore menu on the selected
+    # merged unit must not report a rejected transfer in the status bar.
+    _select(supervisor, [30], [20])
+    target = supervisor.merge().added[0]
+    supervisor.block()
+    _select(supervisor, [target])
+    before = supervisor.selection.snapshot()
+    with caplog.at_level(logging.WARNING, logger='phy'):
+        _right_click_row(qtbot, supervisor.cluster_view, target)
+        supervisor.block()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert supervisor.selection.snapshot() == before
+    assert supervisor.selected_clusters == [target]
+
+
+def test_cluster_view_right_click_in_restore_workspace_keeps_staged_units(
+    supervisor, qtbot, caplog
+):
+    _select(supervisor, [30], [20])
+    groups = {p: supervisor.clustering.spikes_per_cluster[p].copy() for p in (30, 20)}
+    target = supervisor.merge().added[0]
+    supervisor.block()
+    out = supervisor.restore_parents(target, groups=groups)
+    supervisor.block()
+    children = list(out.parent_restore_origins)
+    before = supervisor.selection.snapshot()
+    with caplog.at_level(logging.WARNING, logger='phy'):
+        for child in children:
+            # Cluster View has no transfer role in Merge mode, even for staged rows.
+            _right_click_row(qtbot, supervisor.cluster_view, child)
+            supervisor.block()
+            # The table blocks physical presses in Merge mode; the Supervisor
+            # also ignores the event itself rather than unstaging the row.
+            supervisor._transfer_row_on_right_click(supervisor.cluster_view, child)
+            supervisor.block()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert supervisor.selection.snapshot() == before
+    assert supervisor.selected_merge == children
+
+    # Recursive restoration stays available after leaving Merge mode, and a
+    # right-click on one of several primaries still transfers it.
+    supervisor.toggle_merge_mode()
+    supervisor.block()
+    assert supervisor.selected_clusters == children
+    _right_click_row(qtbot, supervisor.cluster_view, children[1])
+    supervisor.block()
+    assert supervisor.selected_clusters == children[:1]
+    assert children[1] in supervisor.selected_similar
+
+
+def test_restored_fresh_ids_show_original_id_in_tables(supervisor):
+    _select(supervisor, [30], [20])
+    groups = {p: supervisor.clustering.spikes_per_cluster[p].copy() for p in (30, 20)}
+    target = supervisor.merge().added[0]
+    supervisor.block()
+    out = supervisor.restore_parents(target, groups=groups)
+    supervisor.block()
+    origins = out.parent_restore_origins
+    assert all(child != parent for child, parent in origins.items())
+    for view in (supervisor.cluster_view, supervisor.merge_view):
+        assert view.column_order()[:2] == ['id', 'parent_origin']
+        for child, parent in origins.items():
+            assert view.get(child)['parent_origin'] == f'was {parent}'
+    column = supervisor.cluster_view.columns.index('parent_origin')
+    assert supervisor.cluster_view._model.headerData(column, Qt.Horizontal) == 'Parent'
+    assert 'parent_origin' in supervisor.similarity_view.columns
+    # Unrestored units leave the column empty.
+    assert supervisor.cluster_view.get(10).get('parent_origin') is None
+
+    # Undo removes the fresh rows; redo re-adds them with their original IDs.
+    supervisor.undo()
+    supervisor.block()
+    assert all(supervisor.cluster_view.get(child) is None for child in origins)
+    supervisor.redo()
+    supervisor.block()
+    for child, parent in origins.items():
+        assert supervisor.cluster_view.get(child)['parent_origin'] == f'was {parent}'
+
+
+def test_saved_column_order_without_parent_column_keeps_it_beside_id(supervisor):
+    view = supervisor.cluster_view
+    order = [c for c in view.column_order() if c != 'parent_origin']
+    order.remove('id')
+    order.insert(1, 'id')
+    view.set_column_order(order)
+    assert view.column_order()[:3] == [order[0], 'id', 'parent_origin']
+    view.set_column_order(())
+    assert view.column_order()[:2] == ['id', 'parent_origin']
 
 
 @mark.parametrize('restored_quality', [None, 'mua'])
@@ -2656,8 +2756,14 @@ def test_supervisor_restores_independent_table_column_orders(gui, cluster_ids, s
     supervisor = Supervisor(np.repeat(cluster_ids, 2), similarity=similarity)
     supervisor.attach(gui)
 
-    assert supervisor.cluster_view.column_order()[:2] == ['n_spikes', 'id']
-    assert supervisor.similarity_view.column_order()[:3] == ['similarity', 'id', 'n_spikes']
+    # Saved orders predating the original-ID column keep it beside the ID.
+    assert supervisor.cluster_view.column_order()[:3] == ['n_spikes', 'id', 'parent_origin']
+    assert supervisor.similarity_view.column_order()[:4] == [
+        'similarity',
+        'id',
+        'parent_origin',
+        'n_spikes',
+    ]
     supervisor.select([10, 20])
     supervisor.block()
     supervisor.toggle_merge_mode()

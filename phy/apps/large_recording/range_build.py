@@ -1,10 +1,12 @@
 """Bounded offline sorting and authenticated block-tree construction."""
 
 import json
+import logging
 import math
 import os
 import shutil
 import tempfile
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
@@ -28,6 +30,8 @@ from .summary_store import (
 FORMAT = 'phy_amplitude_range_index'
 VERSION = 1
 DEFAULT_DIRECTORY = 'amplitude-index'
+
+logger = logging.getLogger(__name__)
 
 
 def layout(engine):
@@ -101,22 +105,75 @@ def estimate_range_index(engine, block_rows=128, units=None, workers=1):
     return RangeEstimate(final, final + workers * (scratch + unit_output), data)
 
 
-def preflight_summary_store(package_path, max_bytes, timestamps=False):
-    """Check the combined metadata estimate before expensive row preparation."""
+@dataclass(frozen=True)
+class StoreBudget:
+    """Combined row store and amplitude index sizes against one final budget."""
+
+    store: object  # summary_store.StoreEstimate
+    index_bytes: int
+    max_bytes: int
+
+    @property
+    def required_bytes(self):
+        return self.store.required_bytes + self.index_bytes
+
+    @property
+    def final_bytes(self):
+        """Worst case, with an incompressible global row order."""
+        return self.store.estimated_bytes + self.index_bytes
+
+    @property
+    def message(self):
+        from .summary_store import describe_store_budget
+
+        label = 'Summary store and amplitude index' if self.index_bytes else 'Summary store'
+        return describe_store_budget(self.store, self.max_bytes, self.index_bytes, label)
+
+
+def plan_store_budget(engine, max_bytes, timestamps=False, amplitude_index=True, option=None):
+    """Refuse only a store that cannot fit; report one that may not.
+
+    ``engine`` is a package reader or ``summary_store.source_store_view``, so
+    the same calculation runs before and after the package is prepared. The
+    compressible global row order is enforced on its real size by the builder.
+    """
+    from .summary_store import _estimate
+
+    store = _estimate(engine, timestamps, engine.source_dir)
+    index = 0
+    # Unsupported scalar layouts keep verified rows only.
+    with suppress(RangeUnavailableError):
+        if amplitude_index:
+            index = estimate_range_index(engine).final_bytes
+    budget = StoreBudget(store, index, int(max_bytes))
+    increase = f'increase {option}' if option else 'increase the store budget'
+    if budget.required_bytes > max_bytes:
+        kind = 'Combined store estimate' if index else 'Summary store estimate'
+        message = f'{kind} {budget.required_bytes:,} exceeds max_bytes ({int(max_bytes):,})'
+        if store.compressible_bytes:
+            message += ' even before its compressible global row order'
+        message += f'; {increase}'
+        if index:
+            message += ' or use build-summary-store --rows-only'
+        raise ValueError(message + '.')
+    if budget.final_bytes > max_bytes:
+        logger.warning(
+            '%s The worst case exceeds the budget; the build stops as soon as the real '
+            'size does (%s to avoid this).',
+            budget.message,
+            increase,
+        )
+    else:
+        logger.info(budget.message)
+    return budget
+
+
+def preflight_summary_store(package_path, max_bytes, timestamps=False, option=None):
+    """Check the combined estimate before expensive row preparation."""
     from .live_summaries import LiveSummaryEngine
-    from .summary_store import estimate_summary_store
 
     with LiveSummaryEngine(package_path) as engine:
-        try:
-            estimate = estimate_range_index(engine).final_bytes
-        except RangeUnavailableError:
-            return  # Unsupported scalar layouts keep verified rows.
-        estimate += estimate_summary_store(package_path, timestamps=timestamps).estimated_bytes
-        if estimate > max_bytes:
-            raise ValueError(
-                f'Combined store estimate {estimate:,} exceeds max_bytes; '
-                'increase the store budget or use build-summary-store --rows-only.'
-            )
+        return plan_store_budget(engine, max_bytes, timestamps=timestamps, option=option)
 
 
 class _SortedRuns:
@@ -378,9 +435,13 @@ def build_amplitude_index(
         if output == engine.source_dir.resolve() or engine.source_dir.resolve() in output.parents:
             raise ValueError('Amplitude index must be outside the original source.')
         estimate = estimate_range_index(engine, block_rows, units, workers=workers)
-        row_bytes = sum((store.path / name).stat().st_size for name in ('data.bin', 'index.json'))
+        # Every published row-store file counts, including the global row order.
+        row_bytes = store.disk_bytes()
         if row_bytes + estimate.final_bytes > max_bytes:
-            raise ValueError('Combined row store and amplitude index exceed max_bytes.')
+            raise ValueError(
+                f'Combined row store ({row_bytes:,} bytes) and amplitude index '
+                f'(about {estimate.final_bytes:,} bytes) exceed max_bytes ({max_bytes:,}).'
+            )
         output.parent.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(output.parent).free < estimate.peak_extra_bytes:
             raise OSError('Insufficient free space for amplitude index and sorting scratch.')
@@ -552,7 +613,10 @@ def build_amplitude_index(
             _atomic_json(staged / 'range.json', catalog)
             actual = sum(p.stat().st_size for p in staged.iterdir())
             if actual + row_bytes > max_bytes:
-                raise ValueError('Combined index exceeds max_bytes after construction.')
+                raise ValueError(
+                    f'Combined index exceeds max_bytes after construction: {actual + row_bytes:,} '
+                    f'bytes, {row_bytes:,} of them in the row store.'
+                )
             _check_cancel(cancel)
             if before_publish:
                 before_publish()

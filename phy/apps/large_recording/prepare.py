@@ -237,6 +237,15 @@ def prepare_large(
                 destination = destination.parent
             if shutil.disk_usage(destination).free < rp_plan.disk_bytes:
                 raise OSError(f'RP summaries need {rp_plan.disk_bytes} bytes of free disk space.')
+        if summary_store is not None:
+            _preflight_store(
+                source,
+                summary_store,
+                summary_store_max_bytes,
+                store_timestamps,
+                bin_seconds,
+                inherit_parent_history,
+            )
         output = _prepare_source(
             source,
             output_dir,
@@ -341,7 +350,12 @@ def prepare_large(
         try:
             from .range_build import preflight_summary_store
 
-            preflight_summary_store(output, summary_store_max_bytes, timestamps=store_timestamps)
+            preflight_summary_store(
+                output,
+                summary_store_max_bytes,
+                timestamps=store_timestamps,
+                option='--summary-store-max-bytes',
+            )
             _, reference = build_summary_store(
                 output,
                 summary_store,
@@ -373,6 +387,34 @@ def prepare_large(
                 f'{error}. Use build-summary-store to retry without preparing again.'
             ) from error
     return output
+
+
+def _preflight_store(source, store, max_bytes, timestamps, bin_seconds, inherit_parent_history):
+    """Report the store budget, and refuse one that cannot fit, before preparation.
+
+    Uses the same calculation as the post-package preflight and the builder, on
+    the metadata the package will have. A store whose worst case exceeds the
+    budget only through its compressible global row order is reported but
+    allowed: the builder enforces the budget on its real size.
+    """
+    from .range_build import plan_store_budget
+    from .summary_store import source_store_view
+
+    view = source_store_view(source, bin_seconds, inherit_parent_history)
+    budget = plan_store_budget(
+        view, max_bytes, timestamps=timestamps, option='--summary-store-max-bytes'
+    )
+    destination = Path(store).expanduser().absolute().parent
+    while not destination.exists() and destination != destination.parent:
+        destination = destination.parent
+    free = shutil.disk_usage(destination).free
+    if free < budget.store.peak_bytes:
+        raise OSError(
+            f'The summary store needs {budget.store.peak_bytes:,} bytes of free disk space '
+            f'while it is built ({budget.store.scratch_bytes:,} of them temporary); '
+            f'{free:,} available.'
+        )
+    return budget
 
 
 def _prepare_source(

@@ -257,13 +257,26 @@ class RawDataFilter(RotatingProperty):
     def apply(self, arr, axis=None, name=None):
         """Filter raw data."""
         self.set(name or self.current)
-        fun = self.get()
-        if fun:
-            logger.log(5, 'Applying filter `%s` to raw data.', self.current)
-            arrf = fun(arr, axis=axis)
-            assert arrf.shape == arr.shape
-            arr = arrf
-        return arr
+        return self.function()(arr, axis=axis)
+
+    def function(self, name=None):
+        """Return a pure callable applying a filter, fixed to its name now.
+
+        The callable reads no rotating state, so it may run off the GUI thread
+        even when the current filter is changed meanwhile.
+        """
+        name = name or self.current
+        fun = self.get(name)
+
+        def apply(arr, axis=None):
+            if fun:
+                logger.log(5, 'Applying filter `%s` to raw data.', name)
+                arrf = fun(arr, axis=axis)
+                assert arrf.shape == arr.shape
+                arr = arrf
+            return arr
+
+        return apply
 
 
 # ------------------------------------------------------------------------------
@@ -331,6 +344,15 @@ class WaveformMixin:
 
     def _get_waveforms_with_n_spikes(self, cluster_id, n_spikes_waveforms, current_filter=None):
         # HACK: we pass self.raw_data_filter.current_filter so that it is cached properly.
+        return self._prepare_waveforms_with_n_spikes(cluster_id, n_spikes_waveforms)()
+
+    def _prepare_waveforms_with_n_spikes(self, cluster_id, n_spikes_waveforms):
+        """Select spikes and channels now; return a callable that loads and filters.
+
+        Selection reads live assignments and must run on the GUI thread. The
+        returned callable only uses the captured spike/channel IDs, the model's
+        waveform reader and the filter chosen now, so it may run in a worker.
+        """
         pos = self.model.channel_positions
 
         # Only keep spikes from the spike waveforms selection.
@@ -350,25 +372,33 @@ class WaveformMixin:
         channel_ids = self.get_best_channels(cluster_id)
         channel_labels = self._get_channel_labels(channel_ids)
 
-        # Load the waveforms, either from the raw data directly, or from the _phy_spikes* files.
-        data = self.model.get_waveforms(spike_ids, channel_ids)
-        if data is not None:
-            data = data - np.median(data, axis=1)[:, np.newaxis, :]
-        assert data.ndim == 3  # n_spikes, n_samples, n_channels
+        channel_positions = pos[channel_ids]
+        get_waveforms = self.model.get_waveforms
+        apply_filter = self.raw_data_filter.function()
 
-        # Filter the waveforms.
-        if data is not None:
-            data = self.raw_data_filter.apply(data, axis=1)
-        return Bunch(
-            data=data,
-            # Keep the identity of individual waveform traces.  This is used
-            # for transient cross-view highlighting; it is deliberately not
-            # propagated to aggregate waveform providers.
-            spike_ids=spike_ids,
-            channel_ids=channel_ids,
-            channel_labels=channel_labels,
-            channel_positions=pos[channel_ids],
-        )
+        def load():
+            # Load the waveforms, either from the raw data directly, or from the
+            # _phy_spikes* files.
+            data = get_waveforms(spike_ids, channel_ids)
+            if data is not None:
+                data = data - np.median(data, axis=1)[:, np.newaxis, :]
+            assert data.ndim == 3  # n_spikes, n_samples, n_channels
+
+            # Filter the waveforms.
+            if data is not None:
+                data = apply_filter(data, axis=1)
+            return Bunch(
+                data=data,
+                # Keep the identity of individual waveform traces.  This is used
+                # for transient cross-view highlighting; it is deliberately not
+                # propagated to aggregate waveform providers.
+                spike_ids=spike_ids,
+                channel_ids=channel_ids,
+                channel_labels=channel_labels,
+                channel_positions=channel_positions,
+            )
+
+        return load
 
     def _get_waveforms(self, cluster_id):
         """Return a selection of waveforms for a cluster."""

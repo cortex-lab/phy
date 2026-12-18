@@ -47,7 +47,7 @@ def release_source_engine(key):
             del _reader_pool[key]
 
 
-def _union(parts, parent_history=None):
+def _union(parts, parent_history=None, prepared=None):
     flattened = []
     for part in parts:
         flattened.extend(part['parts'] if part['kind'] == 'union' else [part])
@@ -63,6 +63,7 @@ def _union(parts, parent_history=None):
                     [p for i, p in enumerate(flattened) if i not in (previous, index)]
                     + [part['parent']],
                     parent_history=parent_history,
+                    prepared=prepared,
                 )
             siblings[binding] = index
     if parent_history is not None:
@@ -73,11 +74,16 @@ def _union(parts, parent_history=None):
             if part['kind'] != 'inherited':
                 ordinary.append(part)
                 continue
-            validate_expression(part, parent_history)
+            validate_expression(part, parent_history, prepared)
             inherited.setdefault(part['unit'], set()).update(part['tokens'])
         flattened = ordinary
         for unit, tokens in inherited.items():
-            if tokens == set(unit_trees(parent_history)[str(unit)]['tokens']):
+            root = (
+                prepared.check(parent_history).root_tokens(unit)
+                if prepared is not None
+                else set(unit_trees(parent_history)[str(unit)]['tokens'])
+            )
+            if tokens == root:
                 flattened.append({'kind': 'source', 'unit': unit})
             else:
                 flattened.append(
@@ -93,12 +99,13 @@ def _union(parts, parent_history=None):
 
 
 def membership_expressions(
-    unit_ids, events, *, restore_sources=None, history=None, parent_history=None
+    unit_ids, events, *, restore_sources=None, history=None, parent_history=None, prepared=None
 ):
     """Resolve journal memberships without retaining labels or allocated IDs.
 
     The caller supplies an already validated semantic journal. Expressions are
     JSON values rooted exclusively in the preparation's original unit IDs.
+    ``prepared`` is the caller's PreparedHistory of ``parent_history``.
     """
     from .parent_history import history_maps
 
@@ -106,7 +113,7 @@ def membership_expressions(
         active = {int(unit): {'kind': 'source', 'unit': int(unit)} for unit in unit_ids}
         historical = {(-1, unit): expression for unit, expression in active.items()}
     else:
-        nodes, historical, _ = history_maps(parent_history, list(unit_ids))
+        nodes, historical, _ = history_maps(parent_history, list(unit_ids), prepared)
         active = {unit: node.expression for unit, node in nodes.items()}
     merges = {}
     for index, event in enumerate(events):
@@ -114,7 +121,9 @@ def membership_expressions(
         if operation == 'merge':
             parts = [active.pop(unit) for unit in event['parents']]
             merges[index] = parts
-            active[event['target']] = _union(parts, parent_history=parent_history)
+            active[event['target']] = _union(
+                parts, parent_history=parent_history, prepared=prepared
+            )
             historical[(index, event['target'])] = active[event['target']]
         elif operation == 'threshold_split':
             parent = active.pop(event['parent'])
@@ -230,15 +239,14 @@ class LiveSummaryEngine:
     ):
         self.path = Path(package_path)
         self.manifest = read_manifest(self.path / '_phy_curation_manifest.json')
+        # The authenticated, deeply frozen catalog and its prepared view are
+        # owned by this reader: validated and admitted once, then reused by
+        # every batch of every request, never shared across readers.
+        self._history_catalog = None
+        self._prepared_history = None
+        self._owned_catalog = None  # Deeply frozen by this reader (maybe rejected later).
         if 'parent_history' in self.manifest:
-            from .parent_history import validate_catalog
-
-            validate_catalog(
-                self.manifest['parent_history']['catalog'],
-                self.manifest['source']['identity'],
-                self.manifest['source']['revision'],
-                self.manifest['num_spikes'],
-            )
+            self._history()
         reference = self.manifest.get('parent_history', {}).get('full_reference')
         default_source = (
             self.path / reference if reference is not None else self.manifest['source']['path']
@@ -500,7 +508,7 @@ class LiveSummaryEngine:
             self.metadata_signature = metadata_before
             from .parent_history import TOKENS
 
-            catalog = self.manifest.get('parent_history', {}).get('catalog')
+            catalog = self._history()[0]
             if TOKENS in names and TOKENS not in self.arrays and catalog['version'] == 2:
                 from .history_frames import PACK, HistoryReader
 
@@ -558,7 +566,7 @@ class LiveSummaryEngine:
                     from .parent_history import TOKENS
 
                     expected = (
-                        self.manifest['parent_history']['catalog']['tokens_sha256']
+                        self._history()[0]['tokens_sha256']
                         if name == TOKENS
                         else self.manifest['source']['identity']['arrays'][name]
                     )
@@ -591,13 +599,58 @@ class LiveSummaryEngine:
             self.close()
             raise
 
+    def _history(self):
+        """This reader's authenticated catalog and its prepared view (None, None without).
+
+        The validated catalog is deeply frozen, so it cannot change in place,
+        not even by a same-size edit that a structural signature would miss,
+        and reuse is an identity comparison. A catalog object placed in the
+        manifest later is never used unvalidated: it is authenticated against
+        this source (binding digest, identity, revision, row count and
+        admission budget) and frozen before use; a failure leaves no usable
+        history behind.
+        """
+        catalog = self.manifest.get('parent_history', {}).get('catalog')
+        if catalog is None:
+            if self._owned_catalog is not None:
+                raise ValueError('Authenticated parent history was removed from this reader.')
+            return None, None
+        if catalog is not self._history_catalog:
+            self._history_catalog = self._prepared_history = None
+            catalog = self._authenticate_history(catalog)
+        return catalog, self._prepared_history
+
+    def _authenticate_history(self, catalog):
+        from ._immutable import freeze, thaw
+        from .parent_history import PreparedHistory, validate_catalog
+
+        # Freeze first and validate the frozen copy: the object checked is
+        # exactly the object used, and caller-held references cannot alter it.
+        # ``freeze`` trusts any FrozenDict, which may still hold mutable
+        # children, so only a catalog this reader froze itself skips the copy.
+        if catalog is self._owned_catalog:
+            frozen = catalog
+        else:
+            frozen = freeze(thaw(catalog))
+        validate_catalog(
+            frozen,
+            self.manifest['source']['identity'],
+            self.manifest['source']['revision'],
+            self.manifest['num_spikes'],
+        )
+        self._owned_catalog = frozen
+        prepared = PreparedHistory(frozen)
+        self.manifest['parent_history']['catalog'] = frozen
+        self._history_catalog, self._prepared_history = frozen, prepared
+        return frozen
+
     def _required(self, expression):
         kind = expression['kind']
         if kind == 'inherited':
             from .parent_history import TOKENS, validate_expression
 
-            catalog = self.manifest.get('parent_history', {}).get('catalog')
-            validate_expression(expression, catalog)
+            catalog, prepared = self._history()
+            validate_expression(expression, catalog, prepared)
             return {TOKENS}
         if kind == 'source':
             return set()
@@ -620,9 +673,9 @@ class LiveSummaryEngine:
             from .parent_history import inherited_mask
 
             self._required(expression)
-            catalog = self.manifest.get('parent_history', {}).get('catalog', {})
+            catalog = self._history()[0]
             mask = inherited_mask(
-                expression, batch['spike_clusters.npy'], batch, catalog.get('binding')
+                expression, batch['spike_clusters.npy'], batch, catalog['binding']
             )
         elif kind == 'union':
             mask = np.zeros(len(batch['spike_times.npy']), dtype=bool)

@@ -7076,7 +7076,7 @@ Return the row selection produced by navigation without mutating the table.
 
 **`ClusterView.set_column_order(self, names)`**
 
-Restore a visual order by name, tolerating changed plugin columns.
+Restore a saved order; a column the saved order predates stays beside ID.
 
 ---
 
@@ -10072,7 +10072,7 @@ Return the row selection produced by navigation without mutating the table.
 
 **`SimilarityView.set_column_order(self, names)`**
 
-Restore a visual order by name, tolerating changed plugin columns.
+Restore a saved order; a column the saved order predates stays beside ID.
 
 ---
 
@@ -12178,6 +12178,20 @@ following the probe geometry.
 **`WaveformView.attach(self, gui)`**
 
 Attach the view to the GUI.
+
+---
+
+#### WaveformView.clear_frame
+
+
+**`WaveformView.clear_frame(self)`**
+
+Hide every visual layer and forget the displayed channel mapping.
+
+Used while a frame for a new request is pending, or after it failed: the
+previous traces, axes, channel labels, and box-to-channel mapping must
+neither stay visible nor accept channel clicks. The next successful
+`_plot_bunchs()` restores all layers.
 
 ---
 

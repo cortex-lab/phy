@@ -636,6 +636,12 @@ recording-time range. Unit Stability keeps the full-recording time context
 visible while individual windows are inspected.
 
 The Sampled ISI view excludes intervals crossing retained-window boundaries.
+In the bounded GUI, grey IDs along the correlogram grid indicate your MUA and
+noise labels. Unlabelled units appear in white, even when the producer has
+proposed a merge. The waveform and sampled correlogram views load their
+evidence in the background. You can move on to another selection while a
+calculation is running. Superseded results are discarded.
+
 In sampled mode, Sampled Correlogram View shows lattice-normalized pair counts from retained windows and a
 thin horizontal chance line computed from those same windows. Conditional on
 each unit's window count, the line averages the expected off-center bin counts
@@ -752,6 +758,22 @@ A failed checkpoint save does not append a successful-save record. This history
 is separate from the immutable checkpoint and leaves the original source alone.
 Direct scripting calls to `BoundedSession.save()` do not create GUI session records.
 
+### Compact checkpoints
+
+Set `PHY_COMPACT_CHECKPOINTS=1` before starting phy to save disk space on long
+recordings. Each new save keeps the complete semantic journal, metadata and
+other checkpoint documents. Instead of another copy of the bounded spike
+assignments, it stores their SHA-256 digest. When opening or applying a
+checkpoint, phy reconstructs the assignments from the immutable package and
+journal and checks the result against the digest. A mismatch stops the load.
+Keep the complete bounded package when backing up or moving the data.
+
+Existing generations are never pruned or rewritten. Each compact checkpoint
+can be read independently of earlier generations. The option affects new
+saves only. To return to the original format, unset the variable, reopen the
+package with a version of phy that supports compact checkpoints and save
+again. Older versions cannot open a compact checkpoint.
+
 ### Recovery drafts and checkpoint reminders
 
 The bounded GUI protects unsaved curation in background recovery drafts. Drafts
@@ -864,6 +886,16 @@ build the row snapshot and its amplitude index. For `prepare-large`,
 `--summary-store-max-bytes` sets the combined budget. If an optional stage fails,
 keep the completed bounded package and row store. Retry only the failed stage
 with `build-summary-store` or `build-amplitude-index`.
+
+With timestamps and cumulative parent history, the store also records the
+original order of spikes. Each block uses compressed differences or, if
+smaller, the original 64-bit row numbers. The final budget includes this file.
+Preparation checks the row payload, metadata allowance and index estimate
+before building the package. If the requested budget only fits with compression,
+phy warns and proceeds. The actual row order must fit when written. Allow
+additional free disk space for a temporary eight bytes per spike during the
+row build, as well as scratch space during index construction. Increasing the
+final store budget does not create free disk space.
 
 A 1,000-bin dataset with float32 amplitudes needs approximately six bytes per
 source spike for its row snapshot: two for the bin and four for the amplitude (about 29.2 GB for

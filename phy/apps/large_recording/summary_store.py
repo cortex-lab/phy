@@ -58,13 +58,43 @@ def _bin_dtype(bins):
     raise ValueError('Too many native summary bins.')
 
 
+# Fixed metadata reserves for index.json; the history-bearing catalog is capped
+# at 16 MiB when it is written.
+METADATA_BYTES = 65536
+HISTORY_METADATA_BYTES = 16777216
+UNIT_METADATA_BYTES = 512
+
+
 @dataclass(frozen=True)
 class StoreEstimate:
+    """Disk sizes of one row store, separating final bytes from build scratch.
+
+    ``estimated_bytes`` is the worst-case published size. Its
+    ``compressible_bytes`` part (the global row order of history-bearing
+    timestamp stores) is usually much smaller once compressed. The builder
+    refuses up front only when ``required_bytes`` exceeds the budget and
+    enforces the budget on the real bytes as they are written.
+    ``scratch_bytes`` is temporary disk released before publication: it needs
+    free space but is never charged to the store budget.
+    """
+
     payload_bytes: int
     estimated_bytes: int
     source_spikes: int
     record_bytes: int
     source_path: str
+    compressible_bytes: int = 0
+    scratch_bytes: int = 0
+
+    @property
+    def required_bytes(self):
+        """Published bytes that cannot shrink: payload and metadata reserve."""
+        return self.estimated_bytes - self.compressible_bytes
+
+    @property
+    def peak_bytes(self):
+        """Free disk needed while building, including temporary scratch."""
+        return self.estimated_bytes + self.scratch_bytes
 
 
 class SummaryStorePublishedError(OSError):
@@ -100,34 +130,100 @@ def _layout(engine, timestamps=False, parent_tokens=None):
     return np.dtype(specs), names, scalar_names
 
 
+def _cumulative(manifest, timestamps):
+    return bool(timestamps) and (
+        manifest.get('parent_history', {}).get('catalog', {}).get('version') == 2
+    )
+
+
+def _estimate(engine, timestamps, source_path):
+    """The single disk calculation shared by estimates, preflights and the builder."""
+    dtype, _, _ = _layout(engine, timestamps)
+    count = int(engine.manifest['num_spikes'])
+    cumulative = _cumulative(engine.manifest, timestamps)
+    payload = count * dtype.itemsize
+    metadata = (HISTORY_METADATA_BYTES if cumulative else METADATA_BYTES) + (
+        UNIT_METADATA_BYTES * len(engine.manifest['unit_ids'])
+    )
+    # global-order.bin keeps each block as compressed deltas, or raw u64 rows
+    # when compression does not help: never more than 8 bytes per spike. The
+    # uncompressed u64 file it is compacted from is scratch, removed before
+    # publication.
+    order = 8 * count if cumulative else 0
+    return StoreEstimate(
+        payload,
+        payload + order + metadata,
+        count,
+        dtype.itemsize,
+        str(source_path),
+        compressible_bytes=order,
+        scratch_bytes=order,
+    )
+
+
 def estimate_summary_store(package_path, source_dir=None, timestamps=False):
     """Read package metadata only; use exactly the builder's disk calculation."""
     from .live_summaries import LiveSummaryEngine
 
     with LiveSummaryEngine(package_path, source_dir=source_dir) as engine:
-        dtype, _, _ = _layout(engine, timestamps)
-        count = int(engine.manifest['num_spikes'])
-        payload = count * dtype.itemsize
-        if (
-            timestamps
-            and engine.manifest.get('parent_history', {}).get('catalog', {}).get('version') == 2
-        ):
-            payload += count * 16
-        return StoreEstimate(
-            payload,
-            payload
-            + (
-                16777216
-                if timestamps
-                and engine.manifest.get('parent_history', {}).get('catalog', {}).get('version')
-                == 2
-                else 65536
-            )
-            + 512 * len(engine.manifest['unit_ids']),
-            count,
-            dtype.itemsize,
-            str(engine.source_dir),
+        return _estimate(engine, timestamps, engine.source_dir)
+
+
+def source_store_view(source, bin_seconds=3600, inherit_parent_history=True):
+    """The package metadata a source will produce, for budgets before preparation.
+
+    It mirrors the manifest fields read by ``_layout`` and the range-index
+    estimate, so store budgets can be reported before the package is built.
+    """
+    from types import SimpleNamespace
+
+    from .summaries import scalar_attributes, summary_size
+
+    _, step, bins = summary_size(source, bin_seconds)
+    manifest = {
+        'num_spikes': int(source.n_spikes),
+        'num_samples': int(source.num_samples),
+        'unit_ids': [int(unit) for unit in source.unit_ids],
+        'counts': [int(count) for count in source.counts],
+        'source_array_inventory': {
+            name: {'dtype': str(array.dtype)} for name, array in source.arrays.items()
+        },
+    }
+    history = getattr(source, 'parent_history', None)
+    if inherit_parent_history and history is not None:
+        from .parent_history import TOKENS
+
+        manifest['parent_history'] = {'catalog': history}
+        manifest['source_array_inventory'][TOKENS] = {'dtype': str(np.dtype(history['dtype']))}
+    # Native edges are multiples of step; only the last bin is truncated.
+    span = step if bins > 1 else int(source.num_samples)
+    return SimpleNamespace(
+        manifest=manifest,
+        fields=sorted(scalar_attributes(source)),
+        bins=int(bins),
+        edges=np.array([0, span], dtype=np.int64),
+        source_dir=Path(source.path),
+    )
+
+
+def describe_store_budget(estimate, max_bytes, extra_bytes=0, label='Summary store'):
+    """One line reporting the final size range, temporary scratch and budget."""
+    final = estimate.estimated_bytes + extra_bytes
+    required = estimate.required_bytes + extra_bytes
+    message = f'{label}: final size '
+    if estimate.compressible_bytes:
+        message += (
+            f'at least {required:,} and at most {final:,} bytes (its global row order, '
+            f'up to {estimate.compressible_bytes:,} bytes, is compressed and checked '
+            'against the budget as it is written)'
         )
+    else:
+        message += f'about {final:,} bytes'
+    if estimate.scratch_bytes:
+        message += (
+            f'; temporary scratch {estimate.scratch_bytes:,} bytes, not charged to the budget'
+        )
+    return message + f'; budget {int(max_bytes):,} bytes.'
 
 
 def build_summary_store(
@@ -171,25 +267,27 @@ def build_summary_store(
             raise ValueError('Summary store must be outside the original source.')
         dtype, names, scalar_names = _layout(engine, timestamps)
         count = int(engine.manifest['num_spikes'])
-        cumulative = (
-            timestamps
-            and engine.manifest.get('parent_history', {}).get('catalog', {}).get('version') == 2
-        )
-        payload_bytes = count * dtype.itemsize
+        cumulative = _cumulative(engine.manifest, timestamps)
         # Includes the small catalog and headers, independently of bounded budgets.
-        estimate = (
-            payload_bytes
-            + (count * 16 if cumulative else 0)
-            + (16777216 if cumulative else 65536)
-            + 512 * len(engine.manifest['unit_ids'])
-        )
-        if estimate > max_bytes:
+        estimate = _estimate(engine, timestamps, source_path)
+        payload_bytes = estimate.payload_bytes
+        if estimate.required_bytes > max_bytes:
+            if estimate.compressible_bytes:
+                raise ValueError(
+                    f'Summary store needs at least {estimate.required_bytes:,} bytes before '
+                    f'its global row order (up to {estimate.estimated_bytes:,} bytes in '
+                    'total); increase max_bytes.'
+                )
             raise ValueError(
-                f'Summary store needs approximately {estimate:,} bytes; increase max_bytes.'
+                f'Summary store needs approximately {estimate.estimated_bytes:,} bytes; '
+                'increase max_bytes.'
             )
         output_dir.parent.mkdir(parents=True, exist_ok=True)
-        if shutil.disk_usage(output_dir.parent).free < estimate:
-            raise OSError(f'Insufficient free space for summary store: need {estimate:,} bytes.')
+        if shutil.disk_usage(output_dir.parent).free < estimate.peak_bytes:
+            raise OSError(
+                f'Insufficient free space for summary store: need {estimate.peak_bytes:,} '
+                f'bytes, {estimate.scratch_bytes:,} of them temporary.'
+            )
         engine._open(names, cancel, progress=progress)
         units = np.asarray(engine.manifest['unit_ids'], dtype=np.int64)
         counts = np.asarray(engine.manifest['counts'], dtype=np.int64)
@@ -349,8 +447,14 @@ def build_summary_store(
 
                 order_rows.flush()
                 order_rows._mmap.close()
+                # Its compressed size is known only as it is written: charge
+                # it to the budget block by block, not as 8 bytes per row.
                 order_index = compact(
-                    temporary / 'global-order.raw', temporary / 'global-order.bin', units, offsets
+                    temporary / 'global-order.raw',
+                    temporary / 'global-order.bin',
+                    units,
+                    offsets,
+                    max_bytes=max_bytes - payload_bytes,
                 )
                 (temporary / 'global-order.raw').unlink()
             engine._unchanged()
@@ -386,7 +490,9 @@ def build_summary_store(
             _atomic_json(temporary / 'index.json', catalog)
             actual_bytes = sum(p.stat().st_size for p in temporary.iterdir())
             if actual_bytes > max_bytes:
-                raise ValueError(f'Summary store exceeds max_bytes: {actual_bytes:,} bytes.')
+                raise ValueError(
+                    f'Summary store exceeds max_bytes: {actual_bytes:,} bytes; increase max_bytes.'
+                )
             _check_cancel(cancel)
             # A GUI task may enter its noncancellable publication boundary here.
             if before_publish is not None:
@@ -510,6 +616,13 @@ class SummaryStore:
         except BaseException:
             self.close()
             raise
+
+    def disk_bytes(self):
+        """Actual published row-store bytes, charged to a combined budget."""
+        names = ['data.bin', 'index.json']
+        if self.global_row_order:
+            names.append('global-order.bin')
+        return sum((self.path / name).stat().st_size for name in names)
 
     def close(self):
         for cursor in getattr(self, '_order_cursors', ()):

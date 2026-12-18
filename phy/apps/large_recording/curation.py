@@ -549,8 +549,22 @@ def interpret_events(unit_ids, metadata, events, parent_history=None):
     return active, metadata, next_id
 
 
-def project_assignments(assignments, events, attributes=None, parent_history=None):
-    """Interpret a validated journal against a bounded array or full-source batch."""
+def project_assignments(
+    assignments,
+    events,
+    attributes=None,
+    parent_history=None,
+    *,
+    prepared=None,
+    restore_expressions=None,
+):
+    """Interpret a validated journal against a bounded array or full-source batch.
+
+    ``prepared`` is the caller's PreparedHistory of ``parent_history``.
+    ``restore_expressions`` are this interpreter's restore memberships, resolved
+    once by the caller with :func:`reference_restore_expressions` for a pass
+    over many batches; without them each call resolves them again.
+    """
     output = np.asarray(assignments, dtype=np.int64).reshape(-1).copy()
     attributes = attributes or {}
     from .parent_history import TOKENS, MembershipMemo
@@ -563,7 +577,12 @@ def project_assignments(assignments, events, attributes=None, parent_history=Non
     if parent_history is not None:
         predicate_names.add(TOKENS)
     restores = {}
-    if any(event['operation'] == 'restore_parents' for event in events):
+    restore_indices = {i for i, e in enumerate(events) if e['operation'] == 'restore_parents'}
+    if restore_expressions is not None:
+        if set(restore_expressions) != restore_indices:
+            raise ValueError('Prepared restore memberships do not match the journal.')
+        restores = restore_expressions
+    elif restore_indices:
         from .live_summaries import membership_expressions
 
         # Infer the initial catalog for a source batch, including units absent
@@ -585,9 +604,13 @@ def project_assignments(assignments, events, attributes=None, parent_history=Non
         if parent_history is not None:
             from .parent_history import unit_trees
 
-            initial.update(map(int, unit_trees(parent_history)))
+            initial.update(map(int, unit_trees(parent_history, prepared)))
         membership_expressions(
-            initial, events, restore_sources=restores, parent_history=parent_history
+            initial,
+            events,
+            restore_sources=restores,
+            parent_history=parent_history,
+            prepared=prepared,
         )
     for event_index, event in enumerate(events):
         if event['operation'] == 'merge':
@@ -635,6 +658,29 @@ def project_assignments(assignments, events, attributes=None, parent_history=Non
         elif event['operation'] not in ('label', 'metadata_policy'):
             raise ValueError('Unsupported semantic projection operation.')
     return output
+
+
+def reference_restore_expressions(unit_ids, events, parent_history=None, *, prepared=None):
+    """Resolve the reference interpreter's restore memberships once, for many batches.
+
+    Rooted in the full source unit catalog, which contains every batch's
+    inferred initial catalog (its units, journal parents and history roots), so
+    passing the result to :func:`project_assignments` gives each batch the same
+    restores as resolving them per batch. This is the sequential reference
+    resolution; the compiled AssignmentProgram is not involved.
+    """
+    restores = {}
+    if any(event['operation'] == 'restore_parents' for event in events):
+        from .live_summaries import membership_expressions
+
+        membership_expressions(
+            [int(u) for u in unit_ids],
+            events,
+            restore_sources=restores,
+            parent_history=parent_history,
+            prepared=prepared,
+        )
+    return restores
 
 
 def _restore_batch_size(expressions, attribute_count):
@@ -1114,19 +1160,63 @@ class BoundedSession:
         self._catalog_cache = (key, retired, origins)
         return retired, origins
 
-    def _validated_state(self, assignments, metadata, events, next_cluster_id):
+    @staticmethod
+    def _assignments_sha256(values):
+        """SHA-256 of a 1-D assignment array as canonical little-endian int64 bytes.
+
+        A contiguous native little-endian int64 array (the validated projection) is
+        hashed in place through a memoryview; any other layout is converted in
+        bounded chunks, never as a second full-size array.
+        """
+        values = np.asarray(values)
+        if values.ndim != 1 or values.dtype.kind not in 'iu':
+            raise ValueError('Assignment digests require a one-dimensional integer array.')
+        digest = hashlib.sha256()
+        if values.dtype == np.dtype('<i8') and values.flags.c_contiguous:
+            digest.update(memoryview(values).cast('B'))
+            return digest.hexdigest()
+        if values.dtype.kind == 'u' and values.size and int(values.max()) > np.iinfo(np.int64).max:
+            raise ValueError('Assignment values exceed the canonical int64 range.')
+        step = 1 << 20
+        for start in range(0, len(values), step):
+            chunk = np.ascontiguousarray(values[start : start + step], dtype='<i8')
+            digest.update(memoryview(chunk).cast('B'))
+        return digest.hexdigest()
+
+    def _validated_state(
+        self, assignments, metadata, events, next_cluster_id, *, assignments_sha256=None
+    ):
+        """Project the journal once and check it against stored state.
+
+        Full (v1) checkpoints pass ``assignments``; compact (v2) checkpoints pass
+        ``assignments=None`` and the canonical digest of the saved projection.
+        """
         self._validate_event_capabilities(events)
         _, projected_metadata, minimum = interpret_events(
             self.unit_ids, self.base_metadata, events, self.parent_history
         )
+        if assignments is None and assignments_sha256 is None:
+            raise ValueError('Checkpoint has neither assignments nor an assignment digest.')
+        if assignments_sha256 is not None:
+            _validate_digest(assignments_sha256)
         projected = project_assignments(
             self.base_assignments, events, self.attributes, self.parent_history
         )
-        values = np.asarray(assignments)
-        if values.dtype.kind not in 'iu' or values.shape != projected.shape:
-            raise ValueError('Checkpoint assignments have invalid shape or dtype.')
-        if not np.array_equal(values, projected):
-            raise ValueError('Checkpoint assignments disagree with semantic journal projection.')
+        if assignments is not None:
+            values = np.asarray(assignments)
+            if values.dtype.kind not in 'iu' or values.shape != projected.shape:
+                raise ValueError('Checkpoint assignments have invalid shape or dtype.')
+            if not np.array_equal(values, projected):
+                raise ValueError(
+                    'Checkpoint assignments disagree with semantic journal projection.'
+                )
+        if (
+            assignments_sha256 is not None
+            and self._assignments_sha256(projected) != assignments_sha256
+        ):
+            raise ValueError(
+                'Checkpoint assignment digest disagrees with semantic journal projection.'
+            )
         if normalize_metadata(metadata) != projected_metadata:
             raise ValueError('Checkpoint metadata disagrees with semantic journal projection.')
         minimum = max(minimum, self.base_next_cluster_id)
@@ -1141,24 +1231,59 @@ class BoundedSession:
         descriptor = _read_json(generation / 'checkpoint.json')
         if _digest(descriptor) != pointer['sha256']:
             raise ValueError('Checkpoint commit pointer digest is invalid.')
-        if descriptor.get('version') != 1 or descriptor.get('manifest_sha256') != _digest(
-            self.manifest
-        ):
+        if not isinstance(descriptor, dict):
+            raise ValueError('Checkpoint descriptor must be a JSON object.')
+        version = descriptor.get('version')
+        # Version 2 (compact) stores no assignment array; readers predating it
+        # reject any version other than 1, so they fail closed on compact saves.
+        if type(version) is not int or version not in (1, 2):
+            raise ValueError('Unsupported checkpoint descriptor version.')
+        if descriptor.get('manifest_sha256') != _digest(self.manifest):
             raise ValueError('Checkpoint belongs to a different bounded manifest.')
-        for name, digest in descriptor['files'].items():
+        files = descriptor.get('files')
+        if not isinstance(files, dict):
+            raise ValueError('Incomplete checkpoint file inventory.')
+        for name, digest in files.items():
             _validate_digest(digest)
             if _hash_file(_safe_file(generation, name)) != digest:
                 raise ValueError(f'Checkpoint corruption: {name}.')
-        if not {'spike_clusters.npy', 'journal.json', 'metadata.json'} <= set(descriptor['files']):
+        required = {'journal.json', 'metadata.json'}
+        assignments_sha256 = None
+        if version == 1:
+            required.add('spike_clusters.npy')
+        else:
+            stored = descriptor.get('assignments')
+            if (
+                not isinstance(stored, dict)
+                or set(stored) != {'encoding', 'dtype', 'shape', 'sha256'}
+                or stored['encoding'] != 'journal_projection'
+                or stored['dtype'] != '<i8'
+                or stored['shape'] != [len(self.base_assignments)]
+            ):
+                raise ValueError('Compact checkpoint assignment record is invalid.')
+            assignments_sha256 = _validate_digest(stored['sha256'])
+            if 'spike_clusters.npy' in files:
+                raise ValueError('Compact checkpoints must not inventory an assignment array.')
+            if not {'metadata_policy', 'metadata_schema', 'metadata_provenance'} <= set(
+                descriptor
+            ):
+                raise ValueError('Compact checkpoint lacks metadata policy/schema/provenance.')
+        if not required <= set(files):
             raise ValueError('Incomplete checkpoint file inventory.')
         events = _read_json(generation / 'journal.json')
         for event in events:
             if event.get('operation') in ('threshold_split', 'restore_parents'):
                 event['metadata'] = normalize_metadata(event['metadata'])
         metadata = _read_json(generation / 'metadata.json')
-        assignments = np.load(generation / 'spike_clusters.npy', mmap_mode='r')
+        assignments = (
+            np.load(generation / 'spike_clusters.npy', mmap_mode='r') if version == 1 else None
+        )
         values, metadata, next_id = self._validated_state(
-            assignments, metadata, events, descriptor['next_cluster_id']
+            assignments,
+            metadata,
+            events,
+            descriptor['next_cluster_id'],
+            assignments_sha256=assignments_sha256,
         )
         self.assignments, self.metadata = values, metadata
         self._events = freeze(events)
@@ -1917,28 +2042,39 @@ class BoundedSession:
         final = generations / identifier
         stage.mkdir()
         pointer_tmp = root / f'.current-{identifier}.tmp'
+        # Opt-in compact generations (descriptor version 2) store only the journal
+        # and the canonical digest of its validated projection; reopening replays
+        # the journal from the immutable base assignments. Version 1 stays default.
+        compact = os.environ.get('PHY_COMPACT_CHECKPOINTS', '').strip() == '1'
         try:
-            np.save(stage / 'spike_clusters.npy', values)
-            # Windows _commit (os.fsync) requires a writable descriptor.
-            with (stage / 'spike_clusters.npy').open('r+b') as stream:
-                os.fsync(stream.fileno())
+            state_files = ['journal.json', 'metadata.json']
+            if not compact:
+                np.save(stage / 'spike_clusters.npy', values)
+                # Windows _commit (os.fsync) requires a writable descriptor.
+                with (stage / 'spike_clusters.npy').open('r+b') as stream:
+                    os.fsync(stream.fileno())
+                state_files.insert(0, 'spike_clusters.npy')
             _write_json(stage / 'journal.json', events)
             _write_json(stage / 'metadata.json', metadata)
             for name, value in documents.items():
                 _write_json(stage / name, value)
             descriptor = {
-                'version': 1,
+                'version': 2 if compact else 1,
                 'manifest_sha256': _digest(self.manifest),
                 'next_cluster_id': next_id,
                 'metadata_policy': self._metadata_policy(events),
                 'metadata_schema': self._metadata_schema(events, metadata),
                 'metadata_provenance': self._metadata_provenance(events),
-                'files': {
-                    name: _hash_file(stage / name)
-                    for name in ('spike_clusters.npy', 'journal.json', 'metadata.json', *documents)
-                },
+                'files': {name: _hash_file(stage / name) for name in (*state_files, *documents)},
                 'extra_documents': sorted(documents),
             }
+            if compact:
+                descriptor['assignments'] = {
+                    'encoding': 'journal_projection',
+                    'dtype': '<i8',
+                    'shape': [len(values)],
+                    'sha256': self._assignments_sha256(values),
+                }
             _write_json(stage / 'checkpoint.json', descriptor)
             _fsync_directory(stage)
             os.replace(stage, final)

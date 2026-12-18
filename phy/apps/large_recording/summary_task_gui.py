@@ -122,7 +122,12 @@ class StorePrompt(QDialog):
             layout.addWidget(
                 QLabel(
                     f'Free space needed during preparation: {inspection.peak_bytes / 1e9:.2f} GB; '
-                    f'combined store estimate: {inspection.budget_bytes / 1e9:.2f} GB',
+                    f'combined store estimate: {inspection.budget_bytes / 1e9:.2f} GB'
+                    + (
+                        f' at most, {inspection.required_bytes / 1e9:.2f} GB required'
+                        if 0 < inspection.required_bytes < inspection.budget_bytes
+                        else ''
+                    ),
                     self,
                 )
             )
@@ -207,20 +212,29 @@ class StorePrompt(QDialog):
         result = outcome.result
         self.available.setText(f'Available space: {result.free_bytes / 1e9:.2f} GB')
         problem = result.problem
+        inspection = self.inspection
+        budget = self.budget.value() * 1073741824
+        worst = inspection.budget_bytes or inspection.estimate.estimated_bytes
+        # Same rule as the CLI preflight: refuse only what cannot fit. The
+        # builders enforce the budget on the real bytes they write.
+        required = inspection.required_bytes or (
+            inspection.budget_bytes or inspection.estimate.required_bytes
+        )
         if result.exists:
             problem = (
                 'Choose a new directory. Use File > Attach summary store for an existing store.'
             )
-        elif result.free_bytes < (
-            self.inspection.peak_bytes or self.inspection.estimate.estimated_bytes
-        ):
+        elif result.free_bytes < (inspection.peak_bytes or inspection.estimate.peak_bytes):
             problem = 'There is not enough free space at this location.'
-        elif (
-            self.inspection.budget_bytes or self.inspection.estimate.estimated_bytes
-        ) > self.budget.value() * 1073741824:
+        elif required > budget:
             problem = 'The estimate exceeds the store budget. Increase the budget to build.'
-        elif not self.inspection.source_available:
+        elif not inspection.source_available:
             problem = 'Source unavailable. Use File > Locate summary source, or attach an existing store.'
+        elif worst > budget:
+            self.available.setText(
+                f'{self.available.text()}. The worst-case estimate exceeds the budget; '
+                'the real size is checked as it is written.'
+            )
         self.problem.setText(problem)
         self.build_button.setEnabled(not problem)
 

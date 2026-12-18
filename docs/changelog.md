@@ -13,6 +13,21 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Set `PHY_COMPACT_CHECKPOINTS=1` to avoid writing a full assignment array on
+  every save. [Compact checkpoints](long-recordings.md#compact-checkpoints)
+  keep every generation and verify reconstructed assignments on reopen.
+  Leave the option unset for compatibility with older readers.
+- Reuse parent history when verifying a restored recording and computing live
+  summaries. Verification still checks every assignment independently of the
+  replay writer.
+- Check the summary-store budget before preparing a bounded package. Timestamp
+  stores with cumulative history can now fit a budget below the worst-case
+  estimate when the global row order compresses well. The combined budget
+  includes the saved row order and excludes temporary build files.
+- Load and filter waveforms and compute window correlograms in the background
+  in the bounded GUI. Correlogram IDs now appear grey for units the curator
+  marks as MUA or noise. The Parent column shows the original ID when a
+  restored unit receives a new one.
 - Keep the GUI responsive during long curation sessions with many merges: the
   prefetch planner, which runs on the GUI thread after every selection, edit and
   finished job, now ranks each queued unit by template similarity once per

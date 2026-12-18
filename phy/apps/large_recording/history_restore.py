@@ -5,11 +5,16 @@ from .history_v2 import _descendants, _trees, node_order
 from .source import hash_json
 
 
-def node_slots(catalog, refs=None):
-    admission(catalog)
+def node_slots(catalog, refs=None, prepared=None):
+    """Each node's frontier slots; ``prepared`` reuses its one-time admission."""
+    if prepared is not None:
+        atoms = prepared.check(catalog).descendants
+    else:
+        admission(catalog)
+        atoms = _descendants(catalog)
     # A quarter of the history budget, and never less than the earlier 16 MiB.
     limit = max(16 * 1024**2, history_memory_budget() // 4)
-    atoms, result = _descendants(catalog), {}
+    result = {}
     nodes = catalog['nodes']
     if refs is not None:
         needed, pending = {}, list(refs)
@@ -119,12 +124,22 @@ def alternatives(catalog, expression):
     )
 
 
-def archived_nodes(catalog):
-    """Runtime view of the complete DAG, including retired overlapping nodes."""
+def archived_nodes(catalog, prepared=None):
+    """Runtime view of the complete DAG, including retired overlapping nodes.
+
+    With the owner's ``prepared`` view, the nodes are built once and shared:
+    they are frozen, and each call returns a new mapping of them.
+    """
+    if prepared is not None:
+        return dict(prepared.check(catalog).archived)
+    return _archived_nodes(catalog)
+
+
+def _archived_nodes(catalog, prepared=None):
     from .runtime import Node
 
-    sets, built = node_slots(catalog), {}
-    roots = _trees(catalog)
+    sets, built = node_slots(catalog, prepared=prepared), {}
+    roots = _trees(catalog) if prepared is None else prepared.trees
     owners, root_tokens = {}, {}
     for unit, tree in roots.items():
         root_tokens[int(unit)] = set(tree['tokens'])

@@ -973,3 +973,73 @@ def test_single_parent_restore_menu_uses_cheap_availability(tempdir, qtbot, monk
     finally:
         gui.close()
         controller.close()
+
+
+def test_restore_menu_right_click_neither_warns_nor_offers_restore_in_merge_mode(
+    tempdir, qtbot, monkeypatch, caplog
+):
+    import logging
+
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtGui import QContextMenuEvent
+
+    from phy.gui.qt import QMenu
+
+    controller = _mock_controller(tempdir, MyControllerFull)
+    gui = controller.create_gui(do_prompt_save=False)
+    gui.show()
+    qtbot.addWidget(gui)
+    try:
+        supervisor = controller.supervisor
+        other = supervisor.merge([2, 3]).added[0]
+        supervisor.block()
+        target = supervisor.merge([0, 1]).added[0]
+        supervisor.block()
+        supervisor.select([target])
+        supervisor.block()
+        menus, chosen = [], []
+
+        def exec_(menu, *args):
+            menus.append([(a.text(), a.isEnabled()) for a in menu.actions()])
+            if chosen:
+                menu.actions()[0].trigger()
+
+        monkeypatch.setattr(QMenu, 'exec_', exec_)
+        table = supervisor.cluster_view
+        viewport = table.table_view.viewport()
+
+        def right_click_menu(unit):
+            # A physical secondary press is followed by Qt's context-menu event.
+            pos = table.table_view.visualRect(table._proxy_index_for_id(unit)).center()
+            qtbot.mouseClick(viewport, Qt.RightButton, pos=pos)
+            event = QContextMenuEvent(QContextMenuEvent.Mouse, pos, viewport.mapToGlobal(pos))
+            assert controller.parent_inspection._context_menu.eventFilter(viewport, event)
+            supervisor.block()
+
+        chosen.append(True)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger='phy'):
+            right_click_menu(target)
+        # The selected unit's own right-click restored it without a transfer warning.
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert menus[-1] == [('Restore parents in Merge Mode', True)]
+        assert supervisor.selection.state.is_merge_mode
+        assert target not in supervisor.clustering.cluster_ids
+
+        # Inside the restore workspace another restore is refused up front.
+        chosen.clear()
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger='phy'):
+            right_click_menu(other)
+        assert menus[-1] == [('Leave Merge Mode to restore parents', False)]
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+        supervisor.toggle_merge_mode()
+        supervisor.block()
+        supervisor.select([other])
+        supervisor.block()
+        right_click_menu(other)
+        assert menus[-1] == [('Restore parents in Merge Mode', True)]
+    finally:
+        gui.close()
+        controller.close()

@@ -216,7 +216,100 @@ def validate_catalog(
     return catalog
 
 
-def unit_trees(catalog):
+class PreparedHistory:
+    """Derived views of one validated catalog, prepared once for one owner.
+
+    A history catalog cannot change while its owner (a summary reader, a
+    replay verification pass, a curation session) holds it, yet each uncached
+    query re-admits and recompiles the whole catalog. The owner instead keeps
+    this object beside its catalog: admission runs once here, against the same
+    budget as an uncached query, and the compatibility trees, archived nodes
+    and root token sets are built at most once and then reused.
+
+    There is deliberately no process-wide or revision-keyed cache. A view is
+    bound to the exact catalog object it was prepared from, and every query
+    checks that binding (identity plus a structural signature) before reuse.
+    """
+
+    def __init__(self, catalog, memory_bytes=None):
+        if not isinstance(catalog, dict) or 'binding' not in catalog:
+            raise ValueError('Prepared parent history requires an authenticated catalog.')
+        self.catalog = catalog
+        self.binding = catalog['binding']
+        self.version = catalog['version']
+        self._signature = _catalog_signature(catalog)
+        self.admitted = None
+        if self.version == 2:
+            from .history_memory import admission
+
+            self.admitted = admission(catalog, memory_bytes)
+        self._trees = None
+        self._descendants = None
+        self._archived = None
+        self._root_tokens = {}
+
+    def check(self, catalog):
+        """Refuse reuse for any catalog other than the one prepared."""
+        if catalog is not self.catalog or _catalog_signature(catalog) != self._signature:
+            raise ValueError('Prepared parent history belongs to a different catalog.')
+        return self
+
+    @property
+    def trees(self):
+        if self._trees is None:
+            if self.version == 2:
+                from .history_v2 import _trees
+
+                self._trees = _trees(self.catalog, self.descendants)
+            else:
+                self._trees = self.catalog['units']
+        return self._trees
+
+    @property
+    def descendants(self):
+        if self._descendants is None:
+            from .history_v2 import _descendants
+
+            self._descendants = _descendants(self.catalog)
+        return self._descendants
+
+    @property
+    def archived(self):
+        if self._archived is None:
+            from .history_restore import _archived_nodes
+
+            self._archived = _archived_nodes(self.catalog, self)
+        return self._archived
+
+    def root_tokens(self, unit):
+        """The token set of one live root, or None if the unit has no history."""
+        key = str(unit)
+        if key not in self._root_tokens:
+            tree = self.trees.get(key)
+            self._root_tokens[key] = None if tree is None else frozenset(tree['tokens'])
+        return self._root_tokens[key]
+
+
+def _catalog_signature(catalog):
+    return (
+        catalog.get('binding'),
+        catalog.get('revision'),
+        catalog.get('version'),
+        len(catalog.get('atoms', ())),
+        len(catalog.get('nodes', ())),
+        len(catalog.get('frontier', ())),
+        len(catalog.get('roots', catalog.get('units', ()))),
+    )
+
+
+def prepare_history(catalog, memory_bytes=None):
+    """A PreparedHistory for an optional catalog (None when there is no history)."""
+    return None if catalog is None else PreparedHistory(catalog, memory_bytes)
+
+
+def unit_trees(catalog, prepared=None):
+    if prepared is not None:
+        return prepared.check(catalog).trees
     if catalog['version'] == 2:
         from .history_v2 import trees
 
@@ -224,7 +317,7 @@ def unit_trees(catalog):
     return catalog['units']
 
 
-def initial_nodes(catalog, unit_ids, counts):
+def initial_nodes(catalog, unit_ids, counts, prepared=None):
     """Create runtime ancestry whose predicates use current source IDs, not old IDs."""
     from .runtime import Node
 
@@ -241,7 +334,7 @@ def initial_nodes(catalog, unit_ids, counts):
     if catalog and catalog['version'] == 2:
         from .history_restore import archived_nodes
 
-        archived = archived_nodes(catalog)
+        archived = archived_nodes(catalog, prepared=prepared)
         nodes = {}
         from dataclasses import replace
 
@@ -254,7 +347,7 @@ def initial_nodes(catalog, unit_ids, counts):
     nodes = {}
     for unit, count in zip(unit_ids, counts, strict=True):
         unit = int(unit)
-        tree = unit_trees(catalog).get(str(unit)) if catalog else None
+        tree = unit_trees(catalog, prepared).get(str(unit)) if catalog else None
         nodes[unit] = (
             build(unit, tree)
             if tree
@@ -266,18 +359,23 @@ def initial_nodes(catalog, unit_ids, counts):
             nodes[unit] = replace(nodes[unit], expression={'kind': 'source', 'unit': unit})
         if nodes[unit].count != int(count):
             raise ValueError('Historical full count disagrees with source catalog.')
-    if catalog and not set(unit_trees(catalog)) <= set(map(str, unit_ids)):
+    if catalog and not set(unit_trees(catalog, prepared)) <= set(map(str, unit_ids)):
         raise ValueError('History references an absent source unit.')
     return nodes
 
 
-def history_maps(catalog, unit_ids):
-    """Independent interpreters consume the same authenticated initial references."""
-    trees = unit_trees(catalog) if catalog else {}
+def history_maps(catalog, unit_ids, prepared=None):
+    """Independent interpreters consume the same authenticated initial references.
+
+    ``prepared`` is the owner's PreparedHistory of this catalog; without it the
+    catalog is admitted and compiled again on every call.
+    """
+    trees = unit_trees(catalog, prepared) if catalog else {}
     nodes = initial_nodes(
         catalog,
         unit_ids,
         [trees[str(u)]['count'] if str(u) in trees else 0 for u in unit_ids],
+        prepared=prepared,
     )
     historical, merges = {}, {}
 
@@ -299,7 +397,7 @@ def history_maps(catalog, unit_ids):
     if catalog and catalog['version'] == 2:
         from .history_restore import archived_nodes
 
-        for n in archived_nodes(catalog).values():
+        for n in archived_nodes(catalog, prepared=prepared).values():
             visit(n)
     for n in nodes.values():
         visit(n)
@@ -359,8 +457,12 @@ class MembershipMemo(dict):
         self.partition_binding = partition_binding
 
 
-def validate_expression(expression, catalog):
-    """Validate token sets against the current source unit and catalog binding."""
+def validate_expression(expression, catalog, prepared=None):
+    """Validate token sets against the current source unit and catalog binding.
+
+    Every call checks the expression itself; ``prepared`` only reuses the
+    owner's already admitted root token sets instead of recompiling the catalog.
+    """
     if (
         catalog is None
         or set(expression) != {'kind', 'unit', 'binding', 'tokens'}
@@ -369,15 +471,19 @@ def validate_expression(expression, catalog):
         or type(expression['unit']) is not int
     ):
         raise ValueError('Inherited membership partition binding mismatch.')
-    tree = unit_trees(catalog).get(str(expression['unit']))
+    if prepared is not None:
+        root = prepared.check(catalog).root_tokens(expression['unit'])
+    else:
+        tree = unit_trees(catalog).get(str(expression['unit']))
+        root = None if tree is None else set(tree['tokens'])
     tokens = expression['tokens']
     if (
-        tree is None
+        root is None
         or not isinstance(tokens, (list, tuple))
         or not tokens
         or any(type(t) is not int for t in tokens)
         or list(tokens) != sorted(set(tokens))
-        or not set(tokens) <= set(tree['tokens'])
+        or not set(tokens) <= root
     ):
         raise ValueError('Inherited membership token set is absent from catalog.')
 

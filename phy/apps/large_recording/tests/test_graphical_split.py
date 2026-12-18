@@ -46,6 +46,7 @@ def test_drag_k_semantic_commit_waveform_preview_history_save_replay(qtbot, tmp_
         waveform = gui.get_view('WaveformView')
         waveform.waveforms_type = 'waveforms'
         waveform.plot()
+        assert controller.wait_evidence_views()
         drag_threshold(qtbot, view, 4.5)
         threshold = view.split_threshold
         drawn = waveform._displayed_bunchs[0].spike_ids

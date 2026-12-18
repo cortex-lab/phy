@@ -1,5 +1,6 @@
 """Descriptive statistics restricted to retained contiguous observation windows."""
 
+from bisect import bisect_left
 from decimal import ROUND_FLOOR, Decimal
 
 import numpy as np
@@ -210,7 +211,10 @@ def window_correlograms(
         start, end = int(first_tick), int(last_tick)
         if not 0 <= start < end:
             raise ValueError('Observation windows must have positive integer-clock exposure.')
-        first, last = np.searchsorted(samples, [start, end])
+        # Bisect in place: np.searchsorted with Python-int keys may cast every
+        # sample to a common dtype (a full copy per window, float64 for uint64).
+        first = bisect_left(samples, start)
+        last = bisect_left(samples, end, first)
         if last - first > tail:
             raise ValueError('Sampled observation window exceeds row/scratch budget.')
         selected = np.isin(clusters[first:last], ids)

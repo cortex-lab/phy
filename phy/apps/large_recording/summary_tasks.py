@@ -39,6 +39,10 @@ class StoreInspection:
     additional_bytes: int = 0
     peak_bytes: int = 0
     budget_bytes: int = 0
+    # Bytes that must fit the budget for the build to start; budget_bytes is
+    # the worst case. They differ by an attached store's real size or by a
+    # compressible global row order, both enforced on actual bytes when built.
+    required_bytes: int = 0
 
 
 @dataclass(frozen=True)
@@ -66,6 +70,7 @@ def inspect_summary_store(request, context):
 
     available = Path(estimate.source_path).is_dir()
     compatible, optimized, supported, path = False, False, True, ''
+    rows = None
     with LiveSummaryEngine(request.package) as engine:
         try:
             with SummaryStore(engine) as store:
@@ -73,17 +78,29 @@ def inspect_summary_store(request, context):
                 estimate = estimate_summary_store(
                     request.package, source_dir=request.source, timestamps=store.timestamps
                 )
+                # The amplitude-index build charges the attached store's real
+                # size, including its global row order, to the same budget.
+                rows = store.disk_bytes()
             available = True  # Existing rows are sufficient; original source may be offline.
         except (OSError, ValueError, KeyError, TypeError):
             pass
+        required_rows = estimate.required_bytes if rows is None else rows
         try:
             ranges = estimate_range_index(engine)
             additional = ranges.final_bytes + (0 if compatible else estimate.estimated_bytes)
-            peak = ranges.peak_extra_bytes + (0 if compatible else estimate.estimated_bytes)
+            # Row-store scratch is released before the index is sorted.
+            peak = (
+                ranges.peak_extra_bytes
+                if compatible
+                else max(estimate.peak_bytes, estimate.estimated_bytes + ranges.peak_extra_bytes)
+            )
             budget = ranges.final_bytes + estimate.estimated_bytes
+            required = ranges.final_bytes + required_rows
         except RangeUnavailableError:
             supported = False
-            additional = peak = budget = estimate.estimated_bytes
+            additional = budget = estimate.estimated_bytes
+            peak = estimate.peak_bytes
+            required = required_rows
         if compatible and supported:
             try:
                 index = AmplitudeRangeIndex(engine)
@@ -94,7 +111,16 @@ def inspect_summary_store(request, context):
             except (OSError, ValueError, KeyError, TypeError):
                 pass
     return StoreInspection(
-        estimate, compatible, available, path, optimized, supported, additional, peak, budget
+        estimate,
+        compatible,
+        available,
+        path,
+        optimized,
+        supported,
+        additional,
+        peak,
+        budget,
+        required,
     )
 
 

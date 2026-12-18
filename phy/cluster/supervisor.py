@@ -311,6 +311,7 @@ class ClusterView(Table):
     """
 
     _required_columns = ('n_spikes',)
+    _column_labels = {'parent_origin': 'Parent'}
     _view_name = 'cluster_view'
     _styles = _CLUSTER_VIEW_STYLES
     _selection_debounce_delay = 50
@@ -364,6 +365,10 @@ class ClusterView(Table):
         if 'id' in columns:
             columns.remove('id')
         columns = ['id'] + list(columns)
+        # A restored unit's original ID reads beside its current ID.
+        if 'parent_origin' in columns:
+            columns.remove('parent_origin')
+            columns.insert(1, 'parent_origin')
         # Add required columns if needed.
         for col in self._required_columns:
             if col not in columns:
@@ -376,6 +381,13 @@ class ClusterView(Table):
         # Default sort.
         sort = sort or ('n_spikes', 'desc')
         self._init_table(columns=columns, value_names=value_names, data=data, sort=sort)
+
+    def set_column_order(self, names):
+        """Restore a saved order; a column the saved order predates stays beside ID."""
+        names = list(names or ())
+        if names and 'parent_origin' in self.columns and 'parent_origin' not in names:
+            names.insert(names.index('id') + 1 if 'id' in names else 0, 'parent_origin')
+        super().set_column_order(names)
 
     def _set_styles(self):
         self.add_style(self._styles)
@@ -429,7 +441,7 @@ class SimilarityView(ClusterView):
     """
 
     _required_columns = ('n_spikes', 'similarity', 'closest_to')
-    _column_labels = {'closest_to': 'Closest to'}
+    _column_labels = {'closest_to': 'Closest to', 'parent_origin': 'Parent'}
     _view_name = 'similarity_view'
 
     def __init__(self, *args, **kwargs):
@@ -1321,7 +1333,7 @@ class Supervisor:
         self.cluster_view = ClusterView(
             gui,
             data=self.cluster_info,
-            columns=self.columns,
+            columns=self.columns + ['parent_origin'],
             sort=sort,
             skip_masked=self.skip_masked_clusters,
         )
@@ -1338,7 +1350,7 @@ class Supervisor:
         # Create the similarity view.
         self.similarity_view = SimilarityView(
             gui,
-            columns=self.columns + ['similarity'],
+            columns=self.columns + ['parent_origin', 'similarity'],
             sort=('similarity', 'desc'),
             skip_masked=self.skip_masked_similar,
         )
@@ -1460,7 +1472,7 @@ class Supervisor:
         """Recreate the cluster view."""
         logger.debug('Reset the cluster view.')
         self.cluster_view._reset_table(
-            data=self.cluster_info, columns=self.columns, sort=self._sort
+            data=self.cluster_info, columns=self.columns + ['parent_origin'], sort=self._sort
         )
 
     def _clusters_added(self, cluster_ids):
@@ -2031,7 +2043,19 @@ class Supervisor:
 
     def _transfer_row_on_right_click(self, sender, cluster_id):
         """Transfer exactly the secondary-clicked row to the opposite workflow role."""
-        if sender in (self.cluster_view, self.merge_view):
+        if sender is self.cluster_view:
+            # The same secondary click opens the Cluster View context menu
+            # (parent restoration). Cluster View has no transfer role in Merge
+            # mode: never move a staged unit out of Merge from it. In Normal
+            # mode the sole primary row cannot move; reject that silently rather
+            # than reporting a transfer the curator did not ask for.
+            self._settle_selection()
+            state = self.selection.state
+            if state.is_merge_mode or state.cluster_ids == (cluster_id,):
+                logger.debug('Right-click on Cluster %s transfers nothing.', cluster_id)
+                return
+            self.transfer_to_similarity((cluster_id,))
+        elif sender is self.merge_view:
             self.transfer_to_similarity((cluster_id,))
         elif sender is self.similarity_view:
             self.transfer_to_primary((cluster_id,))
@@ -2691,7 +2715,14 @@ class Supervisor:
             new_cluster_ids=new_cluster_ids,
             historical_metadata=historical_metadata,
         )
-        self.parent_origins.update({c: p for c, p in out.parent_restore_origins.items() if c != p})
+        renamed = {c: p for c, p in out.parent_restore_origins.items() if c != p}
+        self.parent_origins.update(renamed)
+        if self.gui is not None and renamed:
+            # Table rows were added by the clustering event, before the origins
+            # were known; patch only the fresh IDs' original-ID cells.
+            patches = [{'id': c, 'parent_origin': f'was {p}'} for c, p in renamed.items()]
+            self.cluster_view.change(patches)
+            self.similarity_view.change(patches)
         ordered = tuple(out.parent_restore_origins)
         bindings = {
             child: colors[parent]

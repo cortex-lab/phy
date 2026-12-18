@@ -14,10 +14,12 @@ from .curation import (
     _write_json,
     interpret_events,
     project_assignments,
+    reference_restore_expressions,
 )
 from .file_copy import copy_source_file
 from .metadata import complete_schema, write_metadata
 from .parameters import rewrite_replay_params_bytes
+from .parent_history import prepare_history
 from .replay_program import AssignmentProgram
 from .source import PER_SPIKE, Source, _has_raw_paths, close_array, hash_file, publish_directory
 from .streaming import UnitRows, bounded_map, check_cancel, worker_count
@@ -318,6 +320,20 @@ def _apply_curation(
         if curated.metadata != metadata:
             raise ValueError('Curated output metadata failed exact round-trip validation.')
         actual = curated.arrays['spike_clusters.npy'].reshape(-1)
+        # The sequential reference resolves its restore memberships once, from
+        # the full source catalog, with its own prepared history view: the
+        # catalog is admitted once for the pass rather than several times per
+        # batch, and nothing is shared with the compiled program or writer.
+        reference_restores = (
+            reference_restore_expressions(
+                source.unit_ids,
+                session.events,
+                session.parent_history,
+                prepared=prepare_history(session.parent_history),
+            )
+            if has_split
+            else None
+        )
 
         def verify(batch):
             check_cancel(cancel)
@@ -327,7 +343,11 @@ def _apply_curation(
             # the new compiler. Merge-only journals retain their existing fast map.
             expected_batch = (
                 project_assignments(
-                    batch['spike_clusters.npy'], session.events, batch, session.parent_history
+                    batch['spike_clusters.npy'],
+                    session.events,
+                    batch,
+                    session.parent_history,
+                    restore_expressions=reference_restores,
                 )
                 if has_split
                 else targets[lookup(batch['spike_clusters.npy'])]

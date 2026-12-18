@@ -255,7 +255,10 @@ An unchanged historical component returns with its original ID, recorded labels,
 producer metrics, and applicable SLAY review state. Review decisions remain
 recorded; their live applicability is recomputed from their original membership
 scope. Changed components receive fresh IDs, start unlabelled, and show **was N**
-in the parent-origin column. The merged unit's labels are not copied to its parents.
+in the **Parent** column of Cluster View, Similarity View and Merge View. For
+example, a row with ID 629 and **was 605** came from unit 605. Leave Merge
+mode before starting a second restoration. The merged unit's labels are not
+copied to its parents.
 An original ID already occupied by another live unit causes an atomic rejection.
 
 New histories retain metadata snapshots alongside certified membership. Older

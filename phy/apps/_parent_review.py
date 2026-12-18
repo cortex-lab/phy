@@ -810,9 +810,17 @@ class ParentInspection:
                     if session is not None
                     else (target in inspection.lineage.records)
                 )
+                # Restoration starts from Normal mode; restored units can be
+                # restored again (recursively) after leaving Merge mode.
+                merging = inspection.controller.supervisor.selection.state.is_merge_mode
                 action = menu.addAction(
-                    'Restore parents in Merge Mode' if available else 'No recorded parents'
+                    'No recorded parents'
+                    if not available
+                    else 'Leave Merge Mode to restore parents'
+                    if merging
+                    else 'Restore parents in Merge Mode'
                 )
+                available = available and not merging
                 action.setEnabled(available)
                 if available:
                     action.triggered.connect(
