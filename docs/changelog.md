@@ -13,6 +13,8 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Fix a missing firing rate in the cluster table when a full-recording summary
+  finishes during a merge of a newly split unit.
 - Set `PHY_COMPACT_CHECKPOINTS=1` to avoid writing a full assignment array on
   every save. [Compact checkpoints](long-recordings.md#compact-checkpoints)
   keep every generation and verify reconstructed assignments on reopen.

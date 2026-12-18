@@ -1,5 +1,8 @@
 """Incremental table refresh in the bounded GUI equals a full rebuild."""
 
+import threading
+
+from phy.apps.large_recording.live_summaries import LiveSummaryEngine
 from phy.apps.large_recording.supervisor import _table_values_equal
 from phy.apps.large_recording.tests.test_adapter import make_controller
 
@@ -49,18 +52,41 @@ def _count_rebuilds(supervisor, monkeypatch):
     return calls
 
 
-def test_unit_merged_during_its_parts_job_settles(qtbot, tmp_path):
+def _gate_summary_jobs(monkeypatch):
+    """Hold worker jobs in ``LiveSummaryEngine.resolve`` until released."""
+    started, release, published = threading.Event(), threading.Event(), threading.Event()
+    resolve = LiveSummaryEngine.resolve
+
+    def gated(self, *args, **kwargs):
+        started.set()
+        if not release.wait(10):
+            raise TimeoutError('summary job was never released')
+        try:
+            return resolve(self, *args, **kwargs)
+        finally:
+            published.set()
+
+    monkeypatch.setattr(LiveSummaryEngine, 'resolve', gated)
+    return started, release, published
+
+
+def test_unit_merged_during_its_parts_job_settles(qtbot, tmp_path, monkeypatch):
     _, controller = make_controller(tmp_path)
     gui = controller.create_gui(default_views=['UnitStabilityView'], do_prompt_save=False)
     supervisor = controller.supervisor
     service = controller._live_summaries
+    release = threading.Event()
     try:
         _settle(qtbot, service)
+        started, release, _ = _gate_summary_jobs(monkeypatch)
         selected, remainder = supervisor.split_source_amplitude(0, 4).added
-        qtbot.waitUntil(lambda: service._running is not None, timeout=10000)
+        qtbot.waitUntil(started.is_set, timeout=10000)
         # Merge a split child while the job computing it is still running: the
         # merged unit becomes available from its parts, without its own job.
+        assert service._running is not None
         merged = supervisor.merge([selected, 1]).added[0]
+        assert service._running is not None
+        release.set()
         _settle(qtbot, service)
         assert controller.get_full_count(merged) is not None
         row = supervisor.cluster_view.get(merged)
@@ -78,6 +104,54 @@ def test_unit_merged_during_its_parts_job_settles(qtbot, tmp_path):
         _settle(qtbot, service)
         _assert_tables_match_full_rebuild(supervisor)
     finally:
+        release.set()
+        gui.close()
+        controller.close()
+
+
+def test_summary_published_while_a_row_is_built_keeps_cells_consistent(
+    qtbot, tmp_path, monkeypatch
+):
+    _, controller = make_controller(tmp_path)
+    gui = controller.create_gui(default_views=['UnitStabilityView'], do_prompt_save=False)
+    supervisor = controller.supervisor
+    service = controller._live_summaries
+    release = threading.Event()
+    try:
+        _settle(qtbot, service)
+        started, release, published = _gate_summary_jobs(monkeypatch)
+        selected, remainder = supervisor.split_source_amplitude(0, 4).added
+        qtbot.waitUntil(started.is_set, timeout=10000)
+        assert controller.get_full_count(remainder) is None
+
+        # The merge rebuilds every row. While the remainder's row is built, its
+        # first summary read misses; the held job then publishes the remainder's
+        # summary to the real disk cache before the row's next summary read.
+        total_count = service.total_count
+        reads = []
+
+        def interleaved(cluster_id):
+            value = total_count(cluster_id)
+            if cluster_id == remainder and not release.is_set():
+                reads.append(value)
+                release.set()
+                assert published.wait(10)
+            return value
+
+        monkeypatch.setattr(service, 'total_count', interleaved)
+        supervisor.merge([selected, 1])
+        assert reads == [None] and release.is_set()
+
+        full_count = controller.get_full_count(remainder)
+        assert full_count is not None
+        row = supervisor.cluster_view.get(remainder)
+        assert row['full_count'] == full_count
+        assert row['fr'] == controller.get_mean_firing_rate(remainder)
+        assert row['evidence'] == 'sampled windows'
+        _settle(qtbot, service)
+        _assert_tables_match_full_rebuild(supervisor)
+    finally:
+        release.set()
         gui.close()
         controller.close()
 

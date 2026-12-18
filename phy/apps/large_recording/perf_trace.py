@@ -273,6 +273,9 @@ def _thread_cpu():
 class _Sampler(threading.Thread):
     """Detect GUI-thread stalls from a late heartbeat; sample every thread's stack."""
 
+    # The pause between stack samples; the OS may oversleep it under load.
+    _sample_pause = staticmethod(time.sleep)
+
     def __init__(self, stream):
         super().__init__(name='phy-perf-trace', daemon=True)
         self._stream = stream
@@ -312,7 +315,7 @@ class _Sampler(threading.Thread):
                         _frame_summary(frame)
                     ] += 1
             samples += 1
-            time.sleep(STALL_SAMPLE_S)
+            self._sample_pause(STALL_SAMPLE_S)
         if not self._alive():
             return
         end = _activity['heartbeat']

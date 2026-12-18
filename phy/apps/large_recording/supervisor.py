@@ -356,7 +356,8 @@ class BoundedSupervisor(Supervisor):
             raise ValueError(f'This bounded package does not allow {name} operations.')
 
     def get_cluster_info(self, cluster_id, exclude=()):
-        info = super().get_cluster_info(cluster_id, exclude=exclude)
+        # The base computes every metric and only filters ``exclude`` out.
+        info = super().get_cluster_info(cluster_id)
         # Producer TSV labels may use metric names. They must not overwrite
         # authoritative complete-sorting counts/rates with inherited values.
         meta_fields = set(self.cluster_meta.fields)
@@ -372,7 +373,18 @@ class BoundedSupervisor(Supervisor):
             # producer label of the same name overwrote.
             if name not in exclude and name in self.cluster_metrics and name in meta_fields:
                 info[name] = self.cluster_metrics[name](cluster_id)
-        return info
+        # The worker may publish a summary between the firing-rate and count
+        # reads. Once full_count is known, incremental refresh skips this row.
+        # Retry only a missing built-in rate, using the now cached count.
+        if (
+            info.get('fr') is None
+            and info.get('full_count') is not None
+            and 'fr' not in exclude
+            and 'fr' in self.cluster_metrics
+            and self.cluster_metrics['fr'] is self._metadata_independent_metrics.get('fr')
+        ):
+            info['fr'] = self.cluster_metrics['fr'](cluster_id)
+        return {k: v for k, v in info.items() if k not in exclude} if exclude else info
 
     def _builtin_metrics_only(self):
         """Whether every metric provider is a built-in one, with known dependencies."""

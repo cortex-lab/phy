@@ -1,6 +1,8 @@
 """The opt-in performance trace and the GUI activity monitor."""
 
+import io
 import json
+import threading
 import time
 
 import pytest
@@ -93,4 +95,38 @@ def test_monitor_input_and_stall_sampling(qtbot, trace):
         if e['type'] == 'stall'
         and any('_blocking_gui_work' in stack for _, stack in e['stacks'].get('MainThread', ()))
     ]
-    assert stall['duration_s'] > 0.4 and stall['samples'] > 5
+    # The sampling rate depends on OS scheduling (see the deterministic test below).
+    assert stall['duration_s'] > 0.4 and stall['samples'] >= 1
+
+
+def test_stall_sampling_repeats_until_heartbeat(activity, monkeypatch):
+    stream = io.StringIO()
+    monkeypatch.setitem(perf_trace._trace, 'stream', stream)
+    monkeypatch.setitem(perf_trace._trace, 'start', time.monotonic())
+    monkeypatch.setitem(perf_trace._trace, 'bytes', 0)
+    beat = 100.0
+    activity.update(heartbeat=beat, input=float('-inf'), input_kind='Wheel')
+    sampler = perf_trace._Sampler(stream)
+    pauses = []
+
+    def pause(seconds):
+        # A controlled clock: the GUI heartbeat resumes after the 8th sample.
+        pauses.append(seconds)
+        if len(pauses) == 8:
+            activity['heartbeat'] = beat + 0.75
+
+    sampler._sample_pause = pause
+    # Sample from another thread, as in production: the waiting test thread is sampled.
+    thread = threading.Thread(target=sampler._stall, args=(beat,))
+    thread.start()
+    thread.join(10)
+    assert not thread.is_alive()
+    assert pauses == [perf_trace.STALL_SAMPLE_S] * 8
+    (stall,) = [json.loads(line) for line in stream.getvalue().splitlines()]
+    assert stall['type'] == 'stall'
+    assert stall['samples'] == 8 and stall['duration_s'] == 0.75
+    assert stall['since_input_s'] is None and stall['input_kind'] == 'Wheel'
+    # Every sample of this (sampled) thread is aggregated into its stack counts.
+    stacks = stall['stacks']['MainThread']
+    assert sum(count for count, _ in stacks) == 8
+    assert any('test_stall_sampling_repeats_until_heartbeat' in stack for _, stack in stacks)
