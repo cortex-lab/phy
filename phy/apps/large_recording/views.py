@@ -655,8 +655,8 @@ class SampledCorrelogramView(CorrelogramView):
         if legend is None:
             return
         groups = self._proposition_labels.groups
-        # With curator colors, IDs never take proposition colors: the legend
-        # lists pending groups uncolored rather than implying colored IDs.
+        # Pending SLAY groups keep their colors on their IDs; with curator
+        # colors, the other IDs show the curator's label (white or grey).
         curator = self._curator_colors_enabled
         items, details = (
             [],
@@ -666,11 +666,7 @@ class SampledCorrelogramView(CorrelogramView):
             rgb = ','.join(str(round(component * 255)) for component in group.color[:3])
             suffix = ' (active)' if group.active else ''
             if len(items) < 4:
-                items.append(
-                    f'{group.display_id}{suffix}'
-                    if curator
-                    else f'<span style="color:rgb({rgb})">{group.display_id}{suffix}</span>'
-                )
+                items.append(f'<span style="color:rgb({rgb})">{group.display_id}{suffix}</span>')
             hidden = (
                 self._proposition_visible_keys is not None
                 and group.key not in self._proposition_visible_keys
@@ -695,9 +691,7 @@ class SampledCorrelogramView(CorrelogramView):
         if overlapping:
             items.append('* multiple groups')
             details.append(
-                '* marks IDs in several groups (active groups first).'
-                if curator
-                else 'Overlapping IDs use their first listed color (active groups first); '
+                'Overlapping IDs use their first listed color (active groups first); '
                 '* retains all groups.'
             )
             details.extend(
@@ -706,13 +700,14 @@ class SampledCorrelogramView(CorrelogramView):
             )
         if curator:
             legend.setText(
-                'SLAY pending: '
+                'SLAY IDs: '
                 + ' · '.join(items)
-                + ' — ID color: your label (white: not labelled or good; grey: MUA/noise)'
+                + ' — other IDs: your label (white: not labelled or good; grey: MUA/noise)'
             )
             details.append(
-                'ID colors show your own labels, not SLAY propositions: white IDs are not '
-                'labelled yet (or good), grey IDs are labelled MUA or noise.'
+                'IDs in a pending SLAY group take its color, even when labelled MUA or noise. '
+                'Other IDs show your own label: white if not labelled yet (or good), grey if '
+                'labelled MUA or noise.'
             )
         else:
             legend.setText('SLAY IDs: ' + ' · '.join(items))
@@ -720,15 +715,17 @@ class SampledCorrelogramView(CorrelogramView):
         legend.setToolTip('\n'.join(details))
         legend.setVisible(bool(groups))
 
-    # Curator-rejected units use the Cluster View's row shades for these groups.
+    # Curator-rejected units outside pending proposition groups: greys darker
+    # than the Cluster View's row shades, so MUA stands out from white IDs.
     _CURATOR_GROUP_LABEL_COLORS = {
-        'mua': (0xAF / 255, 0xAF / 255, 0xAF / 255, 1.0),
-        'noise': (0x77 / 255, 0x77 / 255, 0x77 / 255, 1.0),
+        'mua': (0x80 / 255, 0x80 / 255, 0x80 / 255, 1.0),  # 50% of white
+        'noise': (0x59 / 255, 0x59 / 255, 0x59 / 255, 1.0),  # 35% of white
     }
 
     # Optional ``cluster_id -> group`` callable (the bounded GUI sets it to the
-    # Supervisor's cluster metadata). When set, edge IDs show the curator's
-    # own labels instead of producer proposition colors.
+    # Supervisor's cluster metadata). When set, edge IDs outside every pending
+    # proposition group show the curator's own labels; pending group members
+    # keep their proposition colors.
     cluster_group = None
 
     @property
@@ -739,8 +736,9 @@ class SampledCorrelogramView(CorrelogramView):
         """Return the edge-ID color of every unit from the curator's label.
 
         With a ``cluster_group`` provider, IDs labelled MUA or noise are grey and
-        all others (not labelled yet, or good) are white, whatever their pending
-        proposition membership. Without one, the mapping is empty and IDs keep
+        all others (not labelled yet, or good) are white. ``_plot_labels`` uses
+        these only for IDs outside every pending proposition group, whose colors
+        take precedence. Without a provider, the mapping is empty and IDs keep
         their proposition colors. Lookups are O(displayed labels): no table or
         spike data is read.
         """
@@ -760,7 +758,12 @@ class SampledCorrelogramView(CorrelogramView):
         curator_colors = self._curator_label_colors(self.cluster_ids)
         for k, cluster_id in enumerate(self.cluster_ids):
             annotation = self._proposition_labels.annotations[cluster_id]
-            color = curator_colors.get(cluster_id, annotation.color)
+            # A pending SLAY group's color takes precedence over the curator's grey.
+            color = (
+                annotation.color
+                if annotation.groups
+                else curator_colors.get(cluster_id, annotation.color)
+            )
             for pos, anchor, box_index in (
                 ([-1, 0], [-1, 0], (k, 0)),
                 ([0, -1], [0, -1], (n - 1, k)),

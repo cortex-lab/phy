@@ -26,10 +26,12 @@ behavior they verify rather than listed separately.
   stores with cumulative history can now fit a budget below the worst-case
   estimate when the global row order compresses well. The combined budget
   includes the saved row order and excludes temporary build files.
+- Keep pending SLAY group colors on both axes of the bounded correlogram grid.
+  Other IDs appear grey for MUA, darker grey for noise and white for good or
+  unlabelled units.
 - Load and filter waveforms and compute window correlograms in the background
-  in the bounded GUI. Correlogram IDs now appear grey for units the curator
-  marks as MUA or noise. The Parent column shows the original ID when a
-  restored unit receives a new one.
+  in the bounded GUI. The Parent column shows the original ID when a restored
+  unit receives a new one.
 - Keep the GUI responsive during long curation sessions with many merges: the
   prefetch planner, which runs on the GUI thread after every selection, edit and
   finished job, now ranks each queued unit by template similarity once per

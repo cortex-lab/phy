@@ -636,9 +636,7 @@ recording-time range. Unit Stability keeps the full-recording time context
 visible while individual windows are inspected.
 
 The Sampled ISI view excludes intervals crossing retained-window boundaries.
-In the bounded GUI, grey IDs along the correlogram grid indicate your MUA and
-noise labels. Unlabelled units appear in white, even when the producer has
-proposed a merge. The waveform and sampled correlogram views load their
+The waveform and sampled correlogram views load their
 evidence in the background. You can move on to another selection while a
 calculation is running. Superseded results are discarded.
 
@@ -654,9 +652,14 @@ For exact pair counts, each unit may have at most 46,340 spikes in an evidence
 window; the view reports an error for a larger per-unit window. Prepare shorter
 windows if this limit is reached.
 
-When pending SLAY suggestions are active, sampled correlogram axis IDs use the
-suggestions' colors. The legend identifies current pending groups; an asterisk
-marks IDs belonging to overlapping groups, with full membership in the tooltip.
+On both axes of the correlogram grid, IDs in a pending SLAY merge suggestion
+use the group's color, even for units you marked as MUA or noise. The legend
+identifies each group. An asterisk marks IDs in multiple groups, with active
+groups taking priority and all memberships listed in the tooltip.
+
+Outside pending groups, unlabelled and good units appear white, MUA units
+appear grey (`#808080`) and noise units appear dark grey (`#595959`). When you
+discard the last pending suggestion for a unit, its ID returns to that label color.
 These annotations update without recomputing the correlograms. Waveform and
 correlogram trace colors retain their existing meaning.
 

@@ -395,8 +395,9 @@ class BoundedTemplateController(TemplateController):
         )
 
         def cluster_group(cluster_id):
-            # The curator's own label colors the edge IDs (white when not
-            # labelled, grey for MUA/noise), never producer propositions.
+            # The curator's own label colors edge IDs outside pending SLAY
+            # groups (white when not labelled or good, grey for MUA/noise);
+            # pending group members keep their proposition colors.
             meta = self.supervisor.cluster_meta
             return meta.get('group', cluster_id) if 'group' in meta.fields else None
 
