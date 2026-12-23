@@ -398,3 +398,38 @@ def test_orientation_is_shared_with_session_keys(tmp_path):
             engine.persistent_key(left, right, grid, False)[0]
             != (engine.persistent_key(left, right, grid, True)[0])
         )
+
+
+def test_schema_v2_keys_cannot_collide_with_v1(tmp_path, monkeypatch):
+    # v1 mixed exclusion sweeps stored raw-only evidence under the full key.
+    old_schema = (
+        'phy-ccg-evidence-v1;amplitude-priority-complete-components-round-0.3ms-v1;'
+        'inclusive-pair-lag-v1'
+    )
+    assert old_schema != engine_module.PERSISTENT_SCHEMA
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session, LiveSummaryEngine(package) as reader:
+        session.record_merge([0, 1], 100)
+        left, right = session.membership_snapshot([100, 2]).values()
+        engine = CorrelogramEngine(reader)
+        grid = CorrelogramGrid(reader.manifest['sample_rate'])
+        policy = {'exclude_cross': True, 'exclusion_ms': 1.0}
+
+        def keys():
+            persistent = {
+                engine.persistent_key(left, right, grid, dedup)[0] for dedup in (False, True)
+            }
+            custom = {
+                engine._projected_key(left, right, grid, dedup, policy, False)
+                for dedup in (False, True)
+            }
+            return persistent, custom
+
+        with monkeypatch.context() as m:
+            m.setattr(engine_module, 'PERSISTENT_SCHEMA', old_schema)
+            old_persistent, old_custom = keys()
+        new_persistent, new_custom = keys()
+        assert None not in old_custom | new_custom
+        old = old_persistent | old_custom
+        assert old.isdisjoint(new_persistent)
+        assert old.isdisjoint(new_custom)

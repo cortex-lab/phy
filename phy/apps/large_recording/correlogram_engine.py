@@ -23,8 +23,10 @@ from .source import hash_json
 from .summary_store import SummaryStore, summary_store_reference
 
 # Bump when counting, deduplication or near-zero correction semantics change.
+# v2: v1 mixed exclusion sweeps stored raw-only evidence under the full
+# persistent key; raw and projected evidence are now separated.
 PERSISTENT_SCHEMA = (
-    'phy-ccg-evidence-v1;amplitude-priority-complete-components-round-0.3ms-v1;'
+    'phy-ccg-evidence-v2;amplitude-priority-complete-components-round-0.3ms-v1;'
     'inclusive-pair-lag-v1'
 )
 
