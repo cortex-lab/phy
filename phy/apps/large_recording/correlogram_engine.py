@@ -408,6 +408,17 @@ class CorrelogramEngine:
             }
         ), a > b
 
+    def _projected_key(self, left, right, grid, dedup, policy, auto):
+        """One exact custom exclusion result, never a raw evidence product."""
+        from .preparation_resources import exclusion_radius
+
+        if not policy.get('exclude_auto' if auto else 'exclude_cross', False):
+            return None
+        radius = exclusion_radius(policy.get('exclusion_ms', 0.3), grid.sample_rate)
+        if radius == grid.near_radius or radius >= grid.max_lag:
+            return None
+        return self.key(left, right, grid, dedup, policy, PERSISTENT_SCHEMA, auto)[0]
+
     def resolve(
         self,
         expressions,
@@ -470,7 +481,7 @@ class CorrelogramEngine:
         metadata_only = set()
         consumed_source = []
         staged_evidence, staged_results, candidates = {}, {}, {}
-        persist = {}  # Staged evidence key -> cross-session key of a new demand product.
+        persist = {}  # Cross-session key -> verified product awaiting admission.
 
         source_authorities = set()
 
@@ -509,6 +520,23 @@ class CorrelogramEngine:
                 key, reverse = self.key(left, right, grid, use_dedup, policy, stamp, a == b)
                 keys[a, b] = key, reverse
                 cached = self.results.get(key)
+                if cached is None and self.persistent_cache is not None:
+                    projected = self._projected_key(left, right, grid, use_dedup, policy, a == b)
+                    hit = self.persistent_cache.get(projected) if projected is not None else None
+                    if hit is not None:
+                        # Counts already include precisely the requested exclusion.
+                        product = hit.product
+                        if product.raw is None or len(product.raw) != grid.n_bins:
+                            raise ValueError('Projected correlogram does not match query grid.')
+                        ready[a, b] = {
+                            'status': 'full',
+                            'counts': product.raw[::-1] if reverse else product.raw,
+                            'populations': product.populations[::-1]
+                            if reverse and product.populations
+                            else product.populations,
+                            'firing_rate': product.rate(grid, self._valid_samples),
+                        }
+                        continue
                 value = None
                 population = None
                 result_metadata = {}
@@ -587,6 +615,7 @@ class CorrelogramEngine:
                             value = value[::-1]
                         if (
                             value is None
+                            and entry.path == 'prepared'
                             and not allow_incompatible
                             and capability.value in ('grid-mismatch', 'unsupported-policy')
                         ):
@@ -680,9 +709,10 @@ class CorrelogramEngine:
                                 entry, product=_oriented(entry.product, ev_reverse)
                             )
                             if self.persistent_cache is not None:
-                                persist[ev_key] = self.persistent_key(
+                                persistent = self.persistent_key(
                                     left, right, grid, use_dedup, pair[0] == pair[1]
                                 )[0]
+                                persist[persistent] = staged_evidence[ev_key]
                         else:
                             value = result['counts'][::-1].copy() if reverse else result['counts']
                             value.flags.writeable = False
@@ -698,9 +728,25 @@ class CorrelogramEngine:
                                     'firing_rate': result.get('firing_rate'),
                                 },
                             )
+                            if self.persistent_cache is not None:
+                                left, right, use_dedup = missing[pair]
+                                auto = pair[0] == pair[1]
+                                persistent = self._projected_key(
+                                    left, right, grid, use_dedup, policy, auto
+                                )
+                                if persistent is None:
+                                    # The other axis was excluded. This pair is raw.
+                                    persistent = self.persistent_key(
+                                        left, right, grid, use_dedup, auto
+                                    )[0]
+                                product = CellEvidence(
+                                    value, populations=staged_results[key][4]['populations']
+                                )
+                                persist[persistent] = _EvidenceEntry(product, self.last_path)
                 except (OSError, ValueError) as error:
                     if deliver and not isinstance(error, FileNotFoundError):
                         raise  # Revoke any previously delivered cells on integrity failure.
+                    persist.clear()
                     staged_evidence.clear()
                     staged_results.clear()
                     ready.update(
@@ -763,9 +809,8 @@ class CorrelogramEngine:
                 raise
             # Only verified publications reach other sessions. These products
             # are valid even if this request is cancelled now, so keep them.
-            for ev_key, persistent in persist.items():
-                entry = staged_evidence.get(ev_key)
-                if entry is not None and entry.path in ('source', 'timestamps'):
+            for persistent, entry in persist.items():
+                if entry.path in ('source', 'timestamps'):
                     if self.require_persistence:
                         _check_cancel(cancel)
                         if not self.persistent_cache.put(persistent, entry):
@@ -852,6 +897,25 @@ class CorrelogramEngine:
             else:
                 cohorts = [(set(), cells)]
             results = {}
+            if indexed and progress:
+                # The root sets of indexed cohorts are disjoint. Count every
+                # authenticated row once, across all cohorts of this request.
+                total_rows = sum(
+                    store.index['units'][str(root)]['count']
+                    for roots, _ in cohorts
+                    for root in roots
+                )
+                completed = 0
+                report = progress
+
+                def progress(stage, done, total):
+                    nonlocal completed
+                    if stage == 'full correlogram timestamp rows':
+                        completed += done
+                        report(stage, completed, total_rows)
+                    else:
+                        report(stage, done, total)
+
             for _, cohort in cohorts:
                 _check_cancel(cancel)
                 computed = self._demand_cohort(
@@ -1165,8 +1229,8 @@ class CorrelogramEngine:
                             if all(ancestors <= finished for ancestors in cell_roots[pair])
                         ]
                     )
-                if progress:
-                    progress('full correlogram timestamp rows', 0, None)
+                if progress and timestamp_ok:
+                    progress('full correlogram timestamp rows', len(ticks), None)
             # Exhausting _chronological exhausts every per-unit hash iterator.
             if self.last_path == 'source':
                 source._unchanged()

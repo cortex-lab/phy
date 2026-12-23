@@ -288,6 +288,7 @@ def test_integrity_failures_are_reported_and_never_stored(tmp_path, monkeypatch)
     assert all('hash mismatch' in m for m in result['unavailable'].values())
     assert calls == [len(plan.pairs)]  # Not a budget refusal: no bisection retries.
     assert result['units_done'] == 3  # Every unit was attempted.
+    assert result['units_ready'] == 0
 
 
 def test_indexed_rows_use_every_worker(tmp_path, monkeypatch):
@@ -455,3 +456,104 @@ def test_precompute_repairs_torn_hit_and_reports_write_failure(tmp_path, monkeyp
         run(package, plan, cache)
     with pytest.raises(ValueError, match='64 MiB'):
         run(package, plan, memory_bytes=1024)
+
+
+def test_original_ids_restored_in_this_round_are_anchors(tmp_path):
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        session.record_merge([0, 1], 100)
+        session.record_restore_original_parents(100)
+        assert created_units(session) == [0, 1]
+        plan = plan_precompute(session, ranking(session))
+    assert (0, 1) in plan.pairs and (0, 0) in plan.pairs and (1, 1) in plan.pairs
+
+
+@pytest.mark.parametrize('excluded', ['exclude_auto', 'exclude_cross'])
+def test_custom_exclusion_survives_raw_cache_and_reopen(tmp_path, monkeypatch, excluded):
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        session.record_merge([0, 1], 100)
+        plan = plan_precompute(session, ranking(session))
+    policy = {excluded: True, 'exclusion_ms': 0.1}
+    kwargs = {'pairs': plan.pairs, 'dedup': False, 'allow_incompatible': False}
+    with LiveSummaryEngine(package) as reader:
+        oracle = CorrelogramEngine(reader).resolve(plan.expressions, **kwargs, **policy)
+        engine = CorrelogramEngine(reader)
+        engine.persistent_cache = PersistentEvidenceCache(package)
+        raw = engine.resolve(plan.expressions, **kwargs)
+        engine.persistent_cache.close()
+    assert run(package, plan, policy=policy)['units_ready'] == 1
+    calls = demand_cells(monkeypatch)
+    with LiveSummaryEngine(package) as reader:
+        engine = CorrelogramEngine(reader)
+        engine.persistent_cache = PersistentEvidenceCache(package)
+        for expected, options in [(oracle, policy), (raw, {}), (oracle, policy)]:
+            actual = engine.resolve(plan.expressions, **kwargs, **options)
+            for pair in plan.pairs:
+                assert actual[pair]['status'] == 'full'
+                np.testing.assert_array_equal(actual[pair]['counts'], expected[pair]['counts'])
+    assert not calls
+
+
+def test_indexed_progress_counts_rows_before_completion(tmp_path, monkeypatch):
+    from phy.apps.large_recording.summary_store import build_summary_store
+
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        plan = plan_precompute(session, ranking(session))
+    build_summary_store(package, tmp_path / 'timestamps', timestamps=True)
+    status = PrecomputeStatus()
+    original = CorrelogramEngine.resolve
+    updates = []
+
+    def record(self, *args, progress=None, **kwargs):
+        if not progress:
+            return original(self, *args, **kwargs)
+        self.source.batch_size = 2
+
+        def watch(stage, done, total):
+            progress(stage, done, total)
+            if stage == 'full correlogram timestamp rows':
+                updates.append((done, total, status.snapshot()['fraction']))
+
+        return original(self, *args, progress=watch, **kwargs)
+
+    monkeypatch.setattr(CorrelogramEngine, 'resolve', record)
+    run(package, plan, status=status, workers=1)
+    assert any(0 < done < total and 0 < fraction < 1 for done, total, fraction in updates)
+    assert updates[-1][0] == updates[-1][1] == 12
+
+
+def test_dialog_honors_view_policy_on_reopen(qtbot, tmp_path, monkeypatch):
+    _, package = make_package(tmp_path)
+    view = Bunch(
+        bin_size=0.0002, window_size=0.1, exclusion_ms=0.1, exclude_auto=True, exclude_cross=True
+    )
+    gui = Bunch(get_view=lambda name: view, status_message='')
+
+    def factory(status, cancel, parent=None):
+        return gui_module.PrecomputeDialog(status, cancel)
+
+    with BoundedSession(package) as session:
+        session.record_merge([0, 1], 100)
+        plan = plan_precompute(session, ranking(session))
+        result = gui_module.precompute_full_correlograms(
+            _controller(package, session), gui, dialog_factory=factory
+        )
+        assert result['units_ready'] == 1
+    calls = demand_cells(monkeypatch)
+    with LiveSummaryEngine(package) as reader:
+        engine = CorrelogramEngine(reader)
+        engine.persistent_cache = PersistentEvidenceCache(package)
+        result = engine.resolve(
+            plan.expressions,
+            pairs=plan.pairs,
+            exclude_auto=True,
+            exclude_cross=True,
+            exclusion_ms=0.1,
+            dedup=False,
+            allow_incompatible=False,
+        )
+        assert all(cell['status'] == 'full' for cell in result.values())
+        assert calls == []

@@ -31,7 +31,15 @@ _RESULT_BYTES = 8 * 1024**2
 def created_units(session):
     """Active units created by this round's merges, splits and restores."""
     original = set(session.unit_ids)
-    return sorted(int(u) for u in session.membership_snapshot() if int(u) not in original)
+    restored = {
+        u
+        for event in session.events
+        if event['operation'] == 'restore_parents'
+        for u in event['children']
+    }
+    return sorted(
+        int(u) for u in session.membership_snapshot() if u not in original or u in restored
+    )
 
 
 def proposition_partners(catalog, live, anchors, max_pairs, cancel):
@@ -125,6 +133,7 @@ class PrecomputeStatus:
 
     units_total: int = 0
     units_done: int = 0
+    units_ready: int = 0
     pairs_total: int = 0
     pairs_reused: int = 0
     pairs_computed: int = 0
@@ -144,6 +153,7 @@ class PrecomputeStatus:
             return {
                 'units_total': self.units_total,
                 'units_done': self.units_done,
+                'units_ready': self.units_ready,
                 'pairs_total': self.pairs_total,
                 'pairs_reused': self.pairs_reused,
                 'pairs_computed': self.pairs_computed,
@@ -208,6 +218,7 @@ def run_precompute(
     cancel=None,
     status=None,
     lease=None,
+    policy=None,
 ):
     """Resolve the plan into ``cache``; returns the final status snapshot.
 
@@ -223,6 +234,7 @@ def run_precompute(
     from .parent_history import TOKENS
     from .summary_store import SummaryStore, summary_store_reference
 
+    policy = {**POLICY, **(policy or {})}
     status = status or PrecomputeStatus()
     cancel = cancel or (lambda: False)
     package = Path(package)
@@ -244,7 +256,7 @@ def run_precompute(
     ):
         grid = CorrelogramGrid(source.manifest['sample_rate'], bin_size, window_size)
         engine = _engine(source, cache, memory_bytes, 1024)
-        pending = _missing(engine, plan, grid, cache, memory_bytes, cancel, status)
+        pending = _missing(engine, plan, grid, memory_bytes, cancel, status, policy)
         entry_bytes = (grid.n_bins + grid.near_bins) * 8 + ENTRY_OVERHEAD
         cache.reserve(len(pending) * entry_bytes)
         # A summary attachment can lack timestamps or an attribute needed
@@ -274,7 +286,7 @@ def run_precompute(
                 if unit in remaining:
                     remaining[unit].add(pair)
         with status.lock:
-            status.units_done = sum(not pairs for pairs in remaining.values())
+            status.units_done = status.units_ready = sum(not pairs for pairs in remaining.values())
             status.fraction = 0.0 if pending else 1.0
             status.started = time.monotonic()
             status.stage = 'Computing'
@@ -293,6 +305,7 @@ def run_precompute(
                 source_dir,
                 cancel,
                 status,
+                policy,
             )
     with status.lock:
         status.fraction = 1.0
@@ -309,38 +322,30 @@ def _engine(source, cache, memory_bytes, max_cells):
     return engine
 
 
-def _missing(engine, plan, grid, cache, memory_bytes, cancel, status):
+def _missing(engine, plan, grid, memory_bytes, cancel, status, policy):
     """Pairs neither already persisted nor composable from prepared histograms."""
-    pending = []
-    for a, b in plan.pairs:
+    # Use the online lookup for all hits, including policy-specific counts.
+    # This validates and protects the products before reserving disk space.
+    with status.lock:
+        status.stage = 'Checking existing correlograms'
+    size = max(1, min(1024, (memory_bytes // 2) // (grid.n_bins * 32)))
+    pairs, pending = plan.pairs, set()
+    for start in range(0, len(pairs), size):
         _check_cancel(cancel)
-        left, right = plan.expressions[a], plan.expressions[b]
-        # A filename alone cannot establish a hit. Validate the product and
-        # protect it from eviction before reserving space for missing pairs.
-        if cache.get(engine.persistent_key(left, right, grid, False, a == b)[0]) is None:
-            pending.append((a, b))
-    reused = len(plan.pairs) - len(pending)
-    if pending and (Path(engine.source.path) / '.phy' / 'correlograms.json').exists():
-        with status.lock:
-            status.stage = 'Checking prepared correlograms'
-        size = max(1, min(1024, (memory_bytes // 2) // (grid.n_bins * 32)))
-        covered = set()
-        for start in range(0, len(pending), size):
-            chunk = pending[start : start + size]
-            units = {u for pair in chunk for u in pair}
-            ready = engine.resolve(
-                {u: plan.expressions[u] for u in units},
-                grid,
-                dedup=False,
-                cancel=cancel,
-                prepared_only=True,
-                allow_incompatible=True,
-                pairs=chunk,
-                **POLICY,
-            )
-            covered.update(p for p, r in ready.items() if r.get('status') == 'full')
-        pending = [p for p in pending if p not in covered]
-        reused += len(covered)
+        chunk = pairs[start : start + size]
+        units = {u for pair in chunk for u in pair}
+        ready = engine.resolve(
+            {u: plan.expressions[u] for u in units},
+            grid,
+            dedup=False,
+            cancel=cancel,
+            prepared_only=True,
+            allow_incompatible=True,
+            pairs=chunk,
+            **policy,
+        )
+        pending.update(p for p in chunk if ready.get(p, {}).get('status') != 'full')
+    reused = len(pairs) - len(pending)
     with status.lock:
         status.pairs_reused = reused
     return set(pending)
@@ -360,9 +365,11 @@ def _execute(
     source_dir,
     cancel,
     status,
+    policy,
 ):
     queue, lock = list(reversed(chunks)), Lock()
     failure, stop = [], Event()
+    incomplete = set()
     progress = {}  # worker -> (chunk pairs, fraction of its current sweep)
     finished = [0]
 
@@ -381,12 +388,16 @@ def _execute(
             with status.lock:
                 for pair in chunk:
                     result = results.get(pair)
-                    if result is not None and result.get('status') != 'full':
+                    if not result or result.get('status') != 'full':
+                        incomplete.update(pair)
+                        result = result or {}
                         status.unavailable[pair] = result.get('message', 'unavailable')
                     for unit in set(pair):
                         if unit in remaining:
                             remaining[unit].remove(pair)
                             done += not remaining[unit]
+                            if not remaining[unit] and unit not in incomplete:
+                                status.units_ready += 1
                 status.units_done += done
                 status.pairs_computed += sum(
                     1 for p in chunk if results.get(p, {}).get('status') == 'full'
@@ -423,7 +434,11 @@ def _execute(
                 track(index, (size, 0.0))
 
                 def report(stage, done, total, index=index, size=size):
-                    if stage == 'full correlogram source rows' and total:
+                    if (
+                        stage
+                        in ('full correlogram source rows', 'full correlogram timestamp rows')
+                        and total
+                    ):
                         track(index, (size, min(1.0, done / total)))
                         publish()
 
@@ -437,7 +452,7 @@ def _execute(
                         progress=report,
                         allow_incompatible=True,
                         pairs=chunk,
-                        **POLICY,
+                        **policy,
                     )
                 except ValueError as error:
                     if not _over_budget(str(error)):

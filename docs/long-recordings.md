@@ -401,7 +401,8 @@ Choose **Edit → Precompute full correlograms** to prepare the current round's
 active merges, splits and restores, including unsaved edits. Each unit gets a
 full ACG and CCGs with its 50 most similar live units and the other live members
 of its pending SLAY suggestions. Shared pairs are counted once. The command
-uses the current grid if the view is open. The progress dialog blocks editing
+uses the current grid and exclusion settings if the view is open. Restored
+units are included even when they regain their original IDs. The dialog blocks editing
 and shows the number of units complete and estimated time remaining. **Cancel**
 keeps completed results. You can still select new units and compute their
 correlograms online.

@@ -216,6 +216,11 @@ def precompute_full_correlograms(controller, gui=None, *, dialog_factory=Precomp
                 bin_size=bin_size,
                 window_size=window_size,
                 source_dir=source_dir,
+                policy={
+                    'exclude_auto': getattr(view, 'exclude_auto', False),
+                    'exclude_cross': getattr(view, 'exclude_cross', False),
+                    'exclusion_ms': getattr(view, 'exclusion_ms', 0.3),
+                },
                 workers=settings['workers'],
                 memory_bytes=settings['memory_bytes'],
                 cancel=cancel.is_set,
@@ -226,8 +231,8 @@ def precompute_full_correlograms(controller, gui=None, *, dialog_factory=Precomp
         s = status.snapshot()
         _message(
             gui,
-            f'Correlogram precompute cancelled: {s["units_done"]:,} / {s["units_total"]:,} '
-            'units done and kept.',
+            f'Correlogram precompute cancelled: {s["units_ready"]:,} / {s["units_total"]:,} '
+            'units fully available.',
         )
         return None
     except (OSError, ValueError) as error:
@@ -239,7 +244,7 @@ def precompute_full_correlograms(controller, gui=None, *, dialog_factory=Precomp
         if owned:
             cache.close()
     text = (
-        f'Full correlograms ready for {result["units_total"]:,} curated unit(s): '
+        f'Full correlograms ready for {result["units_ready"]:,} / {result["units_total"]:,} curated unit(s): '
         f'{result["pairs_computed"]:,} computed, {result["pairs_reused"]:,} already available.'
     )
     if result['unavailable']:
