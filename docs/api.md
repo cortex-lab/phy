@@ -7605,6 +7605,17 @@ Example: `1`
 
 ---
 
+#### CorrelogramView.set_max_units_shown
+
+
+**`CorrelogramView.set_max_units_shown(self, n)`**
+
+Set the maximum number of selected units shown in the grid (1-64).
+
+Example: `32`
+
+---
+
 #### CorrelogramView.set_refractory_period
 
 
