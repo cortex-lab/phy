@@ -73,12 +73,14 @@ def _jitter_accumulator(source, active_units, memory_bytes):
     )
 
 
-def _write_jitter_sidecar(stage, units, accumulator, fs, revision):
+def _write_jitter_sidecar(stage, units, accumulator, fs, revision, identity):
     """Publish every final unit's median beside, not inside, the curation metadata."""
     from .jitter import SIDECAR, sidecar_document
 
     observed, expected = accumulator.finish()
-    _write_json(stage / SIDECAR, sidecar_document(units, observed, expected, fs, revision))
+    _write_json(
+        stage / SIDECAR, sidecar_document(units, observed, expected, fs, revision, identity)
+    )
 
 
 def apply_curation(
@@ -236,6 +238,18 @@ def _apply_curation(
         if jitter_contamination
         else (None, None)
     )
+    # Dense lookup avoids a binary search per spike. Bound the scratch
+    # to one int64 per active unit times four, and never allocate by a
+    # potentially enormous sparse cluster ID.
+    jitter_lookup = None
+    if (
+        jitter is not None
+        and len(jitter_units)
+        and jitter_units[0] >= 0
+        and jitter_units[-1] < 4 * len(jitter_units)
+    ):
+        jitter_lookup = np.full(int(jitter_units[-1]) + 1, -1, dtype=np.int64)
+        jitter_lookup[jitter_units] = np.arange(len(jitter_units))
     output = Path(output_dir).resolve()
     if output.exists():
         raise FileExistsError(f'Curated output already exists: {output}.')
@@ -345,10 +359,23 @@ def _apply_curation(
                 history_writer.write(batch, projected)
             if jitter is not None and not jitter_mismatch and len(projected):
                 # Source rows are globally time ordered: one grouped pass per batch.
-                index = np.minimum(
-                    np.searchsorted(jitter_units, projected), max(len(jitter_units) - 1, 0)
-                )
-                if not len(jitter_units) or not np.array_equal(jitter_units[index], projected):
+                if jitter_lookup is not None:
+                    # Clip invalid IDs only for the lookup and compare with
+                    # the original IDs below before using the result.
+                    index = jitter_lookup[np.clip(projected, 0, len(jitter_lookup) - 1)]
+                    invalid = (
+                        index.min() < 0
+                        or projected.min() < 0
+                        or projected.max() >= len(jitter_lookup)
+                    )
+                else:
+                    index = np.minimum(
+                        np.searchsorted(jitter_units, projected), max(len(jitter_units) - 1, 0)
+                    )
+                    invalid = not len(jitter_units) or not np.array_equal(
+                        jitter_units[index], projected
+                    )
+                if invalid:
                     # Let the independent semantic verifier report the error first.
                     jitter_mismatch = True
                 else:
@@ -430,7 +457,12 @@ def _apply_curation(
             raise ValueError('Replayed assignments name a unit outside the journal.')
         if jitter is not None:
             _write_jitter_sidecar(
-                stage, jitter_units, jitter, source.sample_rate, curated.revision
+                stage,
+                jitter_units,
+                jitter,
+                source.sample_rate,
+                curated.revision,
+                curated.identity['sha256'],
             )
         _write_json(
             stage / '_phy_curation_lineage.json',

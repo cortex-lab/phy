@@ -123,7 +123,9 @@ def test_medians_read_as_contamination_and_match_prepared_scalars(round1):
 
 def _sidecar(directory):
     with Source(directory / 'params.py') as source:
-        return read_sidecar(directory, source.sample_rate, source.revision)
+        return read_sidecar(
+            directory, source.sample_rate, source.revision, source.identity['sha256']
+        )
 
 
 def test_apply_curation_writes_exact_medians_for_the_next_round(round1, tmp_path):
@@ -166,6 +168,15 @@ def test_apply_curation_writes_exact_medians_for_the_next_round(round1, tmp_path
     # With RP preparation, the round-2 catalog agrees with the sidecar.
     with LiveSummaryEngine(prepare(curated / 'params.py', tmp_path / 'bounded3')) as reader:
         assert prepared_jitter_medians(reader, [0, 2, 100]) == values
+    # Identical assignments on another recording do not establish identity.
+    with Source(curated / 'params.py') as source:
+        assert read_sidecar(curated, source.sample_rate, source.revision, '0' * 64) is None
+    original = (curated / SIDECAR).read_text()
+    modified = json.loads(original)
+    modified['units']['100'] = 999.0
+    (curated / SIDECAR).write_text(json.dumps(modified))
+    assert _sidecar(curated) is None
+    (curated / SIDECAR).write_text(original)
     # A stale sidecar (another revision) is never used.
     (tmp_path / 'curated' / SIDECAR).write_text(
         (tmp_path / 'curated' / SIDECAR).read_text().replace(values_revision(curated), '0' * 64)

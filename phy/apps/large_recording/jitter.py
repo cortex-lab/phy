@@ -19,6 +19,11 @@ from functools import lru_cache
 
 import numpy as np
 
+try:
+    from ._correlograms import _jitter_groups, _jitter_pairs
+except ImportError:
+    _jitter_groups = _jitter_pairs = None
+
 VERSION = 1
 CENSOR_MS = 0.3
 VIOLATION_MS = 1.0
@@ -106,6 +111,27 @@ def pair_counts(
         observed = np.zeros(n_bins, dtype=np.int64)
     if expected is None:
         expected = np.zeros(n_bins, dtype=np.int64)
+    if _jitter_pairs is not None and done and reach == len(table) - 1:
+        # Return only the touched time span, even on a multi-year recording.
+        first = int(ticks[0]) // bin_samples
+        stop = int(ticks[done - 1]) // bin_samples + 1
+        if not 0 <= first < stop <= n_bins:
+            raise JitterUnavailable('Jitter spike outside the recording grid.')
+        rows = _jitter_pairs(
+            np.require(ticks, dtype=np.int64, requirements=['C', 'A']),
+            done,
+            table,
+            censor,
+            viol,
+            bin_samples,
+            stop - first,
+        )
+        obs, exp = np.frombuffer(rows, dtype=np.int64).reshape(2, stop - first)
+        if np.any(expected[first:stop] > np.iinfo(np.int64).max - exp):
+            raise OverflowError('Jitter expected counter overflow; discard job.')
+        observed[first:stop] += obs
+        expected[first:stop] += exp
+        return observed, expected
     for start in range(0, done, BLOCK_SPIKES):
         stop = min(done, start + BLOCK_SPIKES)
         earlier = np.arange(start, stop, dtype=np.int64)
@@ -216,6 +242,31 @@ class GroupedJitterAccumulator:
         self.finalized = final
 
     def _count(self, t, u, done):
+        first = int(t[0]) // self.bin_samples
+        stop = int(t[done - 1]) // self.bin_samples + 1
+        if not 0 <= first < stop <= self.n_bins:
+            raise JitterUnavailable('Jitter spike outside the recording grid.')
+        span = stop - first
+        if _jitter_groups is not None and self.n_units * span <= 1048576:
+            # One linear counting sort and a sweep per unit, with scratch
+            # restricted to the bins touched by this replay chunk.
+            rows = _jitter_groups(
+                t,
+                u,
+                done,
+                self.table,
+                self.censor,
+                self.viol,
+                self.bin_samples,
+                span,
+                self.n_units,
+            )
+            obs, exp = np.frombuffer(rows, dtype=np.int64).reshape(2, self.n_units, span)
+            if np.any(self.expected[:, first:stop] > np.iinfo(np.int64).max - exp):
+                raise OverflowError('Jitter expected counter overflow; discard job.')
+            self.observed[:, first:stop] += obs
+            self.expected[:, first:stop] += exp
+            return
         # Candidates are the done spikes and every spike within the reach after them.
         stop = int(np.searchsorted(t, t[done - 1] + self.reach, side='right'))
         t, u = t[:stop], u[:stop]
@@ -351,16 +402,19 @@ SIDECAR_FORMAT = 'phy_jitter_contamination'
 SIDECAR_MAX_BYTES = 16777216
 
 
-def sidecar_document(units, observed, expected, fs, revision):
+def sidecar_document(units, observed, expected, fs, revision, identity):
     """Derived per-unit medians of a complete sorting, bound to its revision.
 
     Not curation metadata: labels, lineage and the assignment revision ignore it.
     """
+    from .source import hash_json
+
     binding = jitter_binding(fs)
-    return {
+    document = {
         'format': SIDECAR_FORMAT,
         'format_version': 1,
         'revision': revision,
+        'coordinate_sha256': identity,
         'parameters': binding,
         'field': FIELD,
         'units': {
@@ -370,12 +424,16 @@ def sidecar_document(units, observed, expected, fs, revision):
             for i, unit in enumerate(units)
         },
     }
+    document['sha256'] = hash_json(document)
+    return document
 
 
-def read_sidecar(directory, fs, revision):
+def read_sidecar(directory, fs, revision, identity):
     """``{unit: median or None}`` of a sorting's sidecar, or None if absent or stale."""
     import json
     from pathlib import Path
+
+    from .source import hash_json
 
     path = Path(directory) / SIDECAR
     try:
@@ -387,6 +445,9 @@ def read_sidecar(directory, fs, revision):
             or document.get('format') != SIDECAR_FORMAT
             or document.get('format_version') != 1
             or document.get('revision') != revision
+            or document.get('field') != FIELD
+            or document.get('coordinate_sha256') != identity
+            or document.pop('sha256', None) != hash_json(document)
             or document.get('parameters') != jitter_binding(fs)
             or not isinstance(document.get('units'), dict)
         ):
@@ -405,7 +466,7 @@ def read_sidecar(directory, fs, revision):
                 return None
             values[unit] = None if value is None else float(value)
         return values
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError, OverflowError):
         return None
 
 

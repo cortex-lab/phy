@@ -68,7 +68,12 @@ def column_values(engine, expressions, cancel=None):
             # exact source revision this package was prepared from.
             m, source_dir = source.manifest, getattr(source, 'source_dir', None)
             sidecar = (
-                read_sidecar(source_dir, m['sample_rate'], m['source']['revision'])
+                read_sidecar(
+                    source_dir,
+                    m['sample_rate'],
+                    m['source']['revision'],
+                    m['source']['identity']['sha256'],
+                )
                 if source_dir is not None
                 else None
             )

@@ -31,7 +31,9 @@ def test_full_replay_chains_preserve_unseen_units_and_immutable_bytes(tmp_path, 
     curated = Source(output / 'params.py')
     assert curated.metadata == session.metadata
     # Derived jitter medians cover every final unit, outside the metadata.
-    jitter = read_sidecar(output, curated.sample_rate, curated.revision)
+    jitter = read_sidecar(
+        output, curated.sample_rate, curated.revision, curated.identity['sha256']
+    )
     assert set(jitter) == set(np.unique(expected).tolist())
     assert curated.identity == source.identity
     assert curated.revision != source.revision
@@ -49,9 +51,15 @@ def test_full_replay_chains_preserve_unseen_units_and_immutable_bytes(tmp_path, 
     assert hash_file(second / 'spike_clusters.npy') == hash_file(output / 'spike_clusters.npy')
     # Exact integer counters: the medians do not depend on batching.
     assert (second / SIDECAR).read_bytes() == (output / SIDECAR).read_bytes()
-    assert read_sidecar(second, curated.sample_rate, curated.revision) == jitter
+    assert (
+        read_sidecar(second, curated.sample_rate, curated.revision, curated.identity['sha256'])
+        == jitter
+    )
     # A sidecar bound to another revision is ignored.
-    assert read_sidecar(second, curated.sample_rate, source.revision) is None
+    assert (
+        read_sidecar(second, curated.sample_rate, source.revision, source.identity['sha256'])
+        is None
+    )
     third = apply_curation(
         source.params_path, session.path, tmp_path / 'third', jitter_contamination=False
     )
@@ -101,7 +109,9 @@ def test_full_threshold_split_matches_scalar_oracle(tmp_path, workers):
     assert np.array_equal(np.load(output / 'spike_clusters.npy'), expected)
     curated = Source(output / 'params.py')
     assert curated.metadata == session.metadata
-    values = read_sidecar(output, curated.sample_rate, curated.revision)
+    values = read_sidecar(
+        output, curated.sample_rate, curated.revision, curated.identity['sha256']
+    )
     assert set(values) == set(np.unique(expected).tolist())
 
 

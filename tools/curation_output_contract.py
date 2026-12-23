@@ -45,6 +45,8 @@ def _jitter_sidecar(path, curated, active, chunk_size):
         document.get('format') != 'phy_jitter_contamination'
         or document.get('format_version') != 1
         or document.get('revision') != curated.revision
+        or document.get('coordinate_sha256') != curated.identity['sha256']
+        or document.pop('sha256', None) != _json_hash(document)
         or document.get('parameters', {}).get('censor_samples') != censor
         or document.get('parameters', {}).get('violation_samples') != viol
         or document.get('parameters', {}).get('jitter_samples') != jitter
@@ -55,28 +57,45 @@ def _jitter_sidecar(path, curated, active, chunk_size):
     labels = curated.arrays['spike_clusters.npy'].reshape(-1)
     bin_samples = round(1800 * fs)
     n_bins = (curated.num_samples + bin_samples - 1) // bin_samples
-    for unit in sorted(active):
-        rows = np.concatenate(
-            [
-                start + np.flatnonzero(labels[start : start + chunk_size] == unit)
-                for start in range(0, len(labels), chunk_size)
-            ]
-            or [np.empty(0, dtype=np.int64)]
-        )
-        t = np.asarray(ticks[rows], dtype=np.int64)
-        observed, expected = np.zeros(n_bins), np.zeros(n_bins)
-        for lag in range(1, len(t)):
-            dt = t[lag:] - t[:-lag]
-            close = dt < len(weights)
-            if not close.any():
-                break
-            bins = t[:-lag][close] // bin_samples
-            np.add.at(expected, bins, weights[dt[close]])
-            np.add.at(observed, bins, (dt[close] >= censor) & (dt[close] <= viol))
+    # Stream each input row once. A chunk owns its later spikes and
+    # carries just the preceding 41 ms across chunk boundaries. This
+    # independent oracle never materializes a whole unit or rescans the
+    # recording per unit. Empty bins cost two counters, independent of rows.
+    units = np.asarray(sorted(active), dtype=np.int64)
+    shape = (len(units), n_bins)
+    if len(units) * n_bins * 16 > 2**30:
+        raise ValueError('Jitter oracle counter grid exceeds 1 GiB')
+    observations = np.zeros(shape, dtype=np.int64)
+    expectations = np.zeros(shape, dtype=np.int64)
+    integer_weights = np.rint(weights * (m * m)).astype(np.int64)
+    tail = 0
+    for start in range(0, len(ticks), chunk_size):
+        stop = min(start + chunk_size, len(ticks))
+        if start - tail > 1000000:
+            raise ValueError('Jitter oracle lookback exceeds one million spikes')
+        batch = np.asarray(ticks[tail:stop], dtype=np.int64)
+        ids = np.asarray(labels[tail:stop])
+        order = np.argsort(ids, kind='stable')
+        t = batch[order]
+        group = ids[order]
+        later = np.flatnonzero(order >= start - tail)
+        lag = 1
+        while len(later):
+            later = later[later >= lag]
+            earlier = later - lag
+            dt = t[later] - t[earlier]
+            close = (group[later] == group[earlier]) & (dt < len(weights))
+            later, earlier, dt = later[close], earlier[close], dt[close]
+            key = np.searchsorted(units, group[earlier]), t[earlier] // bin_samples
+            np.add.at(expectations, key, integer_weights[dt])
+            np.add.at(observations, key, (dt >= censor) & (dt <= viol))
+            lag += 1
+        tail += int(np.searchsorted(batch, batch[-1] - (len(weights) - 1)))
+    for unit, observed, expected in zip(units, observations, expectations):
         centres = np.arange(0, n_bins + 1, 2)
         lo, hi = np.clip(centres - 6, 0, n_bins), np.clip(centres + 6, 0, n_bins)
         co, ce = np.r_[0, np.cumsum(observed)], np.r_[0, np.cumsum(expected)]
-        o, e = co[hi] - co[lo], ce[hi] - ce[lo]
+        o, e = co[hi] - co[lo], (ce[hi] - ce[lo]) / (m * m)
         curve = o[e >= 4.6] / e[e >= 4.6]
         value = document['units'][str(unit)]
         if (len(curve) == 0) != (value is None) or (

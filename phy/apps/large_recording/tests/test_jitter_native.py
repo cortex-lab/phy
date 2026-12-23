@@ -71,3 +71,29 @@ def test_grouped_native_matches_separate_units(sweep):
     for invalid in (units[:-1], units - 8, units + 8):
         with pytest.raises(ValueError):
             _jitter_groups(ticks, invalid, 500, table, 0, 9, 100, 4, 8)
+
+
+def test_grouped_and_single_native_match_numpy_across_chunks(sweep, monkeypatch):
+    from phy.apps.large_recording import jitter
+
+    rng = np.random.default_rng(42)
+    ticks = np.sort(rng.integers(0, 100000, 9000, dtype=np.int64))
+    units = rng.integers(0, 7, len(ticks), dtype=np.int64)
+
+    def counters():
+        grouped = jitter.GroupedJitterAccumulator(30000, 10000, 10, 7)
+        singles = [jitter.JitterAccumulator(30000, 10000, 10) for _ in range(7)]
+        for start in range(0, len(ticks), 279):
+            t, u = ticks[start : start + 279], units[start : start + 279]
+            grouped.feed(t, u)
+            for i, counter in enumerate(singles):
+                counter.feed(t[u == i])
+        result = np.stack(grouped.finish())
+        np.testing.assert_array_equal(result, np.stack([s.finish() for s in singles], axis=1))
+        return result
+
+    monkeypatch.setattr(jitter, 'BLOCK_SPIKES', 101)
+    native = counters()
+    monkeypatch.setattr(jitter, '_jitter_groups', None)
+    monkeypatch.setattr(jitter, '_jitter_pairs', None)
+    np.testing.assert_array_equal(native, counters())
