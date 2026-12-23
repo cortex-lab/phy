@@ -335,6 +335,7 @@ class CorrelogramEngine:
         # ``persistent_key``; read after the session spill, written only after
         # a verified publication.
         self.persistent_cache = None
+        self.require_persistence = False
         self.cache_order = OrderedDict()
         self.last_path = None
 
@@ -765,9 +766,16 @@ class CorrelogramEngine:
             for ev_key, persistent in persist.items():
                 entry = staged_evidence.get(ev_key)
                 if entry is not None and entry.path in ('source', 'timestamps'):
-                    # Optional retention never affects the published result.
-                    with suppress(OSError, ValueError):
-                        self.persistent_cache.put(persistent, entry)
+                    if self.require_persistence:
+                        _check_cancel(cancel)
+                        if not self.persistent_cache.put(persistent, entry):
+                            raise OSError(
+                                'Could not retain full correlograms. Check available disk space and permissions.'
+                            )
+                    else:
+                        # Optional retention never affects online delivery.
+                        with suppress(OSError, ValueError):
+                            self.persistent_cache.put(persistent, entry)
             return ready
         finally:
             if store:

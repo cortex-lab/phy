@@ -435,3 +435,22 @@ def test_edit_menu_precomputes_curated_units_for_the_view(qtbot, tmp_path, monke
     finally:
         gui.close()
         controller.close()
+
+
+def test_precompute_repairs_torn_hit_and_reports_write_failure(tmp_path, monkeypatch):
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        plan = plan_precompute(session, ranking(session))
+    run(package, plan)
+    damaged = files(package)[0]
+    damaged.write_bytes(b'partial')
+    assert run(package, plan)['pairs_computed'] == 1
+    assert len(resolve_cached(package, plan)) == len(plan.pairs)
+    damaged.unlink()
+    cache = PersistentEvidenceCache(package)
+    monkeypatch.setattr(cache, 'put', lambda *args: False)
+    with pytest.raises(OSError, match='retain'):
+        run(package, plan, cache)
+    with pytest.raises(ValueError, match='64 MiB'):
+        run(package, plan, memory_bytes=1024)

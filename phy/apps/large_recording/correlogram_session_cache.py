@@ -593,9 +593,9 @@ class PersistentEvidenceCache:
                         or stat.st_size > self.max_entry_bytes
                     ):
                         raise ValueError('Invalid persistent correlogram file.')
-                    data = stream.read(self.max_entry_bytes + 1)
+                    data = stream.read(stat.st_size + 1)
                 if (
-                    len(data) > self.max_entry_bytes
+                    len(data) != stat.st_size
                     or len(data) < len(_MAGIC) + _DIGEST
                     or data[: len(_MAGIC)] != _MAGIC
                 ):

@@ -34,15 +34,23 @@ def created_units(session):
     return sorted(int(u) for u in session.membership_snapshot() if int(u) not in original)
 
 
-def proposition_partners(catalog, live):
+def proposition_partners(catalog, live, anchors, max_pairs, cancel):
     """Co-members of every pending proposition, restricted to live units."""
     partners = {}
     if catalog is None:
         return partners
+    edges = 0
+    anchors = set(anchors)
     for entry in catalog.pending_entries():
+        _check_cancel(cancel)
         members = [int(u) for u in entry.proposition.unit_ids if int(u) in live]
-        for unit in members:
-            partners.setdefault(unit, set()).update(m for m in members if m != unit)
+        for unit in anchors.intersection(members):
+            row = partners.setdefault(unit, set())
+            before = len(row)
+            row.update(m for m in members if m != unit)
+            edges += len(row) - before
+            if edges > 2 * max_pairs:
+                raise ValueError(f'Pending propositions exceed {max_pairs:,} pairs.')
     return partners
 
 
@@ -79,7 +87,7 @@ def plan_precompute(
     """
     current = session.membership_snapshot()
     anchors = created_units(session) if anchors is None else [u for u in anchors if u in current]
-    propositions = proposition_partners(catalog, current)
+    propositions = proposition_partners(catalog, current, anchors, max_pairs, cancel)
     claimed, stars = set(), {}
     for index, unit in enumerate(anchors):
         _check_cancel(cancel)
@@ -103,7 +111,7 @@ def plan_precompute(
         if len(claimed) > max_pairs:
             raise ValueError(
                 f'Precomputing these correlograms needs more than {max_pairs:,} pairs; '
-                'select fewer units or raise the pair budget.'
+                'reduce the number of partners.'
             )
         if progress:
             progress(index + 1, len(anchors))
@@ -163,12 +171,12 @@ def _chunks(plan, pending, grid, budget):
         for pair in plan.stars[anchor]:
             if pair not in pending:
                 continue
-            grown = units | set(pair)
-            if current and _chunk_bytes(len(current) + 1, len(grown), grid) > budget:
+            grown = len(units) + sum(u not in units for u in set(pair))
+            if current and _chunk_bytes(len(current) + 1, grown, grid) > budget:
                 chunks.append(current)
-                current, grown = [], set(pair)
+                current, units = [], set()
             current.append(pair)
-            units = grown
+            units.update(pair)
     if current:
         chunks.append(current)
     return chunks
@@ -222,7 +230,8 @@ def run_precompute(
         status.pairs_total = len(plan.pairs)
         status.stage = 'Waiting for recording access'
     workers = max(1, int(workers))
-    memory_bytes = max(64 * 1024**2, int(memory_bytes))
+    if memory_bytes < 64 * 1024**2:
+        raise ValueError('Precomputing full correlograms requires at least 64 MiB.')
     lease = lease or (lambda: heavy_io(lambda: _check_cancel(cancel)))
     # One foreground recording lease for the whole job: background prefetch
     # yields to it, and the online lanes wait instead of competing for I/O.
@@ -238,14 +247,18 @@ def run_precompute(
         entry_bytes = (grid.n_bins + grid.near_bins) * 8 + ENTRY_OVERHEAD
         cache.reserve(len(pending) * entry_bytes)
         indexed = summary_store_reference(package, allow_invalid=True) is not None
-        parallel = min(workers, max(1, len(pending))) if indexed else 1
+        parallel = (
+            min(workers, max(1, len(pending)), memory_bytes // (64 * 1024**2)) if indexed else 1
+        )
         budget = (memory_bytes // parallel) // 3
         chunks = _chunks(plan, pending, grid, budget)
         if indexed:
             chunks = _even(chunks, parallel)
-        remaining = {
-            anchor: {p for p in plan.stars[anchor] if p in pending} for anchor in plan.anchors
-        }
+        remaining = {anchor: set() for anchor in plan.anchors}
+        for pair in pending:
+            for unit in pair:
+                if unit in remaining:
+                    remaining[unit].add(pair)
         with status.lock:
             status.units_done = sum(not pairs for pairs in remaining.values())
             status.fraction = 0.0 if pending else 1.0
@@ -278,6 +291,7 @@ def _engine(source, cache, memory_bytes, max_cells):
         source, memory_bytes=memory_bytes, result_bytes=_RESULT_BYTES, max_cells=max_cells
     )
     engine.persistent_cache = cache
+    engine.require_persistence = True
     return engine
 
 
@@ -287,7 +301,9 @@ def _missing(engine, plan, grid, cache, memory_bytes, cancel, status):
     for a, b in plan.pairs:
         _check_cancel(cancel)
         left, right = plan.expressions[a], plan.expressions[b]
-        if not cache.contains(engine.persistent_key(left, right, grid, False, a == b)[0]):
+        # A filename alone cannot establish a hit. Validate the product and
+        # protect it from eviction before reserving space for missing pairs.
+        if cache.get(engine.persistent_key(left, right, grid, False, a == b)[0]) is None:
             pending.append((a, b))
     reused = len(plan.pairs) - len(pending)
     if pending and (Path(engine.source.path) / '.phy' / 'correlograms.json').exists():
@@ -348,15 +364,15 @@ def _execute(
         with lock:
             finished[0] += len(chunk)
             done = 0
-            for pair in chunk:
-                result = results.get(pair)
-                if result is not None and result.get('status') != 'full':
-                    status.unavailable[pair] = result.get('message', 'unavailable')
-            for anchor, pairs in remaining.items():
-                if pairs:
-                    pairs.difference_update(chunk)
-                    done += not pairs
             with status.lock:
+                for pair in chunk:
+                    result = results.get(pair)
+                    if result is not None and result.get('status') != 'full':
+                        status.unavailable[pair] = result.get('message', 'unavailable')
+                    for unit in set(pair):
+                        if unit in remaining:
+                            remaining[unit].remove(pair)
+                            done += not remaining[unit]
                 status.units_done += done
                 status.pairs_computed += sum(
                     1 for p in chunk if results.get(p, {}).get('status') == 'full'
