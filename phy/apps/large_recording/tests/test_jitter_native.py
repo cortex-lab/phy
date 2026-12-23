@@ -46,3 +46,28 @@ def test_native_sweep_validates_ranges_and_overflow(sweep):
         sweep(ticks, 4, table, 0, 1, 1, 1)
     with pytest.raises(OverflowError):
         sweep(ticks, 3, table * np.iinfo(np.int64).max, 0, 1, 1, 1)
+
+
+def test_grouped_native_matches_separate_units(sweep):
+    from phy.apps.large_recording._correlograms import _jitter_groups
+
+    rng = np.random.default_rng(2026)
+    ticks = np.sort(rng.integers(10000, 10400, 500, dtype='i8'))
+    units = rng.integers(0, 7, len(ticks), dtype='i8')
+    table = np.arange(60, 0, -1, dtype='i8')
+    for done in (1, 150, 500):
+        rows = _jitter_groups(ticks, units, done, table, 0, 9, 100, 4, 8)
+        actual = np.frombuffer(rows, dtype='i8').reshape(2, 8, 4)
+        for u in range(8):
+            idx = units == u
+            n = int(idx[:done].sum())
+            expected = np.zeros((2, 4), dtype='i8')
+            if n:
+                offset = int(ticks[idx][0] // 100) - 100
+                data = sweep(ticks[idx], n, table, 0, 9, 100, 4 - offset)
+                expected[:, offset:] = np.frombuffer(data, dtype='i8').reshape(2, -1)
+            np.testing.assert_array_equal(actual[:, u], expected)
+
+    for invalid in (units[:-1], units - 8, units + 8):
+        with pytest.raises(ValueError):
+            _jitter_groups(ticks, invalid, 500, table, 0, 9, 100, 4, 8)

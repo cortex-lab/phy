@@ -303,6 +303,39 @@ done:
 /* Each earlier spike owns its pairs, including partners in the lookahead.
    Collapse ties to avoid quadratic work on duplicated timestamps. The two
    rows of the private result are observed counts and integer weight sums. */
+static int jitter_sweep(const int64_t *x, Py_ssize_t n, Py_ssize_t owned,
+                        const int64_t *table, Py_ssize_t reach, int64_t censor,
+                        int64_t viol, int64_t width, int64_t base, Py_ssize_t bins,
+                        int64_t *obs, int64_t *exp) {
+    for (Py_ssize_t i = 0; i < owned;) {
+        int64_t first = x[i];
+        if (first < 0 || base < 0) return 1;
+        int64_t bin = first / width - base;
+        if (bin < 0 || bin >= bins) return 1;
+        Py_ssize_t end = i + 1;
+        while (end < n && x[end] == first) ++end;
+        int64_t count = (end < owned ? end : owned) - i;
+        for (Py_ssize_t j = i; j < n;) {
+            uint64_t dt = (uint64_t)x[j] - (uint64_t)first;
+            if (dt > (uint64_t)reach) break;
+            Py_ssize_t next = j + 1;
+            while (next < n && x[next] == x[j]) ++next;
+            /* Within a tie, exclude self and preceding partners. */
+            int64_t pairs = count * (next - j);
+            if (j == i) pairs -= count * (count + 1) / 2;
+            int64_t weight = table[dt];
+            if (weight < 0 || (pairs && weight > (INT64_MAX - exp[bin]) / pairs)) {
+                return 2;
+            }
+            exp[bin] += pairs * weight;
+            if (dt >= (uint64_t)censor && dt <= (uint64_t)viol) obs[bin] += pairs;
+            j = next;
+        }
+        i = end;
+    }
+    return 0;
+}
+
 static PyObject *jitter_pairs(PyObject *self, PyObject *args) {
     PyObject *ticks, *weights, *result = NULL;
     Py_buffer t = {0}, w = {0};
@@ -328,30 +361,9 @@ static PyObject *jitter_pairs(PyObject *self, PyObject *args) {
     for (Py_ssize_t i = 0; i < n; ++i) {
         if (x[i] < 0 || (i && x[i] < x[i-1])) { error = 1; break; }
     }
-    for (Py_ssize_t i = 0; !error && i < owned;) {
-        int64_t first = x[i], bin = first / width - x[0] / width;
-        if (first < 0 || bin < 0 || bin >= bins) { error = 1; break; }
-        Py_ssize_t end = i + 1;
-        while (end < n && x[end] == first) ++end;
-        int64_t count = (end < owned ? end : owned) - i;
-        for (Py_ssize_t j = i; j < n;) {
-            uint64_t dt = (uint64_t)x[j] - (uint64_t)first;
-            if (dt > (uint64_t)reach) break;
-            Py_ssize_t next = j + 1;
-            while (next < n && x[next] == x[j]) ++next;
-            /* Within a tie, exclude self and preceding partners. */
-            int64_t pairs = count * (next - j);
-            if (j == i) pairs -= count * (count + 1) / 2;
-            int64_t weight = table[dt];
-            if (weight < 0 || (pairs && weight > (INT64_MAX - exp[bin]) / pairs)) {
-                error = 2; break;
-            }
-            exp[bin] += pairs * weight;
-            if (dt >= (uint64_t)censor && dt <= (uint64_t)viol) obs[bin] += pairs;
-            j = next;
-        }
-        i = end;
-    }
+    if (!error && owned)
+        error = jitter_sweep(x, n, owned, table, reach, censor, viol, width, x[0] / width,
+                             bins, obs, exp);
     Py_END_ALLOW_THREADS
     if (error) {
         Py_CLEAR(result);
@@ -364,7 +376,87 @@ done:
     return result;
 }
 
+/* Group a bounded chronological batch by unit in linear time. Each unit's
+   segment is chronological and owns a prefix of earlier spikes. */
+static PyObject *jitter_groups(PyObject *self, PyObject *args) {
+    PyObject *ticks, *units, *weights, *result = NULL;
+    Py_buffer t = {0}, u = {0}, w = {0};
+    Py_ssize_t owned, bins, groups;
+    long long censor, viol, width;
+    Py_ssize_t *offset = NULL, *counts = NULL;
+    int64_t *sorted = NULL;
+    if (!PyArg_ParseTuple(args, "OOnOLLLnn", &ticks, &units, &owned, &weights,
+                          &censor, &viol, &width, &bins, &groups)) return NULL;
+    if (!int64_buffer(ticks, &t, 1, 0) || !int64_buffer(units, &u, 1, 0) ||
+        !int64_buffer(weights, &w, 1, 0)) goto done;
+    Py_ssize_t n = t.shape[0], reach = w.shape[0] - 1;
+    if (owned <= 0 || owned > n || n > INT32_MAX || u.shape[0] != n ||
+        censor < 0 || viol < censor || reach < viol || width <= 0 ||
+        bins < 1 || groups < 1 || groups > 1048576 / bins) {
+        PyErr_SetString(PyExc_ValueError, "Invalid grouped jitter geometry.");
+        goto done;
+    }
+    const int64_t *x = t.buf, *labels = u.buf;
+    Py_ssize_t bytes = bins * groups * 2 * sizeof(int64_t);
+    result = PyBytes_FromStringAndSize(NULL, bytes);
+    if (!result) goto done;
+    offset = PyMem_Calloc(2 * (groups + 1), sizeof(*offset));
+    counts = PyMem_Calloc(groups, sizeof(*counts));
+    sorted = PyMem_Malloc(t.len);
+    if (!offset || !counts || !sorted) {
+        Py_CLEAR(result);
+        PyErr_NoMemory();
+        goto done;
+    }
+    int64_t *obs = (int64_t *)PyBytes_AS_STRING(result), *exp = obs + bins * groups;
+    memset(obs, 0, bytes);
+    int error = 0;
+    int64_t base = x[0] / width;
+    Py_BEGIN_ALLOW_THREADS
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        int64_t id = labels[i];
+        if (id < 0 || id >= groups || x[i] < 0 || (i && x[i] < x[i-1])) {
+            error = 1; break;
+        }
+        ++offset[id];
+        if (i < owned) ++counts[id];
+    }
+    for (Py_ssize_t k = 1; k <= groups; ++k) offset[k] += offset[k-1];
+    Py_ssize_t *limits = offset + groups + 1;
+    memcpy(limits, offset, groups * sizeof(*limits));
+    /* Fill backwards so offsets become start indices. Guard against mutation
+       of the input buffer between the two passes. */
+    for (Py_ssize_t i = n; !error && i > 0; --i) {
+        int64_t id = labels[i-1];
+        if (id < 0 || id >= groups || offset[id] <= (id ? limits[id-1] : 0)) {
+            error = 1; break;
+        }
+        sorted[--offset[id]] = x[i-1];
+    }
+    for (Py_ssize_t k = 0; !error && k < groups; ++k) {
+        Py_ssize_t size = offset[k+1] - offset[k];
+        if (size < counts[k]) { error = 1; break; }
+        error = jitter_sweep(sorted + offset[k], size, counts[k], w.buf, reach,
+                             censor, viol, width, base, bins, obs + k*bins, exp + k*bins);
+    }
+    Py_END_ALLOW_THREADS
+    if (error) {
+        Py_CLEAR(result);
+        if (error == 1) PyErr_SetString(PyExc_ValueError, "Invalid grouped jitter rows.");
+        else PyErr_SetString(PyExc_OverflowError, "Invalid jitter weight sum.");
+    }
+done:
+    PyMem_Free(sorted);
+    PyMem_Free(counts);
+    PyMem_Free(offset);
+    if (w.obj) PyBuffer_Release(&w);
+    if (u.obj) PyBuffer_Release(&u);
+    if (t.obj) PyBuffer_Release(&t);
+    return result;
+}
+
 static PyMethodDef methods[] = {
+    {"_jitter_groups", jitter_groups, METH_VARARGS, "Private grouped jitter sweep."},
     {"_jitter_pairs", jitter_pairs, METH_VARARGS, "Private weighted within-unit jitter sweep."},
     {"sweep", sweep, METH_VARARGS, "Accumulate one bounded batch; errors may leave partial counts."},
     {"_prepare", prepare, METH_VARARGS, "Private prepared-worker graph and output binding."},
