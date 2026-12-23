@@ -620,3 +620,42 @@ def test_duplicate_full_receipts_skip_draw_only_for_same_immutable_generation(
         assert len(draws) == 4
     finally:
         gui.close()
+
+
+@pytest.mark.parametrize('n_units', [32, 64])
+def test_max_units_shown_redraws_proposition_and_never_cleared_units(qtbot, tmp_path, n_units):
+    from phylib.utils import Bunch
+
+    gui = GUI(config_dir=tmp_path / 'config')
+    qtbot.addWidget(gui)
+    requested = []
+
+    def provider(ids, *args, **kwargs):
+        requested.append(tuple(ids))
+        return sampled(ids)
+
+    view = SampledCorrelogramView(correlograms=provider, sample_rate=30000)
+    try:
+        view.attach(gui)
+        view._dock_visible = True  # the GUI window is not shown in this test
+        sender = Bunch()  # a Supervisor-like sender without color slots
+        emit('select', sender, list(range(100, 100 + n_units)))
+        assert view.displayed_cluster_ids == tuple(range(100, 120))
+        view.set_max_units_shown(n_units)
+        assert view.displayed_cluster_ids == tuple(range(100, 100 + n_units))
+        assert view.canvas.grid.shape == (n_units, n_units)
+        assert view.state['max_n_clusters'] == n_units
+
+        # The explicit empty selection clears the frame: a later setting change
+        # must not bring the cleared units back.
+        emit('select', sender, [])
+        assert view._full_selection is None and view.displayed_cluster_ids == ()
+        n = len(requested)
+        view.set_max_units_shown(5)
+        assert len(requested) == n
+        assert view.displayed_cluster_ids == () and not view.cluster_ids
+        emit('select', sender, list(range(10)))
+        assert view.displayed_cluster_ids == tuple(range(5))
+    finally:
+        gui.close()
+    assert view._full_selection is None

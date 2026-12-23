@@ -6,10 +6,11 @@
 # -----------------------------------------------------------------------------
 
 import logging
+import math
 
 import numpy as np
 from phylib.io.array import _clip
-from phylib.utils import Bunch, connect, emit
+from phylib.utils import Bunch, connect, emit, unconnect
 
 from phy.plot.transform import Scale
 from phy.plot.visuals import HistogramVisual, LineVisual, TextVisual
@@ -18,6 +19,15 @@ from phy.utils.color import _override_hsv, add_alpha, selected_cluster_color
 from .base import ManualClusteringView, ScalingMixin
 
 logger = logging.getLogger(__name__)
+
+
+class _SelectionReplay:
+    """Sender redrawing a retained selection with its accepted color slots."""
+
+    def __init__(self, color_indices):
+        # Without a mapping, the view keeps positional colors (standalone use).
+        if color_indices:
+            self.selection_color_indices = color_indices
 
 
 # -----------------------------------------------------------------------------
@@ -40,8 +50,9 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
 
     """
 
-    # Do not show too many clusters.
+    # Do not show too many clusters (default; the menu's "Set max units shown" changes it).
     max_n_clusters = 20
+    _max_n_clusters_range = (1, 64)
     defer_hidden_updates = True
 
     _default_position = 'left'
@@ -78,7 +89,13 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
             'window_size',
             'refractory_period',
             'uniform_normalization',
+            'max_n_clusters',
         )
+        # The last accepted selection before truncation to max_n_clusters, so that
+        # a new maximum applies to the units already selected. Only the first
+        # ``_max_n_clusters_range[1]`` IDs and the (immutable) color mapping are
+        # kept: never the sender, so no Supervisor or dataset is retained.
+        self._full_selection = None
         self.local_state_attrs += ('bin_size', 'window_size', 'refractory_period')
         self.canvas.set_layout(layout='grid')
 
@@ -299,9 +316,14 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
         """Attach the view to the GUI."""
         super().attach(gui)
 
+        self.actions.add(
+            self.set_max_units_shown, prompt=True, prompt_default=lambda: self.max_n_clusters
+        )
         self.actions.add(self.toggle_normalization, shortcut='n', checkable=True)
         self.actions.add(self.toggle_labels, checkable=True, checked=True)
         self.actions.separator()
+        connect(self._on_close_max_units, event='close_view', sender=self)
+        connect(self._on_close_max_units, event='closed', sender=gui)
 
         self.actions.add(self.set_bin, prompt=True, prompt_default=lambda: self.bin_size * 1000)
         self.actions.add(
@@ -317,6 +339,81 @@ class CorrelogramView(ScalingMixin, ManualClusteringView):
     # -------------------------------------------------------------------------
     # Methods for changing the parameters
     # -------------------------------------------------------------------------
+
+    @classmethod
+    def _valid_max_units(cls, n):
+        """Return `n` as an int within the allowed range, or raise ValueError."""
+        lo, hi = cls._max_n_clusters_range
+        try:
+            value = float(n)
+        except (TypeError, ValueError):
+            raise ValueError(f'Invalid number of units shown: {n!r}.') from None
+        if not math.isfinite(value) or not lo <= round(value) <= hi:
+            raise ValueError(f'The number of units shown must be between {lo} and {hi}.')
+        return int(round(value))
+
+    def set_state(self, state):
+        state = dict(state)
+        if 'max_n_clusters' in state:
+            try:
+                state['max_n_clusters'] = self._valid_max_units(state['max_n_clusters'])
+            except ValueError:
+                # Keep the default rather than an invalid or legacy persisted value.
+                logger.debug('Ignore invalid max_n_clusters %r.', state['max_n_clusters'])
+                del state['max_n_clusters']
+        super().set_state(state)
+
+    def _forget_full_selection(self, *args):
+        """Drop the retained selection (empty selection or closed view)."""
+        self._full_selection = None
+
+    def _on_close_max_units(self, *args):
+        self._forget_full_selection()
+        # Do not let the event registry keep a closed view alive.
+        unconnect(self._on_close_max_units)
+
+    def on_select_threaded(self, sender, cluster_ids, gui=None, **kwargs):
+        result = super().on_select_threaded(sender, cluster_ids, gui=gui, **kwargs)
+        # Record only selections the base view accepted, and never its own replays
+        # or deferred flushes (whose IDs are already truncated).
+        if (
+            sender is not self
+            and not isinstance(sender, _SelectionReplay)
+            and self.auto_update
+            and not self._closed
+            and sender.__class__.__name__ not in ('ClusterView', 'SimilarityView')
+        ):
+            if cluster_ids:
+                hi = self._max_n_clusters_range[1]
+                self._full_selection = (tuple(cluster_ids[:hi]), dict(kwargs))
+            else:
+                self._forget_full_selection()
+        return result
+
+    def _replay_full_selection(self):
+        """Redraw the retained selection with the current maximum."""
+        if self._full_selection is None or self._closed or not self.cluster_ids:
+            return
+        cluster_ids, kwargs = self._full_selection
+        cluster_ids = list(cluster_ids[: self.max_n_clusters])
+        if list(self.cluster_ids) == cluster_ids:
+            return
+        # Reuse the color slots of the accepted selection (validated for all of
+        # its IDs) without asking the sender, which may have moved on.
+        sender = _SelectionReplay(self._cluster_color_index_by_id)
+        self.on_select_threaded(sender, cluster_ids, gui=self.gui, **kwargs)
+
+    def set_max_units_shown(self, n):
+        """Set the maximum number of selected units shown in the grid (1-64).
+
+        Example: `32`
+
+        """
+        self.max_n_clusters = self._valid_max_units(n)
+        # Redraw the current selection with the new maximum. A frozen view
+        # (auto update off) keeps its units until the next accepted selection;
+        # a hidden view defers the redraw until it is shown.
+        self._replay_full_selection()
 
     def _set_bin_window(self, bin_size=None, window_size=None):
         """Set the bin and window sizes (in seconds)."""

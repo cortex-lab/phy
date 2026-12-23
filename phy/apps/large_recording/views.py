@@ -596,6 +596,8 @@ class SampledCorrelogramView(CorrelogramView):
             and sender.__class__.__name__ not in ('ClusterView', 'SimilarityView')
         ):
             self._pending_selection = None
+            # A later "Set max units shown" must not redraw the cleared units.
+            self._forget_full_selection()
             return self.on_select([])
         return super().on_select_threaded(sender, cluster_ids, gui=gui, **kwargs)
 

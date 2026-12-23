@@ -5,8 +5,9 @@
 # ------------------------------------------------------------------------------
 
 import numpy as np
+import pytest
 from phylib.io.mock import artificial_correlograms
-from phylib.utils import connect, unconnect
+from phylib.utils import connect, emit, unconnect
 
 from phy.plot.tests import mouse_click
 
@@ -173,3 +174,167 @@ def test_row_colors_are_computed_once_and_remain_independent(qtbot, monkeypatch)
         np.testing.assert_array_equal(bunches[2].color, before)
     finally:
         view.canvas.close()
+
+
+# ------------------------------------------------------------------------------
+# Max units shown (grid size as a view setting)
+# ------------------------------------------------------------------------------
+
+
+def _get_correlograms(cluster_ids, bin_size, window_size):
+    return artificial_correlograms(len(cluster_ids), int(window_size / bin_size))
+
+
+class Supervisor:  # a sender allowed to drive the view's selection
+    def __init__(self, color_indices=None):
+        if color_indices is not None:
+            self.selection_color_indices = color_indices
+
+
+def _attached_view(qtbot, gui):
+    v = CorrelogramView(correlograms=_get_correlograms, sample_rate=100.0)
+    with qtbot.waitExposed(v.canvas):
+        v.show()
+    v.attach(gui)
+    plotted = []
+    on_select = v.on_select
+
+    def recording_on_select(cluster_ids=None, **kwargs):
+        plotted.append(list(cluster_ids or ()))
+        return on_select(cluster_ids=cluster_ids, **kwargs)
+
+    v.on_select = recording_on_select
+    return v, plotted
+
+
+def test_max_units_shown_menu_setting(qtbot, gui):
+    v, plotted = _attached_view(qtbot, gui)
+    assert v.max_n_clusters == 20
+    assert 'set_max_units_shown' in v.actions._actions_dict
+
+    v.on_select_threaded(Supervisor(), list(range(30)), gui=gui)
+    assert list(v.cluster_ids) == list(range(20))
+    # A new maximum applies at once to the units already selected, and is persisted.
+    v.set_max_units_shown(25)
+    assert list(v.cluster_ids) == list(range(25))
+    assert v.state['max_n_clusters'] == 25
+    v.set_max_units_shown('5')
+    assert list(v.cluster_ids) == list(range(5))
+    assert v.canvas.grid.shape == (5, 5)
+    for bad in (0, 65, -1, float('nan'), float('inf'), 'many', None):
+        with pytest.raises(ValueError):
+            v.set_max_units_shown(bad)
+    assert v.max_n_clusters == 5
+    # An unchanged visible grid is not redrawn.
+    n = len(plotted)
+    v.set_max_units_shown(5)
+    assert len(plotted) == n
+
+    _stop_and_close(qtbot, v)
+
+
+@pytest.mark.parametrize('n_units', [32, 64])
+def test_max_units_shown_large_grids_and_bounded_retention(qtbot, gui, n_units):
+    v, _ = _attached_view(qtbot, gui)
+    # A selection far larger than the menu range retains at most 64 IDs.
+    v.on_select_threaded(Supervisor(), list(range(10_000)), gui=gui, marker='m')
+    ids, kwargs = v._full_selection
+    assert ids == tuple(range(64)) and kwargs == {'marker': 'm'}
+    v.set_max_units_shown(n_units)
+    assert list(v.cluster_ids) == list(range(n_units))
+    assert v.canvas.grid.shape == (n_units, n_units)
+    assert v.correlogram_visual.n_vertices > 0
+    v.set_max_units_shown(20)
+    assert list(v.cluster_ids) == list(range(20))
+    _stop_and_close(qtbot, v)
+
+
+def test_max_units_shown_keeps_accepted_colors_without_retaining_sender(qtbot, gui):
+    import gc
+    import weakref
+    from types import MappingProxyType
+
+    v, _ = _attached_view(qtbot, gui)
+    colors = MappingProxyType({k: 40 - k for k in range(30)})
+    sender = Supervisor(colors)
+    v.on_select_threaded(sender, list(range(30)), gui=gui)
+    ref = weakref.ref(sender)
+    # The Supervisor moves on (its mapping no longer covers these units).
+    sender.selection_color_indices = MappingProxyType({})
+    del sender
+    gc.collect()
+    assert ref() is None
+    v.set_max_units_shown(30)
+    assert list(v.cluster_ids) == list(range(30))
+    assert v.cluster_color_index(29, 29) == 11
+    _stop_and_close(qtbot, v)
+
+
+def test_max_units_shown_ignores_empty_frozen_and_table_selections(qtbot, gui):
+    class ClusterView:
+        pass
+
+    v, plotted = _attached_view(qtbot, gui)
+    v.on_select_threaded(Supervisor(), list(range(30)), gui=gui)
+    # Table views cannot drive the view, nor replace the retained selection.
+    v.on_select_threaded(ClusterView(), [100, 101], gui=gui)
+    assert v._full_selection[0] == tuple(range(30))
+
+    # Frozen: newer selections are neither shown nor retained, and the
+    # setting does not change the frozen units.
+    v.toggle_auto_update(False)
+    v.on_select_threaded(Supervisor(), list(range(50, 90)), gui=gui)
+    n = len(plotted)
+    v.set_max_units_shown(25)
+    assert len(plotted) == n
+    assert list(v.cluster_ids) == list(range(20))
+    v.toggle_auto_update(True)
+    v.set_max_units_shown(30)
+    assert list(v.cluster_ids) == list(range(30))
+
+    # An explicit empty selection forgets the retained units: no stale redraw.
+    v.on_select_threaded(Supervisor(), [], gui=gui)
+    assert v._full_selection is None
+    n = len(plotted)
+    v.set_max_units_shown(10)
+    assert len(plotted) == n
+    assert v.max_n_clusters == 10
+    _stop_and_close(qtbot, v)
+
+
+def test_max_units_shown_hidden_view_defers_redraw(qtbot, gui):
+    v, plotted = _attached_view(qtbot, gui)
+    v.on_select_threaded(Supervisor(), list(range(40)), gui=gui)
+    v.dock.hide()
+    qtbot.waitUntil(lambda: not v._dock_visible)
+    n = len(plotted)
+    v.set_max_units_shown(32)
+    assert len(plotted) == n
+    assert list(v.cluster_ids) == list(range(32))
+    v.dock.show()
+    qtbot.waitUntil(lambda: plotted[-1] == list(range(32)))
+    assert v._pending_selection is None
+    # The flushed (truncated) replay does not shrink the retained selection.
+    assert v._full_selection[0] == tuple(range(40))
+    _stop_and_close(qtbot, v)
+
+
+def test_max_units_shown_state_roundtrip_and_close(qtbot, gui):
+    v = CorrelogramView(correlograms=_get_correlograms, sample_rate=100.0)
+    v.set_state({'max_n_clusters': 1000, 'bin_size': 2e-3})
+    assert v.max_n_clusters == 20 and v.bin_size == 2e-3
+    v.set_state({'max_n_clusters': None})
+    assert v.max_n_clusters == 20
+    v.set_state({'max_n_clusters': 48.0})
+    assert v.max_n_clusters == 48 and isinstance(v.max_n_clusters, int)
+
+    from phylib.utils import Bunch
+
+    gui.state['CorrelogramView'] = Bunch(max_n_clusters=32)
+    v.attach(gui)
+    assert v.max_n_clusters == 32
+    v.on_select_threaded(Supervisor(), list(range(40)), gui=gui)
+    assert list(v.cluster_ids) == list(range(32))
+    emit('close_view', v, gui)
+    assert v._full_selection is None
+    v.canvas.close()
