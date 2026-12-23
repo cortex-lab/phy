@@ -13,6 +13,8 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Change how many units the correlogram grid displays with **Set max units
+  shown** (1–64, default 20). Large grids now use less memory during redraw.
 - Fix a missing firing rate in the cluster table when a full-recording summary
   finishes during a merge of a newly split unit.
 - Set `PHY_COMPACT_CHECKPOINTS=1` to avoid writing a full assignment array on

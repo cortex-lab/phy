@@ -652,6 +652,12 @@ For exact pair counts, each unit may have at most 46,340 spikes in an evidence
 window; the view reports an error for a larger per-unit window. Prepare shorter
 windows if this limit is reached.
 
+Choose **Set max units shown** in the correlogram view menu to display 1–64
+units (default 20). Raising the limit reveals more of the current selection
+immediately. The setting persists across sessions and leaves the selection
+and merge membership unchanged. A 64-unit grid draws 4,096 panels, so use a
+smaller limit if redraws are slow.
+
 On both axes of the correlogram grid, IDs in a pending SLAY merge suggestion
 use the group's color, even for units you marked as MUA or noise. The legend
 identifies each group. An asterisk marks IDs in multiple groups, with active
