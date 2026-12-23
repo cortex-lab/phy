@@ -937,3 +937,124 @@ def test_seconds_coarsening_supports_short_final_native_bin(summary_view):
     np.testing.assert_array_equal(data.edges, [0, 20, 25])
     np.testing.assert_array_equal(data.counts, [4, 3])
     np.testing.assert_array_equal(data.exposure, [8, 3])
+
+
+def _contamination_result(rp, jitter=None, **extra):
+    result = {
+        'status': 'ready',
+        'window_centres_h': np.arange(len(rp), dtype=float),
+        'contamination': np.asarray(rp, dtype=float),
+    }
+    if jitter is not None:
+        result['jitter_contamination'] = np.asarray(jitter, dtype=float)
+    result.update(extra)
+    return result
+
+
+def test_contamination_curve_choice_defaults_to_rp_and_plots_jitter(summary_view):
+    view = summary_view
+    view.show_firing_rate = view.show_amplitude = view.show_depth = False
+    view.on_select([1, 2])
+    ax = list(view.canvas.iter_ax())[3]
+    assert view.contamination_curves == 'rp'
+    view._rp.message = ''
+    view._rp.results = {
+        1: _contamination_result([0.1, 0.2, 0.3], [0.05, 1.5, np.nan]),
+        2: _contamination_result([0.4, 0.5, 0.6], [0.2, 0.3, 2.0]),
+    }
+    view._update_refractory()
+    rp_line, jitter_line = view._rp_lines[1], view._jitter_lines[1]
+    assert rp_line.get_visible() and not jitter_line.get_visible()
+    assert not view._jitter_markers[1].get_visible()
+    assert ax.get_ylabel() == 'RP contamination (%)'
+    assert view._rp_reference.get_visible()
+
+    view.set_contamination_curves('jitter')
+    assert not rp_line.get_visible() and jitter_line.get_visible()
+    assert view._rp_lines[1] is rp_line and view._jitter_lines[1] is jitter_line
+    assert 'Jitter' in ax.get_ylabel() and '6 h windows' in ax.get_title()
+    # Our figures plot the jitter index without the 10% RP reference line.
+    assert not view._rp_reference.get_visible()
+    # Windows above 1 become markers at the top instead of line points.
+    np.testing.assert_allclose(jitter_line.get_ydata(), [5, np.nan, np.nan], equal_nan=True)
+    np.testing.assert_allclose(view._jitter_markers[1].get_xdata(), [1])
+    np.testing.assert_allclose(view._jitter_markers[1].get_ydata(), [0.97])
+    np.testing.assert_allclose(view._jitter_markers[2].get_xdata(), [2])
+    assert jitter_line.get_color() == rp_line.get_color()
+    assert ax.get_ylim() == (0, 100)
+
+    view.set_contamination_curves('both')
+    assert rp_line.get_visible() and jitter_line.get_visible()
+    assert view._rp_reference.get_visible()
+    assert ax.get_ylabel() == 'Contamination (%)'
+    assert view._rp_note.get_text() == ''
+    with pytest.raises(ValueError):
+        view.set_contamination_curves('neither')
+    assert view.contamination_curves == 'both'
+
+    # Deselection removes all three artists of a unit.
+    view.on_select([2])
+    assert set(view._rp_lines) == set(view._jitter_lines) == set(view._jitter_markers) == {2}
+    assert jitter_line not in ax.lines
+
+
+def test_contamination_curve_notes_for_missing_and_nan_jitter(summary_view):
+    view = summary_view
+    view.show_firing_rate = view.show_amplitude = view.show_depth = False
+    view.on_select([1])
+    view._rp.message = ''
+    old = _contamination_result(
+        [0.1],
+        jitter_status='unavailable',
+        jitter_message='Jitter counters absent: prepared before jitter support.',
+    )
+    view._rp.results = {1: old}
+    view._update_refractory()
+    assert view._rp_note.get_text() == ''  # RP mode ignores the jitter state.
+    view.set_contamination_curves('both')
+    assert 'prepared before jitter support' in view._rp_note.get_text()
+    np.testing.assert_allclose(view._rp_lines[1].get_ydata(), [10])
+    assert len(view._jitter_lines[1].get_xdata()) == 0
+    view._rp.results = {1: _contamination_result([0.1], [np.nan])}
+    view._update_refractory()
+    assert '4.6 expected pairs' in view._rp_note.get_text()
+    view._rp.results = {1: {'status': 'unavailable', 'message': 'no amplitudes'}}
+    view._update_refractory()
+    assert view._rp_note.get_text().startswith('Contamination unavailable. Unit 1: no amplitudes')
+
+
+@pytest.mark.parametrize('value', ['', 'RP', None, ['rp'], 3])
+def test_invalid_contamination_curves_state(summary_view, value):
+    view = summary_view
+    view.set_state({'contamination_curves': value})
+    assert view.contamination_curves == 'rp'
+    view.set_state({'contamination_curves': 'jitter'})
+    assert view.contamination_curves == 'jitter'
+    assert 'contamination_curves' in view.state_attrs
+
+
+def test_contamination_curve_menu_actions_are_exclusive_and_restored(qtbot, tmp_path):
+    _, controller = make_controller(tmp_path, sparse=True)
+    gui = controller.create_gui(default_views=[], do_prompt_save=False)
+    try:
+        view = UnitStabilityView(controller)
+        view.attach(gui)
+        names = [f'show_{o}_contamination' for o in ('rp', 'jitter', 'both')]
+        assert [view.actions.get(n).isChecked() for n in names] == [True, False, False]
+        view.actions.get('show_both_contamination').trigger()
+        assert view.contamination_curves == 'both'
+        assert [view.actions.get(n).isChecked() for n in names] == [False, False, True]
+        # Re-triggering the checked option keeps exactly one choice.
+        view.actions.get('show_both_contamination').trigger()
+        assert [view.actions.get(n).isChecked() for n in names] == [False, False, True]
+        view.actions.get('show_jitter_contamination').trigger()
+        assert [view.actions.get(n).isChecked() for n in names] == [False, True, False]
+        view.close()
+        restored = UnitStabilityView(controller)
+        restored.attach(gui)
+        assert restored.contamination_curves == 'jitter'
+        assert [restored.actions.get(n).isChecked() for n in names] == [False, True, False]
+        restored.close()
+    finally:
+        gui.close()
+        controller.close()

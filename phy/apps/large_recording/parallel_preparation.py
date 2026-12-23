@@ -636,13 +636,15 @@ class PreparationContext:
                     # the file locked and cannot remove the preparation directory.
                     with path.open('rb') as stream:
                         stream.seek(record['offset'])
-                        raw = stream.read(bins * 16)
-                    if len(raw) != bins * 16:
+                        raw = stream.read(bins * 32)
+                    if len(raw) != bins * 32:
                         raise ValueError('Truncated RP counters.')
-                    values = np.frombuffer(raw, dtype='<i8').reshape(2, bins)
+                    values = np.frombuffer(raw, dtype='<i8').reshape(4, bins)
                     if np.any(values < 0):
                         raise ValueError('Negative RP counters.')
                     result.update(spikes=values[0], violations=values[1])
+                    if record.get('jitter_status') != 'unavailable':
+                        result.update(jitter_observed=values[2], jitter_expected=values[3])
                 yield int(text), result
         self.source._unchanged()
 

@@ -12,10 +12,15 @@ import pytest
 
 from phy.apps.large_recording import correlograms
 from phy.apps.large_recording.correlograms import CorrelogramGrid, PairAccumulator
+from phy.apps.large_recording.jitter import JitterAccumulator, summary_scalars
 from phy.apps.large_recording.parallel_preparation import KeepBitmap, PreparationContext
 from phy.apps.large_recording.preparation_resources import plan_preparation
 from phy.apps.large_recording.preparation_worker import signature
 from phy.apps.large_recording.refractory import CompleteComponentResolver
+from phy.apps.large_recording.refractory_resources import (
+    DEFAULT_RP_MAX_BYTES,
+    DEFAULT_RP_MEMORY_BYTES,
+)
 
 
 class Source:
@@ -162,6 +167,14 @@ def test_literal_decisions_rp_and_coarse_ccg(workers, tmp_path, sources):
                         violations[ticks[row] // 54000000] += 1
             np.testing.assert_array_equal(counters[unit]['spikes'], spikes)
             np.testing.assert_array_equal(counters[unit]['violations'], violations)
+            # Worker jitter counters use the raw train of every owned unit.
+            reference = JitterAccumulator(30000, 54000000, 3)
+            reference.feed(ticks[labels == unit], final=True)
+            np.testing.assert_array_equal(counters[unit]['jitter_observed'], reference.observed)
+            np.testing.assert_array_equal(counters[unit]['jitter_expected'], reference.expected)
+            scalars = summary_scalars(reference.observed, reference.expected, reference.scale)
+            assert counters[unit]['jitter_median'] == scalars['jitter_median']
+        assert any(counters[u]['jitter_observed'].sum() for u in units)
         state = context.count()
         for a, b in pairs:
             np.testing.assert_array_equal(
@@ -385,8 +398,8 @@ def test_rp_standalone_hook_without_bitmap(workers, tmp_path, sources):
         np.array([1.0, 2.0, 3.0, 1.0]),
     )
     plan = plan_parallel_refractory_summaries(source.manifest, workers=workers, batch_size=1)
-    assert plan.memory_bytes <= 67108864
-    assert plan.temp_bytes <= 67108864
+    assert plan.memory_bytes <= DEFAULT_RP_MEMORY_BYTES
+    assert plan.temp_bytes <= DEFAULT_RP_MAX_BYTES
     counters = dict(prepare_refractory_counters(source, workers=workers, batch_size=1))
     assert counters[0]['spikes'].sum() == 3
     assert counters[0]['violations'].sum() == 2
@@ -510,7 +523,7 @@ def test_total_rp_plan_bounds_large_scientific_geometry_without_scan():
     for workers in (1, 2, 4):
         plan = plan_parallel_refractory_summaries(manifest, workers=workers)
         assert plan.workers == workers
-        assert plan.memory_bytes <= 67108864
+        assert plan.memory_bytes <= DEFAULT_RP_MEMORY_BYTES
         assert plan.batch_size < 100000
         assert plan.component_rows >= units
 

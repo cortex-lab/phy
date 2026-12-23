@@ -7,6 +7,7 @@ import pytest
 from phylib.io.model import load_model
 
 from phy.apps.large_recording.prepare import prepare_large
+from phy.apps.large_recording.refractory_resources import DEFAULT_RP_MEMORY_BYTES
 from phy.apps.large_recording.source import PER_SPIKE, hash_file
 from phy.apps.large_recording.tests.test_source import make_sorting
 
@@ -263,7 +264,7 @@ def test_combined_rp_and_ccg_reuse_one_decision_pass(tmp_path, monkeypatch, work
     def decisions(context, bitmap):
         calls.append((context, bitmap))
         assert context.rp_batch_size <= context.plan.batch_size
-        assert context.plan.rp_peak <= 64 * 1024**2
+        assert context.plan.rp_peak <= DEFAULT_RP_MEMORY_BYTES
         return original(context, bitmap)
 
     monkeypatch.setattr(PreparationContext, '_decisions', decisions)

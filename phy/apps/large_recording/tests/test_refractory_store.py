@@ -503,3 +503,72 @@ def test_timestamp_empty_child_and_uint64_offsets_are_exact(tmp_path):
 
         rows = list(_unit_batches(FakeStore(), reader, 0, 1, None))
         np.testing.assert_array_equal(rows[0]['spike_times.npy'], [2**32])
+
+
+def _downgrade_to_rp_only(bounded):
+    """Rewrite published counters as an artifact prepared before jitter support."""
+    from io import BytesIO
+
+    from phy.apps.large_recording.refractory_store import JITTER_SCALARS, REFERENCE
+    from phy.apps.large_recording.source import hash_json
+
+    directory = bounded / '.phy' / 'refractory-summaries'
+    catalog = json.loads((directory / 'index.json').read_text())
+    del catalog['jitter']
+    for item in catalog['units'].values():
+        for name in JITTER_SCALARS:
+            item.pop(name, None)
+        if 'file' in item:
+            with np.load(directory / item['file']) as data:
+                arrays = {k: data[k] for k in ('spikes', 'violations')}
+            stream = BytesIO()
+            np.savez(stream, **arrays)
+            (directory / item['file']).write_bytes(stream.getvalue())
+            item['sha256'] = hash_file(directory / item['file'])
+    (directory / 'index.json').write_text(json.dumps(catalog, sort_keys=True))
+    (bounded / '.phy' / REFERENCE).write_text(
+        json.dumps({'index_sha256': hash_json(catalog)}, sort_keys=True)
+    )
+
+
+def test_prepared_jitter_scalars_and_artifacts_prepared_before_jitter(tmp_path):
+    from phy.apps.large_recording.refractory_store import (
+        OLD_JITTER_MESSAGE,
+        prepared_jitter_medians,
+    )
+
+    source, bounded = make_package(tmp_path)
+    expressions = {u: {'kind': 'source', 'unit': u} for u in (0, 1, 2, 99)}
+    with LiveSummaryEngine(bounded, batch_size=2) as reader:
+        expected = RefractoryEngine(reader).resolve(expressions)
+    assert any(r['jitter_observed'].sum() for r in expected.values())
+    build_refractory_summaries(bounded, batch_size=2)
+    catalog = json.loads((bounded / '.phy' / 'refractory-summaries' / 'index.json').read_text())
+    assert catalog['jitter']['censor_samples'] == 9
+    assert catalog['jitter']['scale'] == 1201**2
+    source.rename(tmp_path / 'offline')
+    with LiveSummaryEngine(bounded, batch_size=1) as reader:
+        reader._open = reader._unchanged = no_source
+        # Column fast path: catalog scalars only, equal to the curve's median.
+        medians = prepared_jitter_medians(reader, [0, 1, 2, 99])
+        assert medians == {u: expected[u]['jitter_median'] for u in (0, 1, 2, 99)}
+        equal_results(RefractoryEngine(reader).resolve(expressions), expected)
+    (tmp_path / 'offline').rename(source)
+
+    _downgrade_to_rp_only(bounded)
+    with LiveSummaryEngine(bounded, batch_size=1) as reader:
+        reader._open = reader._unchanged = no_source
+        assert prepared_jitter_medians(reader, [0, 1]) == {}
+        results = RefractoryEngine(reader).resolve(expressions)
+        for unit, result in results.items():
+            # Old RP counters stay authoritative and never trigger a source scan.
+            np.testing.assert_array_equal(result['contamination'], expected[unit]['contamination'])
+            assert result['jitter_status'] == 'unavailable'
+            assert result['jitter_message'] == OLD_JITTER_MESSAGE
+            assert 'jitter_contamination' not in result and 'jitter_median' not in result
+    # Prepared timestamp rows then supply exact jitter counters, still offline.
+    build_summary_store(bounded, tmp_path / 'store', timestamps=True, batch_size=2)
+    source.rename(tmp_path / 'offline')
+    with LiveSummaryEngine(bounded, batch_size=1) as reader:
+        reader._open = reader._unchanged = no_source
+        equal_results(RefractoryEngine(reader).resolve(expressions), expected)

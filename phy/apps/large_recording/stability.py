@@ -80,6 +80,24 @@ class UnitStabilityView(ManualClusteringView):
     _default_position = 'right'
     ex_status = 'Full-duration evidence; sampling cannot establish chronic unit identity.'
     _metrics = ('firing_rate', 'amplitude', 'depth', 'refractory')
+    # Contamination curve choices: menu text, axis label and title of each.
+    _contamination_options = {
+        'rp': (
+            'RP contamination',
+            'RP contamination (%)',
+            '≤1 ms; 0.3 ms diagnostic dedup; 6 h windows every 1 h',
+        ),
+        'jitter': (
+            'jitter-adjusted contamination',
+            'Jitter-adjusted\ncontamination (%)',
+            '0.3–1 ms pairs vs ±20 ms jitter; ▲ above 100%; 6 h windows every 1 h',
+        ),
+        'both': (
+            'RP and jitter-adjusted contamination',
+            'Contamination (%)',
+            'RP solid, jitter-adjusted dashed (▲ above 100%); 6 h windows every 1 h',
+        ),
+    }
 
     def __init__(self, controller):
         super().__init__()
@@ -87,9 +105,15 @@ class UnitStabilityView(ManualClusteringView):
         self.canvas.subplots(4, 1, sharex=True)
         self.show_firing_rate = self.show_amplitude = self.show_depth = True
         self.show_refractory = True
+        # Which contamination curve(s) the RP panel plots; one exact job feeds both.
+        self.contamination_curves = 'rp'
         self._rp = RefractoryService(controller)
         self._rp.changed.connect(self._update_refractory)
         self._rp_lines = {}
+        self._jitter_lines = {}
+        self._jitter_markers = {}
+        self._rp_reference = None
+        self._rp_style = None
         self._rp_note = None
         self._rp_background = None
         self._rp_blit = self.canvas.canvas.supports_blit
@@ -97,7 +121,7 @@ class UnitStabilityView(ManualClusteringView):
             'draw_event', self._capture_refractory_background
         )
         self.state_attrs += tuple(f'show_{metric}' for metric in self._metrics)
-        self.state_attrs += ('display_limit', 'rate_line_width')
+        self.state_attrs += ('display_limit', 'rate_line_width', 'contamination_curves')
         self.local_state_attrs += ('display_bin_seconds',)
         self._summary_arrays = {}
         self._selected_summaries = OrderedDict()
@@ -623,6 +647,11 @@ class UnitStabilityView(ManualClusteringView):
                     state[key] = default
             except (ValueError, TypeError, OverflowError):
                 state[key] = default
+        curves = state.get('contamination_curves', 'rp')
+        if 'contamination_curves' in state and (
+            not isinstance(curves, str) or curves not in self._contamination_options
+        ):
+            state['contamination_curves'] = 'rp'
         super().set_state(state)
 
     def screenshot(self, dir=None):
@@ -830,6 +859,41 @@ class UnitStabilityView(ManualClusteringView):
         n_bins = (num_samples + bin_samples - 1) // bin_samples
         return common.edges[0] / 3600, max(common.edges[-1] / 3600, n_bins // 2)
 
+    @staticmethod
+    def _jitter_curve(result):
+        """The jitter index curve of a ready result, None when not computed."""
+        if result is None or result.get('jitter_status') == 'unavailable':
+            return None
+        curve = result.get('jitter_contamination')
+        if curve is None or len(curve) != len(result['window_centres_h']):
+            return None
+        return np.asarray(curve)
+
+    def set_contamination_curves(self, curves):
+        """Plot the RP contamination, the jitter-adjusted contamination, or both."""
+        if curves not in self._contamination_options:
+            raise ValueError('Contamination curves must be one of: rp, jitter, both.')
+        self.contamination_curves = curves
+        actions = getattr(self, 'actions', None)
+        for option in self._contamination_options:
+            action = actions.get(f'show_{option}_contamination') if actions else None
+            if action is not None:
+                action.setChecked(option == curves)
+        if not self._closed:
+            self._update_refractory()
+
+    def show_rp_contamination(self, checked=True):
+        """Plot the RP contamination curve."""
+        self.set_contamination_curves('rp')
+
+    def show_jitter_contamination(self, checked=True):
+        """Plot the jitter-adjusted contamination curve."""
+        self.set_contamination_curves('jitter')
+
+    def show_both_contamination(self, checked=True):
+        """Plot the RP and jitter-adjusted contamination curves."""
+        self.set_contamination_curves('both')
+
     def _update_refractory(self, draw=True):
         """Update persistent RP artists without rebuilding tables or other axes."""
         if (
@@ -841,10 +905,8 @@ class UnitStabilityView(ManualClusteringView):
             return
         ax = list(self.canvas.iter_ax())[3]
         if self._rp_note is None:
-            ax.axhline(10, color='0.65', linestyle='--', linewidth=0.8)
-            ax.set_ylabel('RP contamination (%)')
+            self._rp_reference = ax.axhline(10, color='0.65', linestyle='--', linewidth=0.8)
             ax.set_ylim(0, 100)
-            ax.set_title('≤1 ms; 0.3 ms diagnostic dedup; 6 h windows every 1 h', fontsize=8)
             self._rp_note = ax.text(
                 0.02,
                 0.96,
@@ -860,26 +922,81 @@ class UnitStabilityView(ManualClusteringView):
             if self._refractory_xlim()[1] > common.edges[-1] / 3600:
                 gaps.append((common.edges[-1] / 3600, self._refractory_xlim()[1]))
             _shade(ax, gaps, 'gray', 0.4)
+        curves = self.contamination_curves
+        show_rp, show_jitter = curves in ('rp', 'both'), curves in ('jitter', 'both')
+        if self._rp_style != curves:
+            # Static styling changes need a full draw; curve data stays blitted.
+            _, label, title = self._contamination_options[curves]
+            ax.set_ylabel(label)
+            ax.set_title(title, fontsize=8)
+            # Our figures plot the jitter index without a reference line.
+            self._rp_reference.set_visible(show_rp)
+            self._rp_style = curves
+            self._rp_background = None
         selected = set(self.displayed_ids)
-        for unit in list(self._rp_lines):
-            if unit not in selected:
-                self._rp_lines.pop(unit).remove()
+        for artists in (self._rp_lines, self._jitter_lines, self._jitter_markers):
+            for unit in list(artists):
+                if unit not in selected:
+                    artists.pop(unit).remove()
         for index, unit in enumerate(self.displayed_ids):
             if unit not in self._rp_lines:
                 (self._rp_lines[unit],) = ax.plot(
                     [], [], label=str(unit), linewidth=1.2, animated=self._rp_blit
                 )
-            line = self._rp_lines[unit]
-            line.set_color(selected_cluster_color(self.cluster_color_index(unit, index)))
+                (self._jitter_lines[unit],) = ax.plot(
+                    [],
+                    [],
+                    label=f'_jitter_{unit}',
+                    linewidth=1.2,
+                    linestyle='--',
+                    animated=self._rp_blit,
+                )
+                # Windows above 100% at the top of the axis, in axes coordinates.
+                (self._jitter_markers[unit],) = ax.plot(
+                    [],
+                    [],
+                    label=f'_jitter_above_{unit}',
+                    linestyle='none',
+                    marker='^',
+                    markersize=5,
+                    markeredgecolor='tab:red',
+                    transform=ax.get_xaxis_transform(),
+                    clip_on=False,
+                    animated=self._rp_blit,
+                )
+            color = selected_cluster_color(self.cluster_color_index(unit, index))
             data = self._rp.results.get(unit)
             if data is not None and data.get('status') == 'unavailable':
                 data = None
+            line = self._rp_lines[unit]
+            line.set_color(color)
+            line.set_visible(show_rp)
             line.set_data(
                 data['window_centres_h'] if data is not None else [],
                 data['contamination'] * 100 if data is not None else [],
             )
+            jitter = self._jitter_curve(data)
+            centres = data['window_centres_h'] if jitter is not None else np.empty(0)
+            jitter = jitter if jitter is not None else np.empty(0)
+            above = jitter > 1
+            self._jitter_lines[unit].set_color(color)
+            self._jitter_lines[unit].set_visible(show_jitter)
+            self._jitter_lines[unit].set_data(centres, np.where(above, np.nan, jitter * 100))
+            self._jitter_markers[unit].set_color(color)
+            self._jitter_markers[unit].set_markeredgecolor('tab:red')
+            self._jitter_markers[unit].set_visible(show_jitter)
+            self._jitter_markers[unit].set_data(centres[above], np.full(above.sum(), 0.97))
         note = self._rp.message
         ready = [r for r in self._rp.results.values() if r.get('status') != 'unavailable']
+        shown = [
+            curve
+            for r in ready
+            for curve in (
+                r['contamination'] if show_rp else None,
+                self._jitter_curve(r) if show_jitter else None,
+            )
+            if curve is not None
+        ]
         if ready:
             right = max(self._refractory_xlim()[1], max(r['window_centres_h'][-1] for r in ready))
             limits = (self._common().edges[0] / 3600, right)
@@ -887,11 +1004,7 @@ class UnitStabilityView(ManualClusteringView):
                 ax.set_xlim(*limits)
                 self._rp_background = None
             finite_min = min(
-                (
-                    float(np.nanmin(r['contamination']))
-                    for r in ready
-                    if np.isfinite(r['contamination']).any()
-                ),
+                (float(np.nanmin(c)) for c in shown if np.isfinite(c).any()),
                 default=0,
             )
             limits = (min(0, 100 * finite_min), 100)
@@ -903,10 +1016,33 @@ class UnitStabilityView(ManualClusteringView):
             for u, r in self._rp.results.items()
             if r.get('status') == 'unavailable'
         ]
+        messages = []
         if failures:
-            note = 'RP unavailable. ' + '; '.join(failures[:3])
-        elif ready and all(not np.isfinite(r['contamination']).any() for r in ready):
-            note = 'RP unavailable in windows with fewer than 1,000 post-dedup spikes.'
+            messages.append(
+                ('Contamination' if show_jitter else 'RP')
+                + ' unavailable. '
+                + '; '.join(failures[:3])
+            )
+        else:
+            if show_rp and ready and all(not np.isfinite(r['contamination']).any() for r in ready):
+                messages.append(
+                    'RP unavailable in windows with fewer than 1,000 post-dedup spikes.'
+                )
+            if show_jitter and ready:
+                missing = [
+                    f'Unit {u}: {r.get("jitter_message", "jitter counters unavailable")}'
+                    for u, r in self._rp.results.items()
+                    if r.get('status') != 'unavailable' and self._jitter_curve(r) is None
+                ]
+                curves_ready = [c for r in ready if (c := self._jitter_curve(r)) is not None]
+                if missing:
+                    messages.append('Jitter unavailable. ' + '; '.join(missing[:3]))
+                elif all(not np.isfinite(c).any() for c in curves_ready):
+                    messages.append(
+                        'Jitter unavailable in windows with fewer than 4.6 expected pairs.'
+                    )
+        if messages:
+            note = '\n'.join(messages)
         self._rp_note.set_text(note)
         if draw:
             # Refresh home from async evidence without adopting the user's zoom.
@@ -930,8 +1066,9 @@ class UnitStabilityView(ManualClusteringView):
     def _draw_refractory_artists(self):
         ax = list(self.canvas.iter_ax())[3]
         self.canvas.canvas.restore_region(self._rp_background)
-        for line in self._rp_lines.values():
-            ax.draw_artist(line)
+        for artists in (self._rp_lines, self._jitter_lines, self._jitter_markers):
+            for line in artists.values():
+                ax.draw_artist(line)
         if self._rp_note is not None:
             ax.draw_artist(self._rp_note)
         self.canvas.canvas.blit(ax.bbox)
@@ -1087,6 +1224,18 @@ class UnitStabilityView(ManualClusteringView):
                 docstring=f'Show {metric.replace("_", " ")}.',
             )
             self.actions.get(f'toggle_{metric}').setText(f'Show {metric.replace("_", " ")}')
+
+        # Exclusive choice of the contamination curve(s) in the RP panel.
+        self.actions.separator()
+        for option, (text, _, _) in self._contamination_options.items():
+            name = f'show_{option}_contamination'
+            self.actions.add(
+                getattr(self, name),
+                checkable=True,
+                checked=self.contamination_curves == option,
+                docstring=f'Plot the {text}.',
+            )
+            self.actions.get(name).setText(f'Plot {text}')
 
         for action in (
             self.set_display_limit,

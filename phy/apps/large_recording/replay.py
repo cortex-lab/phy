@@ -44,6 +44,43 @@ def _write_metadata(path, metadata, schema=None):
     return write_metadata(path, metadata, schema or {'version': 1, 'tables': []})
 
 
+# Two int64 counters per final unit and 30 min bin, plus pending tails.
+DEFAULT_JITTER_MEMORY_BYTES = 1073741824
+
+
+def _jitter_accumulator(source, active_units, memory_bytes):
+    """One grouped accumulator over every final unit; None if undefined at this rate."""
+    from .jitter import GroupedJitterAccumulator, JitterUnavailable, parameters
+    from .refractory import BIN_SECONDS
+
+    try:
+        parameters(source.sample_rate)
+    except JitterUnavailable:
+        return None, None
+    bin_samples = round(BIN_SECONDS * source.sample_rate)
+    n_bins = (int(source.num_samples) + bin_samples - 1) // bin_samples
+    units = np.array(sorted(active_units), dtype=np.int64)
+    # Counters, then pending spikes: 16 bytes resident and ~64 bytes of scratch.
+    counters = len(units) * n_bins * 16
+    pending = max(1, (memory_bytes - counters) // 80)
+    if counters > memory_bytes or pending < 1024:
+        raise ValueError(
+            f'Jitter contamination for {len(units)} units × {n_bins} bins needs more than '
+            f'{memory_bytes} bytes; raise the jitter memory budget or disable the column.'
+        )
+    return units, GroupedJitterAccumulator(
+        source.sample_rate, bin_samples, n_bins, len(units), max_pending=pending
+    )
+
+
+def _write_jitter_sidecar(stage, units, accumulator, fs, revision):
+    """Publish every final unit's median beside, not inside, the curation metadata."""
+    from .jitter import SIDECAR, sidecar_document
+
+    observed, expected = accumulator.finish()
+    _write_json(stage / SIDECAR, sidecar_document(units, observed, expected, fs, revision))
+
+
 def apply_curation(
     source_params,
     bounded_dir,
@@ -56,12 +93,19 @@ def apply_curation(
     parent_history_max_bytes=17179869184,
     parent_history_max_atoms=65535,
     parent_history_memory_bytes=None,
+    jitter_contamination=True,
+    jitter_memory_bytes=DEFAULT_JITTER_MEMORY_BYTES,
 ):
     """Validate identity/revision and replay only the last committed generation.
 
     The output is published as one new directory after validation. Full source
     arrays remain file-backed; only one assignment batch and the unit map reside
     in memory. Arbitrary selected-row splits have no journal interpretation.
+
+    With ``jitter_contamination``, the replay pass also computes every final
+    unit's jitter-adjusted contamination median over 6 h windows. It is written
+    to ``_phy_jitter_contamination.json``, bound to the curated revision, which
+    the next round reads for its cluster column. Labels and lineage ignore it.
     """
     worker_count(workers)
     check_cancel(cancel)
@@ -99,6 +143,8 @@ def apply_curation(
             parent_history_max_bytes,
             parent_history_max_atoms,
             parent_history_memory_bytes,
+            jitter_contamination,
+            jitter_memory_bytes,
         )
     finally:
         if source is not None:
@@ -118,6 +164,8 @@ def _apply_curation(
     parent_history_max_bytes=17179869184,
     parent_history_max_atoms=65535,
     parent_history_memory_bytes=None,
+    jitter_contamination=True,
+    jitter_memory_bytes=DEFAULT_JITTER_MEMORY_BYTES,
 ):
     session.validate_proposition_documents()
     manifest = session.manifest
@@ -181,6 +229,12 @@ def _apply_curation(
             close_array(bounded)
     active_units, metadata, _ = interpret_events(
         source.unit_ids, session.base_metadata, session.events, session.parent_history
+    )
+    # Refuse an impossible jitter budget before copying or replaying anything.
+    jitter_units, jitter = (
+        _jitter_accumulator(source, active_units, jitter_memory_bytes)
+        if jitter_contamination
+        else (None, None)
     )
     output = Path(output_dir).resolve()
     if output.exists():
@@ -282,12 +336,23 @@ def _apply_curation(
             projected = program.project(values, batch) if has_split else targets[lookup(values)]
             return batch, projected
 
+        jitter_mismatch = False
         for batch, projected in bounded_map(project, source.iter_batches(), workers):
             check_cancel(cancel)
             start, stop = batch['start'], batch['stop']
             flat[start:stop] = projected
             if history_writer is not None:
                 history_writer.write(batch, projected)
+            if jitter is not None and not jitter_mismatch and len(projected):
+                # Source rows are globally time ordered: one grouped pass per batch.
+                index = np.minimum(
+                    np.searchsorted(jitter_units, projected), max(len(jitter_units) - 1, 0)
+                )
+                if not len(jitter_units) or not np.array_equal(jitter_units[index], projected):
+                    # Let the independent semantic verifier report the error first.
+                    jitter_mismatch = True
+                else:
+                    jitter.feed(batch['spike_times.npy'], index)
             if progress:
                 progress('replaying assignments', stop, source.n_spikes)
         assignments.flush()
@@ -361,6 +426,12 @@ def _apply_curation(
                 progress('verifying replay', stop, source.n_spikes)
         if history_writer is not None:
             history_writer.finish(curated.revision)
+        if jitter_mismatch:
+            raise ValueError('Replayed assignments name a unit outside the journal.')
+        if jitter is not None:
+            _write_jitter_sidecar(
+                stage, jitter_units, jitter, source.sample_rate, curated.revision
+            )
         _write_json(
             stage / '_phy_curation_lineage.json',
             {

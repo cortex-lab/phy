@@ -6,6 +6,7 @@ from contextlib import closing
 import numpy as np
 import pytest
 
+from phy.apps.large_recording.jitter import SIDECAR, read_sidecar
 from phy.apps.large_recording.replay import apply_curation
 from phy.apps.large_recording.source import Source, hash_file
 from phy.apps.large_recording.tests.test_curation import make_session
@@ -29,6 +30,9 @@ def test_full_replay_chains_preserve_unseen_units_and_immutable_bytes(tmp_path, 
     assert expected[-1] == 99
     curated = Source(output / 'params.py')
     assert curated.metadata == session.metadata
+    # Derived jitter medians cover every final unit, outside the metadata.
+    jitter = read_sidecar(output, curated.sample_rate, curated.revision)
+    assert set(jitter) == set(np.unique(expected).tolist())
     assert curated.identity == source.identity
     assert curated.revision != source.revision
     lineage = json.loads((output / '_phy_curation_lineage.json').read_text())
@@ -43,6 +47,16 @@ def test_full_replay_chains_preserve_unseen_units_and_immutable_bytes(tmp_path, 
     assert not (tmp_path / 'twice').exists()
     second = apply_curation(source.params_path, session.path, tmp_path / 'second', batch_size=7)
     assert hash_file(second / 'spike_clusters.npy') == hash_file(output / 'spike_clusters.npy')
+    # Exact integer counters: the medians do not depend on batching.
+    assert (second / SIDECAR).read_bytes() == (output / SIDECAR).read_bytes()
+    assert read_sidecar(second, curated.sample_rate, curated.revision) == jitter
+    # A sidecar bound to another revision is ignored.
+    assert read_sidecar(second, curated.sample_rate, source.revision) is None
+    third = apply_curation(
+        source.params_path, session.path, tmp_path / 'third', jitter_contamination=False
+    )
+    assert not (third / SIDECAR).exists()
+    assert hash_file(third / 'spike_clusters.npy') == hash_file(output / 'spike_clusters.npy')
 
 
 def test_source_revision_and_feature_identity_are_independently_bound(tmp_path):
@@ -85,7 +99,10 @@ def test_full_threshold_split_matches_scalar_oracle(tmp_path, workers):
         source.params_path, session.path, tmp_path / 'split', batch_size=4, workers=workers
     )
     assert np.array_equal(np.load(output / 'spike_clusters.npy'), expected)
-    assert Source(output / 'params.py').metadata == session.metadata
+    curated = Source(output / 'params.py')
+    assert curated.metadata == session.metadata
+    values = read_sidecar(output, curated.sample_rate, curated.revision)
+    assert set(values) == set(np.unique(expected).tolist())
 
 
 def test_failed_replay_does_not_publish_output(tmp_path, monkeypatch):

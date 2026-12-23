@@ -138,6 +138,7 @@ def _bootstrap():
 
 
 def _rp(config, receive_task, emit):
+    from _phy_preparation.jitter import summary_scalars
     from _phy_preparation.refractory import (
         RefractoryAccumulator,
         RefractoryUnavailable,
@@ -214,8 +215,18 @@ def _rp(config, receive_task, emit):
                 'duplicates_removed': acc.removed,
                 'largest_component': acc.largest_component,
             }
-            stream.write(acc.spikes.astype('<i8', copy=False).tobytes())
-            stream.write(acc.violations.astype('<i8', copy=False).tobytes())
+            jitter = acc.jitter
+            if jitter is None:
+                # Fixed record layout; the owner drops these zero counters.
+                observed = expected = np.zeros_like(acc.spikes)
+                records[str(unit)].update(
+                    jitter_status='unavailable', jitter_message=acc.jitter_message
+                )
+            else:
+                observed, expected = jitter.observed, jitter.expected
+                records[str(unit)].update(summary_scalars(observed, expected, jitter.scale))
+            for counter in (acc.spikes, acc.violations, observed, expected):
+                stream.write(counter.astype('<i8', copy=False).tobytes())
         stream.flush()
         os.fsync(stream.fileno())
     arrays.check()

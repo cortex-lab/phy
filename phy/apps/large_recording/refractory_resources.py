@@ -7,8 +7,10 @@ import numpy as np
 
 from .refractory import BIN_SECONDS, RefractoryUnavailable
 
-DEFAULT_RP_MAX_BYTES = 67108864
-DEFAULT_RP_MEMORY_BYTES = 67108864
+# Four int64 counters per unit and 30 min bin: about 64 MiB at 962 units and
+# 1,026 h, the largest geometry we prepare, with headroom for the plan.
+DEFAULT_RP_MAX_BYTES = 134217728
+DEFAULT_RP_MEMORY_BYTES = 134217728
 # Authentication reads 1 MiB blocks; allow the old and new block to coexist.
 AUTH_BYTES = 2 * 1048576
 # Two NPY headers and ZIP entries fit within 1 KiB per unit. Catalog entries
@@ -17,8 +19,12 @@ UNIT_ARCHIVE_BYTES = 1024
 UNIT_CATALOG_BYTES = 1024
 # Dictionaries, arrays, per-unit stream state and bounded partner tails.
 UNIT_STATE_BYTES = 8192
-# Includes pending input copies, dedup sorting/masks and feed temporaries.
+# Includes pending input copies, dedup sorting/masks and feed temporaries,
+# and the jitter pair scratch and pending ticks of the same rows.
 COMPONENT_ROW_BYTES = 256
+# Per-bin int64 counters per unit: RP spikes and violations, jitter observed
+# and scaled expected pairs.
+COUNTER_BYTES_PER_BIN = 32
 
 
 @dataclass(frozen=True)
@@ -40,7 +46,7 @@ class RefractoryBuildPlan:
 
 
 def estimate_refractory_disk(manifest, bins):
-    """Bound the two int64 arrays, archive overhead and catalog, without curves."""
+    """Bound the int64 counter arrays, archive overhead and catalog, without curves."""
     units = len(manifest['unit_ids'])
     # Include arbitrary source binding/exposure metadata rather than assuming
     # a fixed number of acquisition intervals or a fixed source path length.
@@ -49,7 +55,7 @@ def estimate_refractory_disk(manifest, bins):
     catalog_bytes = 65536 + binding_bytes + units * UNIT_CATALOG_BYTES
     if catalog_bytes > 16777216:
         raise RefractoryUnavailable('RP catalog exceeds reader resource limit.')
-    return catalog_bytes + units * (16 * bins + UNIT_ARCHIVE_BYTES)
+    return catalog_bytes + units * (COUNTER_BYTES_PER_BIN * bins + UNIT_ARCHIVE_BYTES)
 
 
 def plan_refractory_summaries(
@@ -98,14 +104,14 @@ def plan_refractory_summaries(
     # np.savez uses at most a 16 MiB write buffer, or one counter array if smaller.
     serialization_bytes = min(16 * 1048576, bins * 8) + 65536
     fixed_bytes = (
-        units * (16 * bins + UNIT_STATE_BYTES)
+        units * (COUNTER_BYTES_PER_BIN * bins + UNIT_STATE_BYTES)
         + bins * 8
         # Geometry retains an outer tuple and one pair per acquisition interval;
         # validating a shared geometry temporarily constructs a second copy.
         + 128 * len(manifest['valid_intervals'])
         # Binding/catalog serialization may be large even with few units/bins.
         # Allow simultaneous encoded/string metadata and catalog bookkeeping.
-        + 4 * (disk_bytes - units * (16 * bins + UNIT_ARCHIVE_BYTES))
+        + 4 * (disk_bytes - units * (COUNTER_BYTES_PER_BIN * bins + UNIT_ARCHIVE_BYTES))
         + native_grid_bytes
         + AUTH_BYTES
         + serialization_bytes

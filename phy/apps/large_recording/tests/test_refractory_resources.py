@@ -4,6 +4,8 @@ import pytest
 
 from phy.apps.large_recording.refractory_resources import (
     COMPONENT_ROW_BYTES,
+    DEFAULT_RP_MAX_BYTES,
+    DEFAULT_RP_MEMORY_BYTES,
     plan_refractory_summaries,
 )
 
@@ -19,11 +21,11 @@ def geometry(units=962, bins=2052):
 
 def test_carl_dimensions_fit_defaults_and_batch_is_bounded():
     plan = plan_refractory_summaries(geometry(), batch_size=10000000)
-    assert plan.disk_bytes < 67108864
-    assert plan.memory_bytes <= 67108864
+    assert plan.disk_bytes < DEFAULT_RP_MAX_BYTES
+    assert plan.memory_bytes <= DEFAULT_RP_MEMORY_BYTES
     assert plan.batch_size < 10000000
     assert plan.max_component >= 1
-    assert plan.disk_bytes >= 16 * 962 * 2052
+    assert plan.disk_bytes >= 32 * 962 * 2052
 
 
 def test_exact_disk_and_minimum_memory_boundaries():

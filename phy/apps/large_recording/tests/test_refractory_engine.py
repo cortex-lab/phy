@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from phy.apps.large_recording.curation import BoundedSession, project_assignments
+from phy.apps.large_recording.jitter import weights
 from phy.apps.large_recording.live_summaries import (
     LiveSummaryEngine,
     acquire_source_engine,
@@ -18,6 +19,8 @@ from phy.apps.large_recording.refractory_engine import RefractoryEngine
 from phy.apps.large_recording.source import hash_file
 from phy.apps.large_recording.tests.test_refractory import brute
 from phy.apps.large_recording.tests.test_source import make_sorting
+
+JITTER_WEIGHTS = weights(9, 30, 600)
 
 
 def make_package(tmp_path):
@@ -53,6 +56,12 @@ def assert_oracle(engine, session, source):
         assert r['violations'].sum() == sum(
             9 < int(y) - int(x) <= 30 for i, x in enumerate(kept) for y in kept[i + 1 :]
         )
+        # Jitter: literal pair loops over the raw train of the membership.
+        pairs = [int(y) - int(x) for i, x in enumerate(t) for y in t[i + 1 :]]
+        assert r['jitter_observed'].sum() == sum(9 <= d <= 30 for d in pairs)
+        expected = sum(JITTER_WEIGHTS[d] for d in pairs if d < len(JITTER_WEIGHTS))
+        assert r['jitter_expected'].sum() / 1201**2 == pytest.approx(expected, rel=1e-12)
+        assert r['jitter_contamination'].shape == r['window_centres_h'].shape
 
 
 def test_live_membership_restore_undo_reopen_and_signed_predicates(tmp_path):

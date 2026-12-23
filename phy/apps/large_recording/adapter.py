@@ -19,6 +19,7 @@ from phy.cluster._propositions import (
 from ..base import TemplateMixin, WaveformMixin, _allocate_spike_counts, _sample_spikes_evenly
 from ..template.gui import TemplateController
 from .curation import BoundedSession
+from .jitter import FIELD as JITTER_FIELD
 from .model import BoundedTemplateModel
 from .similarity_service import BoundedSimilarityService
 from .statistics import window_correlograms, window_isi
@@ -216,6 +217,10 @@ class BoundedTemplateController(TemplateController):
         if service is not None:
             service.close()
             self._live_summaries = None
+        column = getattr(self, '_contamination_column', None)
+        if column is not None:
+            column.close()
+            self._contamination_column = None
         super().close(close_model=close_model)
         if close_model:
             self.bounded_session.close()
@@ -234,6 +239,12 @@ class BoundedTemplateController(TemplateController):
             supervisor.refresh_summary_rows()
             emit('bounded_summary_changed', supervisor)
 
+        column = getattr(self, '_contamination_column', None)
+
+        def refresh_contamination(values):
+            if not gui._closed:
+                self.supervisor.refresh_metric_values(JITTER_FIELD, values)
+
         @connect(event='bounded_state_changed', sender=self.supervisor)
         def on_state(sender):
             service.synchronize()
@@ -241,6 +252,9 @@ class BoundedTemplateController(TemplateController):
         def cleanup():
             service.suspend()
             service.changed.disconnect(refresh_summaries)
+            if column is not None:
+                column.suspend()
+                column.changed.disconnect(refresh_contamination)
             unconnect(on_state, on_closed)
             self._live_summary_cleanup = None
 
@@ -249,12 +263,16 @@ class BoundedTemplateController(TemplateController):
             cleanup()
 
         service.changed.connect(refresh_summaries)
+        if column is not None:
+            column.changed.connect(refresh_contamination)
         self._live_summary_cleanup = cleanup
 
         @gui.file_actions.add
         def retry_full_summaries():
             """Retry computing exact full-recording summaries after a split."""
             service.retry()
+            if column is not None:
+                column.retry()
 
         @gui.file_actions.add(prompt=True)
         def locate_summary_source(path):
@@ -262,12 +280,25 @@ class BoundedTemplateController(TemplateController):
             source_path = Path(path).expanduser().resolve()
             gui.state['LiveSummaries'] = {'source_path': str(source_path)}
             service.retry(source_path=source_path)
+            if column is not None:
+                column.retry(source_path=source_path)
 
         service.resume()
+        if column is not None:
+            column.resume()
 
     def get_live_summary(self, cluster_id):
         service = getattr(self, '_live_summaries', None)
         return None if service is None else service.get_summary(int(cluster_id))
+
+    def get_jitter_contamination_median(self, cluster_id):
+        """Median over 6 h windows of the unit's jitter-adjusted contamination.
+
+        Computed in the background for every current unit; None while pending,
+        when unavailable, or when no window has enough expected pairs.
+        """
+        service = getattr(self, '_contamination_column', None)
+        return None if service is None else service.value(int(cluster_id))
 
     def get_summary_status(self, cluster_id):
         service = getattr(self, '_live_summaries', None)
@@ -344,6 +375,7 @@ class BoundedTemplateController(TemplateController):
         self.cluster_metrics['evidence'] = lambda c: (
             self.get_summary_status(c) if self.get_full_count(c) is None else 'sampled windows'
         )
+        self.cluster_metrics[JITTER_FIELD] = self.get_jitter_contamination_median
         # Snapshot actual providers before plugins attach. Replacing even a
         # built-in metric name later invalidates its membership-only guarantee.
         self._metadata_independent_metrics = dict(self.cluster_metrics)
@@ -1091,6 +1123,10 @@ class BoundedTemplateController(TemplateController):
         kwargs['do_prompt_save'] = False
         if getattr(self, '_live_summaries', None) is None:
             self._live_summaries = LiveSummaryService(self.bounded_session)
+        if getattr(self, '_contamination_column', None) is None:
+            from .contamination_column import ContaminationColumnService
+
+            self._contamination_column = ContaminationColumnService(self)
         gui = super().create_gui(*args, **kwargs)
 
         @connect(event='close', sender=gui)

@@ -163,7 +163,8 @@ def plan_preparation(
     # scratch and child stdio buffering, including very small feed batches.
     transport = workers * (batch_size * 512 + 8 * 65536)
     # Child exposure plus bounded configuration serialization copies.
-    counters = units * bins * 16 + workers * bins * 24
+    # RP and jitter counters (four int64 per bin), per unit.
+    counters = units * bins * 32 + workers * bins * 24
     minimum_components = max(units, 1)
     component_rows = (
         max(

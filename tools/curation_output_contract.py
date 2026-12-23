@@ -20,9 +20,69 @@ import numpy as np
 
 from phy.apps.large_recording.source import Source
 
+JITTER_SIDECAR = '_phy_jitter_contamination.json'
+
 
 def _json(path):
     return json.loads(Path(path).read_text(encoding='utf-8'))
+
+
+def _jitter_sidecar(path, curated, active, chunk_size):
+    """Recompute each final unit's jitter median literally from the replay's own rows.
+
+    Independent of the bounded accumulators: the reference weights, explicit lag
+    pairs per unit, the earlier spike's 30 min bin, 6 h windows centred hourly.
+    """
+    document = _json(path / JITTER_SIDECAR)
+    fs = curated.sample_rate
+    censor, viol, jitter = (int(np.floor(ms * fs / 1000 + 1e-9)) for ms in (0.3, 1.0, 20.0))
+    m = 2 * jitter + 1
+    shifts = np.arange(-2 * jitter, 2 * jitter + 1)
+    offsets = np.arange(-viol, viol + 1)
+    weights = np.convolve((m - np.abs(shifts)) / (m * m), (np.abs(offsets) >= censor) * 1.0)
+    weights = weights[2 * jitter + viol :]
+    if (
+        document.get('format') != 'phy_jitter_contamination'
+        or document.get('format_version') != 1
+        or document.get('revision') != curated.revision
+        or document.get('parameters', {}).get('censor_samples') != censor
+        or document.get('parameters', {}).get('violation_samples') != viol
+        or document.get('parameters', {}).get('jitter_samples') != jitter
+        or set(document.get('units', {})) != {str(u) for u in active}
+    ):
+        raise ValueError('Jitter contamination sidecar disagrees with the replay')
+    ticks = curated.arrays['spike_times.npy'].reshape(-1)
+    labels = curated.arrays['spike_clusters.npy'].reshape(-1)
+    bin_samples = round(1800 * fs)
+    n_bins = (curated.num_samples + bin_samples - 1) // bin_samples
+    for unit in sorted(active):
+        rows = np.concatenate(
+            [
+                start + np.flatnonzero(labels[start : start + chunk_size] == unit)
+                for start in range(0, len(labels), chunk_size)
+            ]
+            or [np.empty(0, dtype=np.int64)]
+        )
+        t = np.asarray(ticks[rows], dtype=np.int64)
+        observed, expected = np.zeros(n_bins), np.zeros(n_bins)
+        for lag in range(1, len(t)):
+            dt = t[lag:] - t[:-lag]
+            close = dt < len(weights)
+            if not close.any():
+                break
+            bins = t[:-lag][close] // bin_samples
+            np.add.at(expected, bins, weights[dt[close]])
+            np.add.at(observed, bins, (dt[close] >= censor) & (dt[close] <= viol))
+        centres = np.arange(0, n_bins + 1, 2)
+        lo, hi = np.clip(centres - 6, 0, n_bins), np.clip(centres + 6, 0, n_bins)
+        co, ce = np.r_[0, np.cumsum(observed)], np.r_[0, np.cumsum(expected)]
+        o, e = co[hi] - co[lo], ce[hi] - ce[lo]
+        curve = o[e >= 4.6] / e[e >= 4.6]
+        value = document['units'][str(unit)]
+        if (len(curve) == 0) != (value is None) or (
+            value is not None and not np.isclose(value, np.median(curve), rtol=1e-9, atol=1e-12)
+        ):
+            raise ValueError(f'Jitter contamination sidecar median disagrees: unit {unit}')
 
 
 def _hash(path):
@@ -1345,6 +1405,10 @@ def compare_file_contract(
                 if role == 'ordinary'
                 else set()
             )
+            if role == 'replay' and (path / JITTER_SIDECAR).exists():
+                # Derived statistics, not curation metadata: verify, then allow.
+                _jitter_sidecar(path, curated, active, chunk_size)
+                optional.add(JITTER_SIDECAR)
             if role == 'ordinary':
                 optional.update({'curation_review.json', '_phy_merge_parents.npz'})
                 if (path / '_phy_parent_history').exists():
@@ -1360,6 +1424,7 @@ def compare_file_contract(
                     '_phy_cluster_metadata_schema.json',
                     '_phy_curation_lineage.json',
                     '_phy_curation_journal.json',
+                    JITTER_SIDECAR,
                 ):
                     if (source.path / name).exists() and (path / name).exists():
                         if _hash(source.path / name) != _hash(path / name):

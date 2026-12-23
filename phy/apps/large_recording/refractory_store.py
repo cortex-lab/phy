@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .jitter import JitterUnavailable, attach_curve, jitter_binding
 from .live_summaries import LiveSummaryEngine, _check_cancel, _signature
 from .refractory import (
     BIN_SECONDS,
@@ -37,6 +38,13 @@ from .summary_store import (
 )
 
 REFERENCE = 'refractory-summaries.json'
+COUNTER_ARRAYS = ('spikes', 'violations', 'jitter_observed', 'jitter_expected')
+JITTER_SCALARS = (
+    'jitter_observed_total',
+    'jitter_expected_total',
+    'jitter_index',
+    'jitter_median',
+)
 
 
 def refractory_binding(source):
@@ -214,10 +222,16 @@ def build_refractory_summaries(
                 results = context.counters()
             else:
                 results = _prepare_counters(source, plan, geometry, cancel, progress)
-            catalog = {'binding': refractory_binding(source), 'units': {}}
+            # Jitter parameters are recorded beside, not inside, the RP binding:
+            # artifacts published before jitter support keep their RP counters.
+            catalog = {
+                'binding': refractory_binding(source),
+                'jitter': _jitter_binding(m['sample_rate']),
+                'units': {},
+            }
             for index, (unit, result) in enumerate(results):
                 _check_cancel(cancel)
-                arrays = {k: v for k, v in result.items() if k in ('spikes', 'violations')}
+                arrays = {k: v for k, v in result.items() if k in COUNTER_ARRAYS}
                 item = {k: v for k, v in result.items() if not isinstance(v, np.ndarray)}
                 if arrays:
                     filename = f'{index}.npz'
@@ -251,11 +265,12 @@ def build_refractory_summaries(
     return output
 
 
-def _counters(source, expressions, cancel, result_bytes=8388608):
+def _catalog(source):
+    """The authenticated RP catalog, its reference bytes and path; None if absent."""
     path = source.path / '.phy'
     reference = path / REFERENCE
     if not reference.exists():
-        return {}
+        return None
     catalog_path = path / 'refractory-summaries' / 'index.json'
     if reference.stat().st_size > 65536 or catalog_path.stat().st_size > 16777216:
         raise StoreIntegrityError('RP catalog exceeds limit.')
@@ -265,6 +280,62 @@ def _counters(source, expressions, cancel, result_bytes=8388608):
         'binding'
     ] != refractory_binding(source):
         raise StoreIntegrityError('RP summary binding mismatch.')
+    return catalog, reference_bytes, catalog_path
+
+
+def _jitter_binding(fs):
+    try:
+        return jitter_binding(fs)
+    except JitterUnavailable:
+        return None  # RP remains available at rates too low for jitter windows.
+
+
+def _has_jitter(catalog, source):
+    binding = _jitter_binding(source.manifest['sample_rate'])
+    return binding is not None and catalog.get('jitter') == binding
+
+
+def _strip_jitter(result, message):
+    for name in (*COUNTER_ARRAYS[2:], *JITTER_SCALARS, 'jitter_contamination'):
+        result.pop(name, None)
+    result['jitter_status'] = 'unavailable'
+    result['jitter_message'] = message
+    return result
+
+
+OLD_JITTER_MESSAGE = 'Jitter counters absent: prepared before jitter support.'
+
+
+def prepared_jitter_medians(source, units):
+    """Catalog medians of original units, without reading per-unit arrays.
+
+    Returns ``{unit: median or None}`` for units with prepared jitter scalars;
+    units of an artifact prepared before jitter support are omitted.
+    """
+    loaded = _catalog(source)
+    if loaded is None or not _has_jitter(loaded[0], source):
+        return {}
+    catalog, reference_bytes, _ = loaded
+    results = {}
+    for unit in units:
+        item = catalog['units'].get(str(unit))
+        if item is not None and item.get('status') == 'ready' and 'jitter_median' in item:
+            value = item['jitter_median']
+            if value is not None and not (isinstance(value, (int, float)) and value >= 0):
+                raise StoreIntegrityError('Invalid prepared jitter median.')
+            results[int(unit)] = None if value is None else float(value)
+    if (source.path / '.phy' / REFERENCE).read_bytes() != reference_bytes:
+        raise StoreIntegrityError('RP summary reference changed while reading.')
+    return results
+
+
+def _counters(source, expressions, cancel, result_bytes=8388608):
+    loaded = _catalog(source)
+    if loaded is None:
+        return {}
+    catalog, reference_bytes, catalog_path = loaded
+    reference = source.path / '.phy' / REFERENCE
+    jitter = _has_jitter(catalog, source)
     originals = {u: e for u, e in expressions.items() if e['kind'] == 'source'}
     if _result_bytes(source, len(originals)) > result_bytes:
         return {
@@ -300,6 +371,22 @@ def _counters(source, expressions, cancel, result_bytes=8388608):
                 result['violations'], result['spikes'], recorded, source.manifest['sample_rate']
             )
             result.update(recorded_seconds=recorded, window_centres_h=centres, contamination=curve)
+            if jitter and {'jitter_observed', 'jitter_expected'} <= result.keys():
+                if any(
+                    result[n].shape != result['spikes'].shape
+                    or result[n].dtype.kind != 'i'
+                    or np.any(result[n] < 0)
+                    for n in ('jitter_observed', 'jitter_expected')
+                ):
+                    raise StoreIntegrityError('Invalid prepared jitter counters.')
+                attach_curve(result, source.manifest['sample_rate'])
+            else:
+                _strip_jitter(
+                    result,
+                    OLD_JITTER_MESSAGE
+                    if 'jitter' not in catalog
+                    else result.get('jitter_message', 'Jitter counters unavailable.'),
+                )
         for value in result.values():
             if isinstance(value, np.ndarray):
                 value.flags.writeable = False
@@ -443,7 +530,9 @@ def _result_bytes(source, units):
     if samples <= 0:
         raise RefractoryUnavailable('Unsupported RP sample rate.')
     bins = (m['num_samples'] + samples - 1) // samples
-    return units * (4096 + bins * 40)
+    # RP: spikes, violations, exposure, centres and curve. Jitter: two counters
+    # and a curve at half resolution.
+    return units * (4096 + bins * 64)
 
 
 def resolve_prepared(engine, expressions, cancel, progress):
@@ -459,10 +548,19 @@ def resolve_prepared(engine, expressions, cancel, progress):
     except (OSError, ValueError, KeyError, TypeError):
         pass  # Authenticated source fallback remains available.
     remaining = {u: e for u, e in expressions.items() if u not in results}
+    # Counters prepared before jitter support keep their RP curve. Their jitter
+    # counters come from timestamp rows when available, never a source scan.
+    upgrades = {
+        u: expressions[u]
+        for u, r in results.items()
+        if r.get('jitter_message') == OLD_JITTER_MESSAGE
+    }
     from .parent_history import TOKENS
 
     supported = {
-        u: e for u, e in remaining.items() if not source._required(e) - {'amplitudes.npy', TOKENS}
+        u: e
+        for u, e in {**remaining, **upgrades}.items()
+        if not source._required(e) - {'amplitudes.npy', TOKENS}
     }
     if not supported or summary_store_reference(source.path, allow_invalid=True) is None:
         return results
@@ -480,7 +578,7 @@ def resolve_prepared(engine, expressions, cancel, progress):
                 return results
             if (
                 _result_bytes(source, len(supported))
-                + sum(engine._bytes(value) for value in results.values())
+                + sum(engine._bytes(value) for u, value in results.items() if u not in upgrades)
                 > engine.result_bytes
             ):
                 results.update(
@@ -490,6 +588,7 @@ def resolve_prepared(engine, expressions, cancel, progress):
                             'message': 'RP result grids exceed memory budget.',
                         }
                         for u in supported
+                        if u not in upgrades
                     }
                 )
                 return results
@@ -539,7 +638,14 @@ def resolve_prepared(engine, expressions, cancel, progress):
             for unit, value in pending.items():
                 engine.prepared_results[engine.key(supported[unit])] = value
             engine._trim(engine.prepared_results, engine.result_bytes)
-            results.update(pending)
+            # A failed jitter upgrade keeps the verified prepared RP counters.
+            results.update(
+                {
+                    u: v
+                    for u, v in pending.items()
+                    if u not in upgrades or v.get('status') != 'unavailable'
+                }
+            )
             engine.last_path = 'prepared timestamp rows'
     except (OSError, ValueError, KeyError, TypeError):
         engine.artifact_stamp = None

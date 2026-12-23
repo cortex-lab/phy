@@ -14,6 +14,19 @@ from phy.cluster.clustering import Clustering, _concatenate_spike_clusters
 from phy.cluster.supervisor import Supervisor, _is_group_masked
 
 from .curation import evaluate_predicate, interpret_events
+from .jitter import FIELD as JITTER_FIELD
+
+# Complete-sorting measurements. Producer TSV labels of the same name (such as a
+# round-1 jitter median written into the sorter's folder) never override them.
+AUTHORITATIVE_METRICS = (
+    'n_spikes',
+    'fr',
+    'full_count',
+    'evidence_count',
+    'waveform_count',
+    'evidence',
+    JITTER_FIELD,
+)
 
 
 def _table_values_equal(previous, current):
@@ -361,14 +374,7 @@ class BoundedSupervisor(Supervisor):
         # Producer TSV labels may use metric names. They must not overwrite
         # authoritative complete-sorting counts/rates with inherited values.
         meta_fields = set(self.cluster_meta.fields)
-        for name in (
-            'n_spikes',
-            'fr',
-            'full_count',
-            'evidence_count',
-            'waveform_count',
-            'evidence',
-        ):
+        for name in AUTHORITATIVE_METRICS:
             # The base already computed metrics; recompute only those a
             # producer label of the same name overwrote.
             if name not in exclude and name in self.cluster_metrics and name in meta_fields:
@@ -439,6 +445,32 @@ class BoundedSupervisor(Supervisor):
                 if patch:
                     patches.append({'id': unit, **patch})
             view.change(patches)
+
+    def refresh_metric_values(self, name, values):
+        """Patch one metric's cells of the given live rows, e.g. a background median.
+
+        Only rows already shown and whose value changed are patched; the other
+        cells and rows are left alone, whatever the metric providers are.
+        """
+        if name not in self.cluster_metrics:
+            return
+        views = [
+            v for v in (self.cluster_view, self.similarity_view, self.merge_view) if v is not None
+        ]
+        live = self.clustering.spikes_per_cluster
+        for view in views:
+            patches = []
+            for unit, value in values.items():
+                if unit not in live:
+                    continue
+                previous = view.get(unit)
+                if previous is None or (
+                    name in previous and _table_values_equal(previous[name], value)
+                ):
+                    continue
+                patches.append({'id': unit, name: value})
+            if patches:
+                view.change(patches)
 
     def _similarity_cluster_info(self, cluster_id):
         # The Cluster View already holds the current built-in measurements for
@@ -611,14 +643,7 @@ class BoundedSupervisor(Supervisor):
             for name, provider in self.cluster_metrics.items()
             if self._metadata_independent_metrics.get(name) is not provider
         }
-        authoritative = {
-            'n_spikes',
-            'fr',
-            'full_count',
-            'evidence_count',
-            'waveform_count',
-            'evidence',
-        }
+        authoritative = set(AUTHORITATIVE_METRICS)
         rows = []
         for cluster in self.clustering.cluster_ids:
             if cluster in changed:
@@ -796,15 +821,10 @@ class BoundedSupervisor(Supervisor):
     @semantic_command
     def label(self, name, value, cluster_ids=None):
         self._require_capability('label')
-        if name in (
-            'n_spikes',
-            'fr',
-            'full_count',
-            'evidence_count',
-            'waveform_count',
-            'evidence',
-        ):
-            raise ValueError('Bounded count/rate/evidence columns are read-only metrics.')
+        if name in AUTHORITATIVE_METRICS:
+            raise ValueError(
+                'Bounded count/rate/evidence/contamination columns are read-only metrics.'
+            )
         ids = list(self.selected if cluster_ids is None else np.atleast_1d(cluster_ids))
         if not ids or self.selection.state.is_merge_mode:
             return

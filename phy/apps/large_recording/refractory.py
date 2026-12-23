@@ -6,6 +6,7 @@ close components across input boundaries; resource exhaustion never approximates
 
 import numpy as np
 
+from .jitter import JitterAccumulator, JitterUnavailable, attach_curve, summary_scalars
 from .preparation_resources import check_cancel as _check_cancel
 
 VERSION = 1
@@ -189,6 +190,17 @@ class RefractoryAccumulator:
         self.violations = np.zeros(self.n_bins, dtype=np.int64)
         self.max_component = int(max_component)
         self.resolver = CompleteComponentResolver(self.radius, self.max_component)
+        # Jitter pairs use the raw train; its 0.3 ms censor mirrors the dedup.
+        # Jitter failures never cost the RP result: a rate too low for its
+        # windows, or pending spikes beyond the budget, only drop the jitter.
+        self.jitter_message = None
+        try:
+            self.jitter = JitterAccumulator(
+                self.fs, self.bin_samples, self.n_bins, max_pending=self.max_component
+            )
+        except JitterUnavailable:
+            self.jitter = None
+            self.jitter_message = 'Sample rate too low for jitter-adjusted contamination.'
         self.partners = np.empty(0, dtype=np.int64)
         self.removed = self.largest_component = 0
         self.last_tick = -1
@@ -212,6 +224,11 @@ class RefractoryAccumulator:
         if len(ticks) and (ticks[0] < 0 or ticks[-1] >= self.num_samples):
             raise RefractoryUnavailable('Source timestamps outside recording.')
         t, row_ids, keep = self.resolver.feed(ticks, amplitudes, rows, cancel, final=final)
+        if self.jitter is not None:
+            try:
+                self.jitter.feed(ticks, final=final)
+            except JitterUnavailable as error:
+                self.jitter, self.jitter_message = None, str(error)
         self.last_tick = self.resolver.last_tick
         resolved = t[keep]
         self.removed = self.resolver.removed
@@ -257,6 +274,14 @@ class RefractoryAccumulator:
             'violations': self.violations,
             'largest_component': self.largest_component,
         }
+        if self.jitter is None:
+            result.update(jitter_status='unavailable', jitter_message=self.jitter_message)
+        else:
+            result.update(
+                jitter_observed=self.jitter.observed,
+                jitter_expected=self.jitter.expected,
+                **summary_scalars(self.jitter.observed, self.jitter.expected, self.jitter.scale),
+            )
         for value in result.values():
             if isinstance(value, np.ndarray):
                 value.flags.writeable = False
@@ -271,4 +296,4 @@ class RefractoryAccumulator:
         result.update(
             recorded_seconds=self.recorded, window_centres_h=centres, contamination=curve
         )
-        return result
+        return result if self.jitter is None else attach_curve(result, self.fs)

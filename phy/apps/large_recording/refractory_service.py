@@ -258,6 +258,10 @@ class RefractoryService(QObject):
             return
         self.results = results if error is None else {}
         self.message = f'RP unavailable: {error}' if error is not None else ''
+        column = getattr(self.controller, '_contamination_column', None)
+        if column is not None and self.results and isinstance(self._payload, dict):
+            # The selection's exact job also settles its cluster-table medians.
+            column.remember(self._payload, self.results)
         self.changed.emit()
 
     def _progress(self, delivery):
