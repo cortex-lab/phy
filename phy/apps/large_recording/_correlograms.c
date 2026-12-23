@@ -300,7 +300,72 @@ done:
     return result;
 }
 
+/* Each earlier spike owns its pairs, including partners in the lookahead.
+   Collapse ties to avoid quadratic work on duplicated timestamps. The two
+   rows of the private result are observed counts and integer weight sums. */
+static PyObject *jitter_pairs(PyObject *self, PyObject *args) {
+    PyObject *ticks, *weights, *result = NULL;
+    Py_buffer t = {0}, w = {0};
+    Py_ssize_t owned, bins;
+    long long censor, viol, width;
+    if (!PyArg_ParseTuple(args, "OnOLLLn", &ticks, &owned, &weights,
+                          &censor, &viol, &width, &bins)) return NULL;
+    if (!int64_buffer(ticks, &t, 1, 0) || !int64_buffer(weights, &w, 1, 0)) goto done;
+    Py_ssize_t n = t.shape[0], reach = w.shape[0] - 1;
+    if (owned < 0 || owned > n || n > INT32_MAX || censor < 0 || viol < censor ||
+        reach < viol || width <= 0 || bins < 1 || bins > 200000) {
+        PyErr_SetString(PyExc_ValueError, "Invalid jitter pair geometry.");
+        goto done;
+    }
+    const int64_t *x = t.buf, *table = w.buf;
+    Py_ssize_t bytes = bins * 2 * sizeof(int64_t);
+    result = PyBytes_FromStringAndSize(NULL, bytes);
+    if (!result) goto done;
+    int64_t *obs = (int64_t *)PyBytes_AS_STRING(result), *exp = obs + bins;
+    memset(obs, 0, bytes);
+    int error = 0;
+    Py_BEGIN_ALLOW_THREADS
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        if (x[i] < 0 || (i && x[i] < x[i-1])) { error = 1; break; }
+    }
+    for (Py_ssize_t i = 0; !error && i < owned;) {
+        int64_t first = x[i], bin = first / width - x[0] / width;
+        if (first < 0 || bin < 0 || bin >= bins) { error = 1; break; }
+        Py_ssize_t end = i + 1;
+        while (end < n && x[end] == first) ++end;
+        int64_t count = (end < owned ? end : owned) - i;
+        for (Py_ssize_t j = i; j < n;) {
+            uint64_t dt = (uint64_t)x[j] - (uint64_t)first;
+            if (dt > (uint64_t)reach) break;
+            Py_ssize_t next = j + 1;
+            while (next < n && x[next] == x[j]) ++next;
+            /* Within a tie, exclude self and preceding partners. */
+            int64_t pairs = count * (next - j);
+            if (j == i) pairs -= count * (count + 1) / 2;
+            int64_t weight = table[dt];
+            if (weight < 0 || (pairs && weight > (INT64_MAX - exp[bin]) / pairs)) {
+                error = 2; break;
+            }
+            exp[bin] += pairs * weight;
+            if (dt >= (uint64_t)censor && dt <= (uint64_t)viol) obs[bin] += pairs;
+            j = next;
+        }
+        i = end;
+    }
+    Py_END_ALLOW_THREADS
+    if (error) {
+        Py_CLEAR(result);
+        if (error == 1) PyErr_SetString(PyExc_ValueError, "Invalid jitter spike ticks.");
+        else PyErr_SetString(PyExc_OverflowError, "Invalid jitter weight sum.");
+    }
+done:
+    if (w.obj) PyBuffer_Release(&w);
+    if (t.obj) PyBuffer_Release(&t);
+    return result;
+}
+
 static PyMethodDef methods[] = {
+    {"_jitter_pairs", jitter_pairs, METH_VARARGS, "Private weighted within-unit jitter sweep."},
     {"sweep", sweep, METH_VARARGS, "Accumulate one bounded batch; errors may leave partial counts."},
     {"_prepare", prepare, METH_VARARGS, "Private prepared-worker graph and output binding."},
     {"_prepare_near", prepare_near, METH_VARARGS, "Private raw/dedup/near product binding."},
