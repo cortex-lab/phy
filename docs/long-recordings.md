@@ -72,7 +72,7 @@ parent restoration, Undo/Redo or reopening, it follows the current membership.
 Removing a merge candidate affects the selection used by the subsequent merge.
 Diagnostic duplicate removal changes neither sorting assignments nor exports.
 
-The fixed calculation matches the [phytastic reference](https://github.com/goatsofnaxos/phytastic/tree/992b2588729a5f1e4f16bd745f8cf5db6b1866a3/reference/rp-contamination):
+The RP calculation matches the [phytastic reference](https://github.com/goatsofnaxos/phytastic/tree/992b2588729a5f1e4f16bd745f8cf5db6b1866a3/reference/rp-contamination):
 remove spikes within 0.3 ms by descending absolute source amplitude (earlier
 spikes win ties), then count every later pair with 0.3 ms < interval ≤ 1 ms.
 Pairs belong to the earlier spike's bin. Deduplication uses complete chained
@@ -105,6 +105,41 @@ Caches are disposable and are rebuilt after reopening the view. Computation
 reports unavailable if an exact unresolved duplicate component exceeds its
 memory budget; no approximate curve is substituted.
 
+#### Jitter-adjusted contamination
+
+In the Unit Stability menu choose **Plot RP contamination** (the default),
+**Plot jitter-adjusted contamination** or **Plot RP and jitter-adjusted
+contamination**. In the combined plot the solid line shows RP and the dashed
+line shows jitter. The panel displays percentages. A triangle at 100% marks
+a jitter index above one.
+
+The sortable cluster column `jitter_contamination_6h_median` shows the median
+as a ratio. It updates in the background after edits. Prepare RP summaries for
+all original units to have the column available without reading spike rows.
+An empty cell can mean a calculation is pending, the inputs are unavailable
+or no window has enough expected pairs. `apply-curation` computes the column
+from the final assignments and writes `_phy_jitter_contamination.json` for the next
+round. You can omit the producer TSV. Keep curated metadata files unchanged
+to preserve the round's lineage.
+
+For units that fire in bursts, the jitter estimate uses the unit's own local
+firing pattern to estimate chance coincidences. It counts every unordered pair
+of raw spikes separated by 0.3–1 ms, including both endpoints. The denominator
+is the expected count if each spike moved independently by a discrete uniform
+offset within ±20 ms. The calculation uses the exact triangular distribution
+of the difference between two offsets. No random draws are needed.
+
+Durations are truncated to whole samples. At 30 kHz the cutoffs are 9, 30 and
+600 samples, and pairs up to 1,230 samples apart can affect the expectation.
+Each pair contributes to the earlier spike's half-hour bin. The curve divides
+the sums of observed and expected counts over each six-hour window centered
+on the hour, clipping at recording boundaries. Windows with fewer than 4.6
+expected pairs have no estimate. The median ignores these missing windows.
+
+An index near one means the unit has about as many short-lag pairs as expected
+under jitter. Values above one can indicate double detections or artifacts.
+The index can exceed one and should not be read as a fraction of foreign spikes.
+
 ### Preparing RP acceleration
 
 Both RP capabilities are opt-in. To prepare original-unit RP summaries and a
@@ -129,7 +164,9 @@ grid, independently of the configurable native summary bins. Complete duplicate
 components and later partners span source batches and bin boundaries. Counters
 from different original units cannot be added to calculate a merge.
 
-The RP counter builder retains two int64 counters per unit/bin.
+The builder retains four 64-bit counters per unit per bin. Two hold RP
+spike and violation counts and two hold jitter observations and integer-scaled
+expectations. For 962 units and 2,052 bins the counters take about 60 MiB.
 It shares acquisition exposure across units, updates only touched bins, and
 serializes each unit as it completes. A shared resource planner caps effective
 batch sizes against explicit memory and disk budgets. After source discovery and
@@ -141,12 +178,13 @@ source pages require additional memory. If an exact duplicate component cannot
 fit its planned allocation, that unit may be marked unavailable while other
 units are still prepared.
 
-Both budgets default to 64 MiB. For `prepare-large`, set them with
+The disk budget defaults to 128 MiB. The CLI chooses the memory budget
+automatically. Both Python API defaults are 128 MiB. For `prepare-large`, use
 `--rp-summary-max-bytes` (disk) and `--rp-summary-memory-bytes` (memory). For
 standalone `build-rp-summaries`, use `--max-bytes` and `--memory-bytes`:
 
 ```bash
-phy build-rp-summaries /data/bounded --max-bytes 67108864 --memory-bytes 67108864
+phy build-rp-summaries /data/bounded --max-bytes 134217728 --memory-bytes 134217728
 ```
 
 `--timestamps` adds exact integer offsets relative to the actual native bin
@@ -355,8 +393,35 @@ finish, and keep its results, between interruptions.
 Session storage retains admitted products until the view closes, within 512 MiB
 of serialized data and 100,000 records (filesystem allocation can be larger).
 A full quota or temporary filesystem pauses proactive prefetch and reports that state;
-existing products remain usable. This cache is temporary and does not change
-curation, saved assignments, or prepared attachments.
+existing products remain usable.
+
+#### Precomputing curated units
+
+Choose **Edit → Precompute full correlograms** to prepare the current round's
+active merges, splits and restores, including unsaved edits. Each unit gets a
+full ACG and CCGs with its 50 most similar live units and the other live members
+of its pending SLAY suggestions. Shared pairs are counted once. The command
+uses the current grid if the view is open. The progress dialog blocks editing
+and shows the number of units complete and estimated time remaining. **Cancel**
+keeps completed results. You can still select new units and compute their
+correlograms online.
+
+The command uses the standalone builder's automatic resource settings.
+With indexed timestamps, workers can process independent groups of pairs.
+With only the source recording, one worker batches pairs to minimize repeated
+scans. Preparing timestamp rows beforehand helps when working across many edits.
+
+Both online and precomputed full results can be reused after reopening the
+same package. The disposable `.phy/correlogram-cache` stores checked counts
+separately from curation, saved assignments and prepared attachments. A change
+to either membership, the recording binding, grid or counting method prevents
+incompatible reuse. Returning to an earlier membership can reuse its results.
+
+The disk cache starts at 1 GiB and holds up to 200,000 records. Precomputation
+can increase its quota up to 64 GiB, subject to available disk space. Filesystem
+allocation can be larger than the serialized data. Older entries may be evicted
+under space pressure. Removing the cache while phy is closed only means the
+missing results will need to be computed again.
 
 With an indexed timestamp store, each cell can appear after its own required
 source-unit streams have authenticated and all their rows have been counted.

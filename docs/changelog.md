@@ -13,6 +13,12 @@ behavior they verify rather than listed separately.
 
 ### Long recordings
 
+- Compare jitter-adjusted contamination with RP in Unit Stability. A sortable
+  cluster column tracks the median jitter index over six-hour windows, including
+  after merges and splits. Curated exports carry the updated column forward.
+- Choose **Edit → Precompute full correlograms** to calculate full-recording
+  correlograms for curated units and their partners. Both online and batch
+  results are cached across sessions for unchanged memberships.
 - Change how many units the correlogram grid displays with **Set max units
   shown** (1–64, default 20). Large grids now use less memory during redraw.
 - Fix a missing firing rate in the cluster table when a full-recording summary
