@@ -571,11 +571,14 @@ class CorrelogramEngine:
                             staged_evidence[demand_key] = entry
                     if entry is None and self.persistent_cache is not None:
                         # Same canonical orientation as ``demand_key``.
-                        entry = self.persistent_cache.get(
-                            self.persistent_key(left, right, grid, use_dedup, a == b)[0]
-                        )
+                        persistent = self.persistent_key(left, right, grid, use_dedup, a == b)[0]
+                        entry = self.persistent_cache.get(persistent)
                         if entry is not None:
                             staged_evidence[demand_key] = entry
+                        elif not policy.get('exclude_auto' if a == b else 'exclude_cross', False):
+                            # A mixed custom sweep can produce uncorrected raw
+                            # counts. Never promote them to full evidence in RAM.
+                            entry = self.persistent_cache.get(hash_json({'raw_only': persistent}))
                     ev_key = demand_key
                     if entry is not None and entry.path == 'source':
                         try:
@@ -735,10 +738,12 @@ class CorrelogramEngine:
                                     left, right, grid, use_dedup, policy, auto
                                 )
                                 if persistent is None:
-                                    # The other axis was excluded. This pair is raw.
-                                    persistent = self.persistent_key(
+                                    # Only the other axis was excluded. Reserve
+                                    # the primary key for raw + correction evidence.
+                                    raw_key = self.persistent_key(
                                         left, right, grid, use_dedup, auto
                                     )[0]
+                                    persistent = hash_json({'raw_only': raw_key})
                                 product = CellEvidence(
                                     value, populations=staged_results[key][4]['populations']
                                 )

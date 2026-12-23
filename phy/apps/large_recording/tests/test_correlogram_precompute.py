@@ -557,3 +557,36 @@ def test_dialog_honors_view_policy_on_reopen(qtbot, tmp_path, monkeypatch):
         )
         assert all(cell['status'] == 'full' for cell in result.values())
         assert calls == []
+
+
+@pytest.mark.parametrize('excluded', ['exclude_auto', 'exclude_cross'])
+def test_mixed_custom_then_both_default_reuses_richer_counts(tmp_path, monkeypatch, excluded):
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        session.record_merge([0, 1], 100)
+        plan = plan_precompute(session, ranking(session))
+    custom = {excluded: True, 'exclusion_ms': 0.1}
+    both = {'exclude_auto': True, 'exclude_cross': True, 'exclusion_ms': 0.3}
+    for policy in (custom, both):
+        assert run(package, plan, policy=policy)['units_ready'] == 1
+    with LiveSummaryEngine(package) as reader:
+        oracle = CorrelogramEngine(reader).resolve(
+            plan.expressions, pairs=plan.pairs, dedup=False, **both
+        )
+    calls = demand_cells(monkeypatch)
+    with LiveSummaryEngine(package) as reader:
+        engine = CorrelogramEngine(reader)
+        engine.persistent_cache = PersistentEvidenceCache(package)
+        result = engine.resolve(
+            plan.expressions,
+            pairs=plan.pairs,
+            dedup=False,
+            prepared_only=True,
+            allow_incompatible=False,
+            **both,
+        )
+        for pair in plan.pairs:
+            np.testing.assert_array_equal(result[pair]['counts'], oracle[pair]['counts'])
+    for policy in (both, custom):
+        assert run(package, plan, policy=policy)['pairs_reused'] == len(plan.pairs)
+    assert not calls
