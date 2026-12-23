@@ -220,7 +220,8 @@ def run_precompute(
     """
     from phy.gui.tasks import heavy_io
 
-    from .summary_store import summary_store_reference
+    from .parent_history import TOKENS
+    from .summary_store import SummaryStore, summary_store_reference
 
     status = status or PrecomputeStatus()
     cancel = cancel or (lambda: False)
@@ -246,7 +247,20 @@ def run_precompute(
         pending = _missing(engine, plan, grid, cache, memory_bytes, cancel, status)
         entry_bytes = (grid.n_bins + grid.near_bins) * 8 + ENTRY_OVERHEAD
         cache.reserve(len(pending) * entry_bytes)
-        indexed = summary_store_reference(package, allow_invalid=True) is not None
+        # A summary attachment can lack timestamps or an attribute needed
+        # by a split. Never multiply a whole-recording fallback across lanes.
+        indexed = False
+        if pending and summary_store_reference(package, allow_invalid=True) is not None:
+            try:
+                with SummaryStore(source) as store:
+                    available = {'amplitudes.npy'}
+                    if store.parent_tokens:
+                        available.add(TOKENS)
+                    indexed = store.timestamps and all(
+                        source._required(expr) <= available for expr in plan.expressions.values()
+                    )
+            except (OSError, ValueError, KeyError, TypeError):
+                indexed = False
         parallel = (
             min(workers, max(1, len(pending)), memory_bytes // (64 * 1024**2)) if indexed else 1
         )

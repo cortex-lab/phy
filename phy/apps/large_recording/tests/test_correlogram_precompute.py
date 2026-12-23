@@ -297,8 +297,7 @@ def test_indexed_rows_use_every_worker(tmp_path, monkeypatch):
     with BoundedSession(package) as session:
         curated(session)
         plan = plan_precompute(session, ranking(session))
-    # Pretend a timestamp store is attached: chunks then read disjoint roots.
-    monkeypatch.setattr(summary_store, 'summary_store_reference', lambda *a, **k: b'{}')
+    summary_store.build_summary_store(package, tmp_path / 'timestamps', timestamps=True)
     threads = set()
     original = CorrelogramEngine.resolve
     together = Barrier(3, timeout=10)  # Three chunks resolve concurrently.
@@ -312,6 +311,8 @@ def test_indexed_rows_use_every_worker(tmp_path, monkeypatch):
     monkeypatch.setattr(CorrelogramEngine, 'resolve', recording)
     result = run(package, plan, workers=3)
     assert len(threads) == 3
+    again = run(package, plan, workers=3)
+    assert again['pairs_computed'] == 0 and again['pairs_reused'] == len(plan.pairs)
     assert result['pairs_computed'] == len(plan.pairs)
 
 
