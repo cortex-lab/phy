@@ -336,6 +336,18 @@ def test_uniform_plot_list(qtbot, canvas_pz):
 # ------------------------------------------------------------------------------
 
 
+def test_grid_positions_match_transformed_histograms():
+    from ..utils import _tesselate_histogram
+
+    visual = HistogramVisual()
+    hist = np.random.default_rng(42).random((5, 501))
+    ylim = np.array([0.0, 1e-12, 0.1, 1.0, 9.0])[:, None]
+    bounds = np.c_[np.zeros((5, 2)), np.full(5, 501), ylim]
+    positions = np.vstack([_tesselate_histogram(row) for row in hist])
+    expected = range_transform(np.repeat(bounds, 501 * 6, axis=0), np.atleast_2d(NDC), positions)
+    np.testing.assert_array_equal(visual._grid_positions(hist, ylim), expected.astype(np.float32))
+
+
 def test_histogram_empty(qtbot, canvas):
     hist = np.zeros((1, 0))
     _test_visual(qtbot, canvas, HistogramVisual(), hist=hist)

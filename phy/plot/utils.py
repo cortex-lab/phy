@@ -165,7 +165,12 @@ class BatchAccumulator:
                 self.items[key].extend(val)
             else:
                 size = n_items if key != 'box_index' else n_vertices
-                val = _get_array(val, (size, k))
+                if key == 'box_index' and isinstance(val, tuple):
+                    # A grid cell shares one shader index across all its vertices.
+                    # Materialize it only once, when concatenating the batch.
+                    val = np.broadcast_to(np.asarray(val, dtype=np.float32), (size, k))
+                else:
+                    val = _get_array(val, (size, k))
                 self.items[key].append(val)
         return b
 

@@ -752,6 +752,22 @@ class HistogramVisual(BaseVisual):
         n_hists, n_bins = hist.shape
         return 6 * n_hists * n_bins
 
+    def _grid_positions(self, hist, ylim):
+        """Expand normalized bin corners directly into the final GL buffer."""
+        rows, bins = hist.shape
+        # Same Range arithmetic as the generic path, including its treatment
+        # of a degenerate axis. Share x coordinates across the entire grid.
+        edges = np.arange(bins + 1) * (2 / bins) - 1
+        flat = np.abs(ylim) < 1e-8
+        bottom = np.where(flat, 0.0, -1.0)
+        heights = hist * (2 / np.where(flat, 2.0, ylim)) + bottom
+        pos = np.empty((rows, bins, 6, 2), dtype=np.float32)
+        pos[:, :, ::2, 0] = edges[:-1, None]
+        pos[:, :, 1::2, 0] = edges[1:, None]
+        pos[:, :, :, 1] = bottom[:, :, None]
+        pos[:, :, 2:5, 1] = heights[:, :, None]
+        return pos.reshape(-1, 2)
+
     def set_data(self, *args, **kwargs):
         """Update the visual data."""
         data = self.validate(*args, **kwargs)
@@ -759,23 +775,20 @@ class HistogramVisual(BaseVisual):
         hist = data.hist
 
         n_hists, n_bins = hist.shape
-        n = self.vertex_count(hist)
-
-        # NOTE: this must be set *before* `apply_cpu_transforms` such
-        # that the histogram is correctly normalized.
-        data_bounds = np.c_[np.zeros((n_hists, 2)), n_bins * np.ones((n_hists, 1)), data.ylim]
-        data_bounds = np.repeat(data_bounds, 6 * n_bins, axis=0)
-        self.data_range.from_bounds = data_bounds
-
-        # Set the transformed position.
-        pos = np.vstack([_tesselate_histogram(row) for row in hist])
-        pos_tr = self.transforms.apply(pos)
-        assert pos_tr.shape == (n, 2)
-        self.program['a_position'] = pos_tr.astype(np.float32)
-
-        # Generate the hist index.
-        hist_index = _get_index(n_hists, n_bins * 6, n)
-        self.program['a_hist_index'] = hist_index.astype(np.float32)
+        if (
+            n_bins
+            and self.transforms.transforms == [self.data_range]
+            and self.data_range.to_bounds is NDC
+        ):
+            # Avoid six copies of four float64 bounds per bin in large grids.
+            positions = self._grid_positions(hist, data.ylim.astype(np.float64))
+        else:
+            bounds = np.c_[np.zeros((n_hists, 2)), n_bins * np.ones((n_hists, 1)), data.ylim]
+            self.data_range.from_bounds = np.repeat(bounds, 6 * n_bins, axis=0)
+            pos = np.vstack([_tesselate_histogram(row) for row in hist])
+            positions = self.transforms.apply(pos).astype(np.float32)
+        self.program['a_position'] = positions
+        self.program['a_hist_index'] = np.repeat(np.arange(n_hists, dtype=np.float32), n_bins * 6)
 
         # Hist colors.
         tex = _get_texture(data.color, self.default_color, n_hists, [0, 1])
