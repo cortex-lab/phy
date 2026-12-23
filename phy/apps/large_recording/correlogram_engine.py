@@ -301,8 +301,16 @@ def timestamp_batches(store, source, roots, cancel, finished=None):
 class CorrelogramEngine:
     """Serialized demand handle; one oriented cache entry per membership pair."""
 
+    # Both orientations share one product. Keep the independent byte limits.
+    _grid_cells = 64 * 65 // 2
+
     def __init__(
-        self, source, memory_bytes=536870912, result_bytes=8388608, max_cells=1024, held_rows=None
+        self,
+        source,
+        memory_bytes=536870912,
+        result_bytes=8388608,
+        max_cells=_grid_cells,
+        held_rows=None,
     ):
         self.source = source
         # Exposure is immutable for this source binding, independent of curation
@@ -324,16 +332,22 @@ class CorrelogramEngine:
         self.cache_order[kind, key] = None
 
     def _trim(self):
-        def size():
-            return sum(e.nbytes for e in self.evidence.values()) + sum(
-                v[0].nbytes + 512 for v in self.results.values()
-            )
-
+        # Account once per publication, not once per cell added or evicted.
+        size = sum(e.nbytes for e in self.evidence.values()) + sum(
+            v[0].nbytes + 512 for v in self.results.values()
+        )
         while self.cache_order and (
-            len(self.evidence) + len(self.results) > self.max_cells or size() > self.result_bytes
+            len(self.evidence) + len(self.results) > self.max_cells or size > self.result_bytes
         ):
             (kind, key), _ = self.cache_order.popitem(last=False)
-            (self.evidence if kind == 'evidence' else self.results).pop(key, None)
+            if kind == 'evidence':
+                entry = self.evidence.pop(key, None)
+                if entry is not None:
+                    size -= entry.nbytes
+            else:
+                result = self.results.pop(key, None)
+                if result is not None:
+                    size -= result[0].nbytes + 512
 
     def key(self, left, right, grid, dedup, policy, stamp, auto=False):
         a, b = hash_json(left), hash_json(right)
@@ -688,11 +702,11 @@ class CorrelogramEngine:
                         _check_cancel(cancel)
                         self.evidence[key] = entry
                         self._touch('evidence', key)
-                        self._trim()
                     for key, entry in staged_results.items():
                         _check_cancel(cancel)
                         self.results[key] = entry
                         self._touch('result', key)
+                    if staged_evidence or staged_results:
                         self._trim()
                     verify()
             except BaseException:

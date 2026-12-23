@@ -196,3 +196,16 @@ def test_raw_near_refuses_oversized_flags_before_allocation(monkeypatch):
     monkeypatch.setattr(correlograms.np, 'zeros', fail)
     with pytest.raises(ValueError, match='batch'):
         acc.feed(np.array([0, 1, 2]), np.array([0, 0, 0]))
+
+
+def test_full_grid_admission_is_bounded_at_64_units(tmp_path):
+    _, package = make_package(tmp_path)
+    expressions = {u: leaf(u) for u in range(64)}
+    with LiveSummaryEngine(package) as reader:
+        engine = CorrelogramEngine(reader)
+        result = engine.resolve(expressions, dedup=False)
+        assert len(result) == 2080
+        assert all(cell['status'] == 'full' for cell in result.values())
+        assert sum(entry.nbytes for entry in engine.evidence.values()) <= engine.result_bytes
+        with pytest.raises(ValueError, match='cell budget'):
+            engine.resolve({**expressions, 64: leaf(64)}, dedup=False)
