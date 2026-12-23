@@ -1130,6 +1130,13 @@ class BoundedTemplateController(TemplateController):
                 raise ValueError('Select one unit for a source-amplitude threshold split.')
             return self.supervisor.split_source_amplitude(ids[0], float(threshold))
 
+        @self.supervisor.actions.add(name='Precompute full correlograms')
+        def precompute_full_correlograms():
+            """Compute and keep full-recording ACGs and partner CCGs of curated units."""
+            from .correlogram_precompute_gui import precompute_full_correlograms
+
+            return precompute_full_correlograms(self, gui)
+
         @gui.view_actions.add(prompt=True, prompt_default=lambda: self.evidence_window_index)
         def inspect_evidence_window(index):
             """Inspect a retained evidence window by its zero-based index."""

@@ -183,6 +183,7 @@ class _Worker:
                             )
                             engine = CorrelogramEngine(source)
                             engine.session_cache = self.shared.get('session_cache')
+                            engine.persistent_cache = self.shared.get('persistent_cache')
                         with self.shared['lock']:
                             engine.results = OrderedDict(self.shared['cache'])
                             engine.evidence = OrderedDict(self.shared.get('evidence', {}))
@@ -294,9 +295,11 @@ class CorrelogramService(QObject):
         self._delivery.finished.connect(self._completed)
         self._delivery.prefetch_finished.connect(self._prefetch_finished)
         self._shared = {'lock': Lock(), 'cache': OrderedDict()}
-        from .correlogram_session_cache import SessionEvidenceCache
+        from .correlogram_session_cache import PersistentEvidenceCache, SessionEvidenceCache
 
         self._shared['session_cache'] = SessionEvidenceCache()
+        # Next to the round, like .phy/live-summary-cache; created on first use.
+        self._shared['persistent_cache'] = PersistentEvidenceCache(controller.dir_path)
         self._prefetch_worker = None
         self._prefetch_cancel = None
         self._prefetch_payload = None
@@ -753,3 +756,9 @@ class CorrelogramService(QObject):
             self._shared.get('cache_order', {}).clear()
             self._shared['catalog'] = None
         self._shared['session_cache'].close()
+        self._shared['persistent_cache'].close()
+
+    @property
+    def persistent_cache(self):
+        """The cross-session product cache shared by every lane and the precompute."""
+        return self._shared['persistent_cache']

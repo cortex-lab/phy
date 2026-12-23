@@ -1,0 +1,449 @@
+"""One optional pass over the full correlograms of units created by curation.
+
+Qt-free: the GUI captures an immutable plan (memberships at the current state,
+saved or not, and each unit's correlogram partners), then workers resolve it
+through the same engine and cache keys as the online path. Products land in the
+round's persistent correlogram cache, so later selections and later sessions
+reuse them while each unit's membership is unchanged. Online computation of
+units created afterwards is unaffected.
+"""
+
+import time
+from concurrent.futures import CancelledError
+from dataclasses import dataclass, field
+from pathlib import Path
+from threading import Event, Lock, Thread
+
+from .correlogram_engine import CorrelogramEngine
+from .correlograms import CorrelogramGrid
+from .live_summaries import LiveSummaryEngine, _check_cancel
+
+# The defaults of ``phy build-correlogram-summaries`` (--neighbors, --max-pairs).
+NEIGHBORS = 50
+MAX_PAIRS = 100000
+# Policy-independent evidence serves every exclusion setting of the view.
+POLICY = {'exclude_auto': False, 'exclude_cross': False, 'exclusion_ms': 0.3}
+# Generous on-disk bytes per product beside its count vectors (header, digest).
+ENTRY_OVERHEAD = 2048
+_RESULT_BYTES = 8 * 1024**2
+
+
+def created_units(session):
+    """Active units created by this round's merges, splits and restores."""
+    original = set(session.unit_ids)
+    return sorted(int(u) for u in session.membership_snapshot() if int(u) not in original)
+
+
+def proposition_partners(catalog, live):
+    """Co-members of every pending proposition, restricted to live units."""
+    partners = {}
+    if catalog is None:
+        return partners
+    for entry in catalog.pending_entries():
+        members = [int(u) for u in entry.proposition.unit_ids if int(u) in live]
+        for unit in members:
+            partners.setdefault(unit, set()).update(m for m in members if m != unit)
+    return partners
+
+
+@dataclass(frozen=True)
+class PrecomputePlan:
+    """Immutable request: anchors, their memberships and claimed unordered pairs."""
+
+    anchors: tuple
+    expressions: dict
+    stars: dict  # anchor -> pairs first claimed by this anchor (ACG first)
+
+    @property
+    def pairs(self):
+        return tuple(pair for anchor in self.anchors for pair in self.stars[anchor])
+
+
+def plan_precompute(
+    session,
+    ranking,
+    catalog=None,
+    *,
+    anchors=None,
+    neighbors=NEIGHBORS,
+    max_pairs=MAX_PAIRS,
+    cancel=None,
+    progress=None,
+):
+    """Each created unit's ACG and CCGs with its partners, each pair once.
+
+    ``ranking(unit)`` yields unit IDs, most similar first (as the similarity
+    view and the prefetch planner rank them). Partners are the first
+    ``neighbors`` live units of that ranking and the members of the unit's
+    pending propositions. Refuses rather than dropping pairs over ``max_pairs``.
+    """
+    current = session.membership_snapshot()
+    anchors = created_units(session) if anchors is None else [u for u in anchors if u in current]
+    propositions = proposition_partners(catalog, current)
+    claimed, stars = set(), {}
+    for index, unit in enumerate(anchors):
+        _check_cancel(cancel)
+        partners, count = [], 0
+        for other in ranking(unit):
+            if count >= neighbors:
+                break
+            other = int(other)
+            if other == unit or other not in current or other in partners:
+                continue
+            partners.append(other)
+            count += 1
+        partners.extend(sorted(propositions.get(unit, set()) - set(partners)))
+        star = []
+        for other in [unit, *partners]:
+            pair = (min(unit, other), max(unit, other))
+            if pair not in claimed:
+                claimed.add(pair)
+                star.append(pair)
+        stars[unit] = tuple(star)
+        if len(claimed) > max_pairs:
+            raise ValueError(
+                f'Precomputing these correlograms needs more than {max_pairs:,} pairs; '
+                'select fewer units or raise the pair budget.'
+            )
+        if progress:
+            progress(index + 1, len(anchors))
+    units = {u for pairs in stars.values() for pair in pairs for u in pair}
+    return PrecomputePlan(tuple(anchors), {u: current[u] for u in sorted(units)}, stars)
+
+
+@dataclass
+class PrecomputeStatus:
+    """Thread-safe progress shared between the worker pool and the dialog."""
+
+    units_total: int = 0
+    units_done: int = 0
+    pairs_total: int = 0
+    pairs_reused: int = 0
+    pairs_computed: int = 0
+    fraction: float = 0.0
+    started: float | None = None
+    stage: str = 'Planning'
+    unavailable: dict = field(default_factory=dict)
+    lock: Lock = field(default_factory=Lock, repr=False)
+
+    def snapshot(self):
+        with self.lock:
+            eta = None
+            if self.started is not None and 0.01 < self.fraction < 1:
+                elapsed = time.monotonic() - self.started
+                if elapsed > 2:
+                    eta = elapsed * (1 - self.fraction) / self.fraction
+            return {
+                'units_total': self.units_total,
+                'units_done': self.units_done,
+                'pairs_total': self.pairs_total,
+                'pairs_reused': self.pairs_reused,
+                'pairs_computed': self.pairs_computed,
+                'fraction': self.fraction,
+                'eta': eta,
+                'stage': self.stage,
+                'unavailable': dict(self.unavailable),
+            }
+
+
+def _chunk_bytes(pairs, units, grid):
+    """Conservative engine working set: outputs, histograms, graph and lookups."""
+    return pairs * (grid.n_bins * 64 + grid.near_bins * 24 + 1024) + units**2 * 48 + 8 * 2**20
+
+
+def _over_budget(message):
+    """Memory admission refusals, which a smaller chunk can satisfy."""
+    return 'budget' in message
+
+
+def _chunks(plan, pending, grid, budget):
+    """Greedy anchor-ordered chunks within ``budget``; a star may be split alone."""
+    chunks, current, units = [], [], set()
+    for anchor in plan.anchors:
+        for pair in plan.stars[anchor]:
+            if pair not in pending:
+                continue
+            grown = units | set(pair)
+            if current and _chunk_bytes(len(current) + 1, len(grown), grid) > budget:
+                chunks.append(current)
+                current, grown = [], set(pair)
+            current.append(pair)
+            units = grown
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _even(chunks, count):
+    """Split the largest chunks until there are ``count`` (pairs stay in order)."""
+    chunks = list(chunks)
+    while len(chunks) < count:
+        largest = max(range(len(chunks)), key=lambda i: len(chunks[i]))
+        if len(chunks[largest]) < 2:
+            break
+        chunk = chunks.pop(largest)
+        middle = len(chunk) // 2
+        chunks[largest:largest] = [chunk[:middle], chunk[middle:]]
+    return chunks
+
+
+def run_precompute(
+    package,
+    plan,
+    cache,
+    *,
+    bin_size,
+    window_size,
+    source_dir=None,
+    workers=1,
+    memory_bytes=512 * 1024**2,
+    cancel=None,
+    status=None,
+    lease=None,
+):
+    """Resolve the plan into ``cache``; returns the final status snapshot.
+
+    Pairs already in the persistent cache or composable from prepared
+    histograms are never recomputed. The rest run in memory-bounded chunks on
+    up to ``workers`` threads, each with its own reader. Without an attached
+    timestamp store every chunk sweeps the original source, so a single worker
+    with the largest chunks minimizes recording reads. Cancellation keeps the
+    chunks already published; nothing partial is stored.
+    """
+    from phy.gui.tasks import heavy_io
+
+    from .summary_store import summary_store_reference
+
+    status = status or PrecomputeStatus()
+    cancel = cancel or (lambda: False)
+    package = Path(package)
+    with status.lock:
+        status.units_total = len(plan.anchors)
+        status.pairs_total = len(plan.pairs)
+        status.stage = 'Waiting for recording access'
+    workers = max(1, int(workers))
+    memory_bytes = max(64 * 1024**2, int(memory_bytes))
+    lease = lease or (lambda: heavy_io(lambda: _check_cancel(cancel)))
+    # One foreground recording lease for the whole job: background prefetch
+    # yields to it, and the online lanes wait instead of competing for I/O.
+    with (
+        lease(),
+        LiveSummaryEngine(
+            package, source_dir=source_dir, batch_size=100000, max_bytes=memory_bytes // 4
+        ) as source,
+    ):
+        grid = CorrelogramGrid(source.manifest['sample_rate'], bin_size, window_size)
+        engine = _engine(source, cache, memory_bytes, 1024)
+        pending = _missing(engine, plan, grid, cache, memory_bytes, cancel, status)
+        entry_bytes = (grid.n_bins + grid.near_bins) * 8 + ENTRY_OVERHEAD
+        cache.reserve(len(pending) * entry_bytes)
+        indexed = summary_store_reference(package, allow_invalid=True) is not None
+        parallel = min(workers, max(1, len(pending))) if indexed else 1
+        budget = (memory_bytes // parallel) // 3
+        chunks = _chunks(plan, pending, grid, budget)
+        if indexed:
+            chunks = _even(chunks, parallel)
+        remaining = {
+            anchor: {p for p in plan.stars[anchor] if p in pending} for anchor in plan.anchors
+        }
+        with status.lock:
+            status.units_done = sum(not pairs for pairs in remaining.values())
+            status.fraction = 0.0 if pending else 1.0
+            status.started = time.monotonic()
+            status.stage = 'Computing'
+        if chunks:
+            _execute(
+                package,
+                source,
+                plan,
+                grid,
+                cache,
+                chunks,
+                remaining,
+                len(pending),
+                parallel,
+                memory_bytes // parallel,
+                source_dir,
+                cancel,
+                status,
+            )
+    with status.lock:
+        status.fraction = 1.0
+        status.stage = 'Done'
+    return status.snapshot()
+
+
+def _engine(source, cache, memory_bytes, max_cells):
+    engine = CorrelogramEngine(
+        source, memory_bytes=memory_bytes, result_bytes=_RESULT_BYTES, max_cells=max_cells
+    )
+    engine.persistent_cache = cache
+    return engine
+
+
+def _missing(engine, plan, grid, cache, memory_bytes, cancel, status):
+    """Pairs neither already persisted nor composable from prepared histograms."""
+    pending = []
+    for a, b in plan.pairs:
+        _check_cancel(cancel)
+        left, right = plan.expressions[a], plan.expressions[b]
+        if not cache.contains(engine.persistent_key(left, right, grid, False, a == b)[0]):
+            pending.append((a, b))
+    reused = len(plan.pairs) - len(pending)
+    if pending and (Path(engine.source.path) / '.phy' / 'correlograms.json').exists():
+        with status.lock:
+            status.stage = 'Checking prepared correlograms'
+        size = max(1, min(1024, (memory_bytes // 2) // (grid.n_bins * 32)))
+        covered = set()
+        for start in range(0, len(pending), size):
+            chunk = pending[start : start + size]
+            units = {u for pair in chunk for u in pair}
+            ready = engine.resolve(
+                {u: plan.expressions[u] for u in units},
+                grid,
+                dedup=False,
+                cancel=cancel,
+                prepared_only=True,
+                allow_incompatible=True,
+                pairs=chunk,
+                **POLICY,
+            )
+            covered.update(p for p, r in ready.items() if r.get('status') == 'full')
+        pending = [p for p in pending if p not in covered]
+        reused += len(covered)
+    with status.lock:
+        status.pairs_reused = reused
+    return set(pending)
+
+
+def _execute(
+    package,
+    source,
+    plan,
+    grid,
+    cache,
+    chunks,
+    remaining,
+    total,
+    parallel,
+    memory_bytes,
+    source_dir,
+    cancel,
+    status,
+):
+    queue, lock = list(reversed(chunks)), Lock()
+    failure, stop = [], Event()
+    progress = {}  # worker -> (chunk pairs, fraction of its current sweep)
+    finished = [0]
+
+    def cancelled():
+        return stop.is_set() or cancel()
+
+    def publish():
+        with status.lock:
+            running = sum(n * f for n, f in progress.values())
+            status.fraction = min(1.0, (finished[0] + running) / total) if total else 1.0
+
+    def complete(chunk, results):
+        with lock:
+            finished[0] += len(chunk)
+            done = 0
+            for pair in chunk:
+                result = results.get(pair)
+                if result is not None and result.get('status') != 'full':
+                    status.unavailable[pair] = result.get('message', 'unavailable')
+            for anchor, pairs in remaining.items():
+                if pairs:
+                    pairs.difference_update(chunk)
+                    done += not pairs
+            with status.lock:
+                status.units_done += done
+                status.pairs_computed += sum(
+                    1 for p in chunk if results.get(p, {}).get('status') == 'full'
+                )
+        publish()
+
+    def track(index, value):
+        with status.lock:
+            if value is None:
+                progress.pop(index, None)
+            else:
+                progress[index] = value
+
+    def run(index):
+        engine = reader = None
+        try:
+            # Each extra worker owns its reader (file handles are not shared).
+            reader = (
+                source
+                if index == 0
+                else LiveSummaryEngine(
+                    package, source_dir=source_dir, batch_size=100000, max_bytes=memory_bytes // 4
+                )
+            )
+            while not cancelled():
+                with lock:
+                    if not queue:
+                        return
+                    chunk = queue.pop()
+                if engine is None:
+                    engine = _engine(reader, cache, memory_bytes, max(1024, len(chunk)))
+                engine.max_cells = max(engine.max_cells, len(chunk))
+                size = len(chunk)
+                track(index, (size, 0.0))
+
+                def report(stage, done, total, index=index, size=size):
+                    if stage == 'full correlogram source rows' and total:
+                        track(index, (size, min(1.0, done / total)))
+                        publish()
+
+                units = {u for pair in chunk for u in pair}
+                try:
+                    results = engine.resolve(
+                        {u: plan.expressions[u] for u in units},
+                        grid,
+                        dedup=False,
+                        cancel=cancelled,
+                        progress=report,
+                        allow_incompatible=True,
+                        pairs=chunk,
+                        **POLICY,
+                    )
+                except ValueError as error:
+                    if not _over_budget(str(error)):
+                        raise  # Integrity failures stop the job.
+                    results = {p: {'status': 'unavailable', 'message': str(error)} for p in chunk}
+                track(index, None)
+                retry = [
+                    p
+                    for p in chunk
+                    if results.get(p, {}).get('status') != 'full'
+                    and _over_budget(results.get(p, {}).get('message', ''))
+                ]
+                if retry and len(chunk) > 1:
+                    # Smaller memberships fit the admission. Published pairs of
+                    # this chunk are found in the cache, never recomputed.
+                    complete([p for p in chunk if p not in retry], results)
+                    with lock:
+                        middle = len(retry) // 2
+                        queue.extend([retry[middle:], retry[:middle]] if middle else [retry])
+                    continue
+                complete(chunk, results)
+        except CancelledError:
+            stop.set()
+        except BaseException as error:  # Surface integrity failures to the caller.
+            failure.append(error)
+            stop.set()
+        finally:
+            track(index, None)
+            if reader is not None and reader is not source:
+                reader.close()
+
+    threads = [Thread(target=run, args=(index,), daemon=True) for index in range(parallel)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    if failure:
+        raise failure[0]
+    _check_cancel(cancel)

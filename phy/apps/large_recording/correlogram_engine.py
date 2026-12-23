@@ -1,12 +1,13 @@
 """Bounded worker-only exact correlograms over authenticated raw memberships."""
 
 from collections import OrderedDict
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, replace
 
 import numpy as np
 
 from .correlogram_evidence import CellEvidence
+from .correlogram_session_cache import PERSISTED
 from .correlograms import (
     CorrelogramGrid,
     DuplicateFilter,
@@ -20,6 +21,12 @@ from .refractory_engine import ancestors
 from .refractory_store import _chronological
 from .source import hash_json
 from .summary_store import SummaryStore, summary_store_reference
+
+# Bump when counting, deduplication or near-zero correction semantics change.
+PERSISTENT_SCHEMA = (
+    'phy-ccg-evidence-v1;amplitude-priority-complete-components-round-0.3ms-v1;'
+    'inclusive-pair-lag-v1'
+)
 
 
 @dataclass(frozen=True)
@@ -324,6 +331,10 @@ class CorrelogramEngine:
         self.evidence = OrderedDict()
         self.catalog = None
         self.session_cache = None
+        # Optional cross-session products of demand computations, keyed by
+        # ``persistent_key``; read after the session spill, written only after
+        # a verified publication.
+        self.persistent_cache = None
         self.cache_order = OrderedDict()
         self.last_path = None
 
@@ -371,6 +382,28 @@ class CorrelogramEngine:
                 'dedup': dedup,
                 'auto': auto,
                 'policy': relevant,
+            }
+        ), a > b
+
+    def persistent_key(self, left, right, grid, dedup, auto=False):
+        """Cross-session identity of policy-independent exact evidence.
+
+        Exact full-recording counts depend only on the content-authenticated
+        source binding (array digests, assignment revision and time base), each
+        side's exact membership expression, the grid and the counting semantics,
+        not on which authenticated path (timestamps or source) produced them or
+        on unrelated optional attachments. Orientation matches ``key``.
+        """
+        a, b = hash_json(left), hash_json(right)
+        return hash_json(
+            {
+                'schema': PERSISTENT_SCHEMA,
+                'binding': self.source.binding_digest,
+                'memberships': sorted([a, b]),
+                'grid': grid.binding,
+                'near_radius': int(grid.near_radius),
+                'dedup': dedup,
+                'auto': auto,
             }
         ), a > b
 
@@ -436,6 +469,7 @@ class CorrelogramEngine:
         metadata_only = set()
         consumed_source = []
         staged_evidence, staged_results, candidates = {}, {}, {}
+        persist = {}  # Staged evidence key -> cross-session key of a new demand product.
 
         source_authorities = set()
 
@@ -504,6 +538,13 @@ class CorrelogramEngine:
                     entry = self.evidence.get(demand_key)
                     if entry is None and self.session_cache is not None:
                         entry = self.session_cache.get(demand_key)
+                        if entry is not None:
+                            staged_evidence[demand_key] = entry
+                    if entry is None and self.persistent_cache is not None:
+                        # Same canonical orientation as ``demand_key``.
+                        entry = self.persistent_cache.get(
+                            self.persistent_key(left, right, grid, use_dedup, a == b)[0]
+                        )
                         if entry is not None:
                             staged_evidence[demand_key] = entry
                     ev_key = demand_key
@@ -637,6 +678,10 @@ class CorrelogramEngine:
                             staged_evidence[ev_key] = replace(
                                 entry, product=_oriented(entry.product, ev_reverse)
                             )
+                            if self.persistent_cache is not None:
+                                persist[ev_key] = self.persistent_key(
+                                    left, right, grid, use_dedup, pair[0] == pair[1]
+                                )[0]
                         else:
                             value = result['counts'][::-1].copy() if reverse else result['counts']
                             value.flags.writeable = False
@@ -697,7 +742,10 @@ class CorrelogramEngine:
                 ):
                     for key, entry in staged_evidence.items():
                         _check_cancel(cancel)
-                        if self.session_cache is not None and entry.path != 'prepared':
+                        if self.session_cache is not None and entry.path not in (
+                            'prepared',
+                            PERSISTED,
+                        ):
                             self.session_cache.put(key, entry, cancel=cancel)
                         _check_cancel(cancel)
                         self.evidence[key] = entry
@@ -712,6 +760,14 @@ class CorrelogramEngine:
             except BaseException:
                 self.evidence, self.results, self.cache_order = before
                 raise
+            # Only verified publications reach other sessions. These products
+            # are valid even if this request is cancelled now, so keep them.
+            for ev_key, persistent in persist.items():
+                entry = staged_evidence.get(ev_key)
+                if entry is not None and entry.path in ('source', 'timestamps'):
+                    # Optional retention never affects the published result.
+                    with suppress(OSError, ValueError):
+                        self.persistent_cache.put(persistent, entry)
             return ready
         finally:
             if store:

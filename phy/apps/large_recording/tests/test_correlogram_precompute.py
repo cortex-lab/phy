@@ -1,0 +1,437 @@
+"""Edit > Precompute full correlograms: plan, reuse, budget, cancellation and GUI."""
+
+from concurrent.futures import CancelledError
+from contextlib import nullcontext
+from threading import Barrier, Event, current_thread
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from phylib.utils import Bunch
+
+from phy.apps.large_recording import correlogram_precompute as module
+from phy.apps.large_recording import correlogram_precompute_gui as gui_module
+from phy.apps.large_recording.correlogram_engine import CorrelogramEngine
+from phy.apps.large_recording.correlogram_precompute import (
+    PrecomputeStatus,
+    created_units,
+    plan_precompute,
+    run_precompute,
+)
+from phy.apps.large_recording.correlogram_session_cache import (
+    CACHE_DIRECTORY,
+    PersistentEvidenceCache,
+)
+from phy.apps.large_recording.correlograms import CorrelogramGrid
+from phy.apps.large_recording.curation import BoundedSession
+from phy.apps.large_recording.live_summaries import LiveSummaryEngine
+from phy.apps.large_recording.tests.test_refractory_engine import make_package
+
+SPLIT = {'attribute': 'amplitudes.npy', 'operator': '>=', 'threshold': 0, 'nonfinite': 'keep'}
+
+
+def curated(session):
+    session.record_merge([0, 1], 100)
+    session.record_threshold_split(2, [101, 102], SPLIT)
+
+
+def ranking(session):
+    return lambda unit: [u for u in session.membership_snapshot() if u != unit]
+
+
+def files(package):
+    path = package / '.phy' / CACHE_DIRECTORY
+    return sorted(path.glob('*.ccg')) if path.exists() else []
+
+
+def run(package, plan, cache=None, **kwargs):
+    kwargs.setdefault('lease', nullcontext)
+    return run_precompute(
+        package,
+        plan,
+        cache or PersistentEvidenceCache(package),
+        bin_size=0.0002,
+        window_size=0.1,
+        **kwargs,
+    )
+
+
+def demand_cells(monkeypatch):
+    calls = []
+    original = CorrelogramEngine._demand
+
+    def counted(self, cells, *args, **kwargs):
+        calls.append(sorted(cells))
+        return original(self, cells, *args, **kwargs)
+
+    monkeypatch.setattr(CorrelogramEngine, '_demand', counted)
+    return calls
+
+
+def resolve_cached(package, plan):
+    """A fresh session's lookup: every planned pair, without reading spike rows."""
+    with LiveSummaryEngine(package) as reader:
+        engine = CorrelogramEngine(reader, max_cells=4096)
+        engine.persistent_cache = PersistentEvidenceCache(package)
+        engine._demand = lambda *a, **k: pytest.fail('Precomputed pairs must not be recomputed')
+        return engine.resolve(
+            plan.expressions, dedup=False, pairs=list(plan.pairs), prepared_only=True
+        )
+
+
+# --- Planning ----------------------------------------------------------------
+
+
+def test_plan_covers_created_units_partners_and_propositions_once(tmp_path):
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        assert created_units(session) == [100, 101, 102]
+        live = session.membership_snapshot()
+        member = max(u for u in live if u not in (100, 101, 102))
+        entry = SimpleNamespace(proposition=SimpleNamespace(unit_ids=(101, member, 999)))
+        catalog = SimpleNamespace(pending_entries=lambda: [entry])
+        # One ranked neighbour, which is never the unit itself or a dead unit.
+        order = {100: [100, 102, 999], 101: [102, 999], 102: [999, 101]}
+        plan = plan_precompute(session, lambda u: order[u], catalog, neighbors=1)
+    pairs = plan.pairs
+    assert len(pairs) == len(set(pairs))
+    assert all(a <= b for a, b in pairs)
+    for unit in (100, 101, 102):
+        assert (unit, unit) in pairs  # Each ACG.
+    # One ranked neighbour each, plus the live co-member of the pending proposition.
+    assert (min(member, 101), max(member, 101)) in pairs
+    assert all(999 not in pair for pair in pairs)
+    assert plan.stars[100] == ((100, 100), (100, 102))
+    # ACG, one neighbour, one proposition member; (101, 102) is claimed once.
+    assert plan.stars[101] == ((101, 101), (101, 102), (member, 101))
+    assert plan.stars[102] == ((102, 102),)
+    assert plan.stars[100][0] == (100, 100)
+    assert set(plan.expressions) == {u for pair in pairs for u in pair}
+    assert all(plan.expressions[u] == live[u] for u in plan.expressions)
+
+
+def test_plan_refuses_over_pair_budget_and_honours_cancellation(tmp_path):
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        with pytest.raises(ValueError, match='more than 2 pairs'):
+            plan_precompute(session, ranking(session), max_pairs=2)
+        with pytest.raises(CancelledError):
+            plan_precompute(session, ranking(session), cancel=lambda: True)
+
+
+def test_chunks_respect_the_memory_budget_and_keep_every_pair():
+    grid = CorrelogramGrid(30000.0)
+    stars = {u: tuple((u, v) for v in range(u, u + 20)) for u in range(100, 110)}
+    plan = module.PrecomputePlan(tuple(stars), {}, stars)
+    pending = set(plan.pairs)
+    budget = module._chunk_bytes(30, 60, grid)
+    chunks = module._chunks(plan, pending, grid, budget)
+    assert [p for chunk in chunks for p in chunk] == list(plan.pairs)
+    for chunk in chunks:
+        units = {u for pair in chunk for u in pair}
+        assert len(chunk) == 1 or module._chunk_bytes(len(chunk), len(units), grid) <= budget
+    assert len(module._even([plan.pairs[:4]], 3)) == 3
+
+
+# --- Execution ---------------------------------------------------------------
+
+
+def test_precompute_publishes_exact_products_reused_by_later_sessions(tmp_path, monkeypatch):
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        plan = plan_precompute(session, ranking(session))
+    status = PrecomputeStatus()
+    result = run(package, plan, status=status)
+    assert result['units_done'] == result['units_total'] == 3
+    assert result['pairs_computed'] == len(plan.pairs) and not result['unavailable']
+    assert result['fraction'] == 1.0 and len(files(package)) == len(plan.pairs)
+    cached = resolve_cached(package, plan)
+    with LiveSummaryEngine(package, batch_size=3) as reader:  # Uncached oracle.
+        oracle = CorrelogramEngine(reader, max_cells=4096).resolve(
+            plan.expressions, dedup=False, pairs=list(plan.pairs)
+        )
+    for pair in plan.pairs:
+        assert cached[pair]['status'] == 'full'
+        np.testing.assert_array_equal(cached[pair]['counts'], oracle[pair]['counts'])
+    # Running again computes nothing: every pair is already available.
+    calls = demand_cells(monkeypatch)
+    again = run(package, plan)
+    assert again['pairs_computed'] == 0 and again['pairs_reused'] == len(plan.pairs)
+    assert again['units_done'] == 3 and calls == []
+
+
+def test_only_missing_pairs_are_computed(tmp_path, monkeypatch):
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        plan = plan_precompute(session, ranking(session))
+    first = plan.pairs[:2]
+    with LiveSummaryEngine(package) as reader:  # Online work of an earlier session.
+        engine = CorrelogramEngine(reader)
+        engine.persistent_cache = PersistentEvidenceCache(package)
+        engine.resolve(
+            {u: plan.expressions[u] for p in first for u in p}, dedup=False, pairs=list(first)
+        )
+    calls = demand_cells(monkeypatch)
+    result = run(package, plan)
+    assert result['pairs_reused'] == 2
+    assert result['pairs_computed'] == len(plan.pairs) - 2
+    computed = {pair for cells in calls for pair in cells}
+    assert computed == set(plan.pairs) - set(first)
+
+
+def test_cancellation_keeps_published_chunks_and_resumes_the_rest(tmp_path, monkeypatch):
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        plan = plan_precompute(session, ranking(session))
+    monkeypatch.setattr(
+        module,
+        '_chunks',
+        lambda plan, pending, grid, budget: [[p] for p in plan.pairs if p in pending],
+    )
+    cancel = Event()
+    original = CorrelogramEngine.resolve
+
+    def cancelling(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        if not kwargs.get('prepared_only'):
+            cancel.set()  # Cancel as soon as one chunk has been published.
+        return result
+
+    monkeypatch.setattr(CorrelogramEngine, 'resolve', cancelling)
+    status = PrecomputeStatus()
+    with pytest.raises(CancelledError):
+        run(package, plan, cancel=cancel.is_set, status=status)
+    kept = len(files(package))
+    assert 1 <= kept < len(plan.pairs)
+    assert status.snapshot()['units_done'] < 3
+    monkeypatch.setattr(CorrelogramEngine, 'resolve', original)
+    calls = demand_cells(monkeypatch)
+    result = run(package, plan)
+    assert result['pairs_reused'] == kept
+    assert sum(len(cells) for cells in calls) == len(plan.pairs) - kept
+    assert len(files(package)) == len(plan.pairs)
+
+
+def test_budget_refusal_happens_before_any_computation(tmp_path, monkeypatch):
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        plan = plan_precompute(session, ranking(session))
+    cache = PersistentEvidenceCache(package)
+
+    def refuse(nbytes):
+        assert nbytes > 0
+        raise ValueError('Insufficient disk space for precomputed correlograms')
+
+    cache.reserve = refuse
+    calls = demand_cells(monkeypatch)
+    with pytest.raises(ValueError, match='Insufficient disk space'):
+        run(package, plan, cache)
+    assert calls == [] and not files(package)
+
+
+def test_reservation_sizes_the_cache_for_the_whole_plan(tmp_path):
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        plan = plan_precompute(session, ranking(session))
+    cache = PersistentEvidenceCache(package, max_bytes=1024)  # Far too small by default.
+    result = run(package, plan, cache)
+    assert result['pairs_computed'] == len(plan.pairs)
+    assert cache.max_bytes >= cache.used_bytes > 1024
+    assert PersistentEvidenceCache(package, max_bytes=1024).max_bytes == cache.max_bytes
+
+
+def test_memory_admission_refusals_split_chunks_without_recomputing(tmp_path, monkeypatch):
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        plan = plan_precompute(session, ranking(session))
+    original = CorrelogramEngine.resolve
+    sizes = []
+
+    def admission(self, expressions, *args, pairs=None, **kwargs):
+        if not kwargs.get('prepared_only'):
+            sizes.append(len(pairs))
+            if len(pairs) > 2:
+                raise ValueError('Selected correlogram outputs exceed request memory budget.')
+        return original(self, expressions, *args, pairs=pairs, **kwargs)
+
+    monkeypatch.setattr(CorrelogramEngine, 'resolve', admission)
+    calls = demand_cells(monkeypatch)
+    result = run(package, plan)
+    assert result['pairs_computed'] == len(plan.pairs) and not result['unavailable']
+    assert sizes[0] == len(plan.pairs) and min(sizes) <= 2
+    assert sorted(p for cells in calls for p in cells) == sorted(plan.pairs)
+
+
+def test_integrity_failures_are_reported_and_never_stored(tmp_path, monkeypatch):
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        plan = plan_precompute(session, ranking(session))
+    calls = []
+
+    def corrupt(self, cells, *args, **kwargs):
+        calls.append(len(cells))
+        raise ValueError('Source hash mismatch: spike_times.npy.')
+
+    monkeypatch.setattr(CorrelogramEngine, '_demand', corrupt)
+    result = run(package, plan)
+    assert result['pairs_computed'] == 0 and not files(package)
+    assert set(result['unavailable']) == set(plan.pairs)
+    assert all('hash mismatch' in m for m in result['unavailable'].values())
+    assert calls == [len(plan.pairs)]  # Not a budget refusal: no bisection retries.
+    assert result['units_done'] == 3  # Every unit was attempted.
+
+
+def test_indexed_rows_use_every_worker(tmp_path, monkeypatch):
+    from phy.apps.large_recording import summary_store
+
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        plan = plan_precompute(session, ranking(session))
+    # Pretend a timestamp store is attached: chunks then read disjoint roots.
+    monkeypatch.setattr(summary_store, 'summary_store_reference', lambda *a, **k: b'{}')
+    threads = set()
+    original = CorrelogramEngine.resolve
+    together = Barrier(3, timeout=10)  # Three chunks resolve concurrently.
+
+    def recording(self, *args, **kwargs):
+        if not kwargs.get('prepared_only') and current_thread().name not in threads:
+            threads.add(current_thread().name)
+            together.wait()
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(CorrelogramEngine, 'resolve', recording)
+    result = run(package, plan, workers=3)
+    assert len(threads) == 3
+    assert result['pairs_computed'] == len(plan.pairs)
+
+
+def test_status_reports_units_and_time_left():
+    status = PrecomputeStatus(units_total=4, units_done=1, fraction=0.25)
+    status.started = module.time.monotonic() - 10
+    snapshot = status.snapshot()
+    assert snapshot['eta'] == pytest.approx(30, rel=0.1)
+    assert gui_module.format_time_left(None) == 'estimating time left'
+    assert gui_module.format_time_left(30) == 'less than a minute left'
+    assert gui_module.format_time_left(180) == 'about 3 min left'
+
+
+# --- GUI -------------------------------------------------------------------
+
+
+def _controller(package, session):
+    return Bunch(
+        dir_path=package,
+        bounded_session=session,
+        similarity='current',
+        similarity_functions={'current': lambda u: [(o, 1.0) for o in ranking(session)(u)]},
+        supervisor=Bunch(merge_propositions=None),
+    )
+
+
+def test_dialog_precompute_then_nothing_to_do(qtbot, tmp_path):
+    _, package = make_package(tmp_path)
+    dialogs = []
+
+    def factory(*args, **kwargs):
+        dialog = gui_module.PrecomputeDialog(*args, **kwargs)
+        dialogs.append(dialog)
+        return dialog
+
+    with BoundedSession(package) as session:
+        assert gui_module.precompute_full_correlograms(_controller(package, session)) is None
+        curated(session)
+        result = gui_module.precompute_full_correlograms(
+            _controller(package, session), dialog_factory=factory
+        )
+        plan = plan_precompute(session, ranking(session))
+    assert result['units_done'] == 3 and result['pairs_computed'] == len(plan.pairs)
+    assert dialogs and dialogs[0]._finished
+    assert all(r['status'] == 'full' for r in resolve_cached(package, plan).values())
+
+
+def test_dialog_cancel_blocks_until_workers_stop(qtbot, tmp_path, monkeypatch):
+    from phy.gui.qt import QTimer
+
+    _, package = make_package(tmp_path)
+    seen = {}
+
+    def blocking(*args, cancel, status, **kwargs):
+        status.stage = 'Computing'
+        while not cancel():
+            module.time.sleep(0.01)
+        seen['closed_while_running'] = seen['dialog'].isVisible()
+        raise CancelledError()
+
+    def factory(status, cancel, parent=None):
+        dialog = gui_module.PrecomputeDialog(status, cancel)
+        seen['dialog'] = dialog
+
+        def attempt():
+            dialog.close()  # Ignored: it requests cancellation and stays open.
+            seen['visible_after_close'] = dialog.isVisible()
+
+        QTimer.singleShot(100, attempt)
+        return dialog
+
+    monkeypatch.setattr(gui_module, 'run_precompute', blocking)
+    with BoundedSession(package) as session:
+        curated(session)
+        messages = Bunch(status_message='')
+        messages.get_view = lambda name: None
+        result = gui_module.precompute_full_correlograms(
+            _controller(package, session), messages, dialog_factory=factory
+        )
+    assert result is None
+    assert seen['visible_after_close'] and seen['closed_while_running']
+    assert 'cancelled' in messages.status_message
+    assert seen['dialog'].cancel_event.is_set()
+
+
+def test_edit_menu_precomputes_curated_units_for_the_view(qtbot, tmp_path, monkeypatch):
+    from phy.apps.large_recording.tests.test_adapter import make_controller
+
+    _, controller = make_controller(tmp_path)
+    gui = controller.create_gui(default_views=['SampledCorrelogramView'], do_prompt_save=False)
+    qtbot.addWidget(gui)
+    try:
+        supervisor = controller.supervisor
+        action = supervisor.actions.get('Precompute full correlograms')
+        assert action is not None
+        assert action in gui.menuBar().actions()[1].menu().actions()  # Edit menu.
+        supervisor.merge([0, 1])
+        supervisor.block()
+        merged = max(controller.bounded_session.membership_snapshot())
+        view = gui.get_view('SampledCorrelogramView')
+        results = []
+        precompute = gui_module.precompute_full_correlograms
+        monkeypatch.setattr(
+            gui_module,
+            'precompute_full_correlograms',
+            lambda *a, **k: results.append(precompute(*a, **k)),
+        )
+        action.trigger()
+        assert results and results[0]['units_total'] == 1
+        assert results[0]['pairs_computed'] >= 1
+        # Same grid and shared cache as the view's service: found at once.
+        cache = view.full_service.persistent_cache
+        with LiveSummaryEngine(controller.dir_path) as reader:
+            engine = CorrelogramEngine(reader)
+            engine.persistent_cache = cache
+            grid = CorrelogramGrid(reader.manifest['sample_rate'], view.bin_size, view.window_size)
+            expression = controller.bounded_session.membership_snapshot([merged])[merged]
+            key = engine.persistent_key(expression, expression, grid, False, True)[0]
+            assert cache.contains(key)
+        assert 'Full correlograms ready' in gui.status_message
+    finally:
+        gui.close()
+        controller.close()
