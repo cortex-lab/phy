@@ -89,7 +89,8 @@ class PatchVisual(BaseVisual):
 
         # Validate the data.
         color = _get_array(color, (n, 4), ScatterVisual.default_color, dtype=np.float32)
-        depth = _get_array(depth, (n, 1), 0)
+        # A full correlogram grid can have millions of co-planar vertices.
+        depth = np.broadcast_to(0.0, (n, 1)) if depth is None else _get_array(depth, (n, 1), 0)
         if data_bounds is not None:
             data_bounds = _get_data_bounds(data_bounds, pos)
             assert data_bounds.shape[0] == n
@@ -107,8 +108,11 @@ class PatchVisual(BaseVisual):
             pos_tr = self.transforms.apply(data.pos)
         else:
             pos_tr = data.pos
-        pos_tr = np.c_[pos_tr, data.depth]
-        self.program['a_position'] = pos_tr.astype(np.float32)
+        # Interleave directly at upload precision, avoiding a float64 copy.
+        vertices = np.empty((self.n_vertices, 3), dtype=np.float32)
+        vertices[:, :2] = pos_tr
+        vertices[:, 2:] = data.depth
+        self.program['a_position'] = vertices
         self.program['a_color'] = data.color.astype(np.float32)
         self.emit_visual_set_data()
         return data
