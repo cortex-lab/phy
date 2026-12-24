@@ -134,6 +134,9 @@ behavior they verify rather than listed separately.
 
 ### Fixed
 
+- Skip spikes with nonfinite waveform samples in the Waveform View and its
+  mean. Clear the previous traces when no usable waveforms remain (#1450).
+
 - Use the system font when a bundled font cannot load, and readable text for
   dock buttons whose icon glyph is unavailable.
 
