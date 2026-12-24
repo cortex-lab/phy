@@ -11,6 +11,46 @@ permissions:
   contents: read
 
 jobs:
+  kwik:
+    name: Legacy Kwik imports
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        version: "0.11.31"
+    - name: Install isolated legacy environment
+      run: |
+        uv venv --python 3.11 "$RUNNER_TEMP/phy-kwik"
+        "$RUNNER_TEMP/phy-kwik/bin/python" - <<'PYTHON'
+        import subprocess
+        import sys
+        import tomllib
+
+        with open('pyproject.toml', 'rb') as f:
+            dependencies = tomllib.load(f)['project']['optional-dependencies']['kwik']
+        # KlustaKwik2 needs these before its non-isolated build. Read the actual
+        # extra's constraints so relaxing them cannot silently bypass this check.
+        bootstrap = [d for d in dependencies if d.startswith(('numpy', 'setuptools', 'six'))]
+        subprocess.run([
+            'uv', 'pip', 'install', '--python', sys.executable,
+            'cython', 'wheel', *bootstrap,
+        ], check=True)
+        PYTHON
+        uv pip install --python "$RUNNER_TEMP/phy-kwik" --no-build-isolation '.[kwik]'
+    - name: Verify legacy imports and GUI dependency guard
+      run: |
+        "$RUNNER_TEMP/phy-kwik/bin/python" - <<'PYTHON'
+        import klusta
+        import klustakwik2
+        from klusta.kwik import KwikModel
+        from klusta.launch import cluster
+        from phy.apps.kwik.gui import _require_klusta
+
+        _require_klusta()
+        print('Legacy Kwik imports passed')
+        PYTHON
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:
