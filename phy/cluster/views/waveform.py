@@ -250,10 +250,22 @@ class WaveformView(ScalingMixin, ManualClusteringView):
 
     def _render_bunchs(self):
         """Render cached waveform bunches without reloading their providers."""
-        bunchs = self._displayed_bunchs
+        bunchs = [b for b in self._displayed_bunchs if b.data is not None and b.data.size]
         if not bunchs:
+            # Empty batches leave previous buffers intact. Clear the draw counts
+            # so toggling labels or waveform type cannot reveal stale traces.
+            for visual in (
+                self.waveform_visual,
+                self.waveform_agg_visual,
+                self.line_visual,
+                self.tick_visual,
+                self.text_visual,
+            ):
+                visual.n_vertices = 0
+            self.canvas.update()
             return
 
+        self.data_bounds = self.data_bounds or self._get_data_bounds(bunchs)
         self._current_visual.reset_batch()
         self.line_visual.reset_batch()
         self.tick_visual.reset_batch()
@@ -428,8 +440,6 @@ class WaveformView(ScalingMixin, ManualClusteringView):
         # Update the Boxed box positions as a function of the selected channels.
         if channel_ids:
             self.canvas.boxed.update_boxes(_get_box_pos(bunchs, channel_ids))
-
-        self.data_bounds = self.data_bounds or self._get_data_bounds(bunchs)
 
         self._update_highlight_colors()
         self._render_bunchs()

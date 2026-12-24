@@ -352,13 +352,20 @@ class WaveformMixin:
 
         # Load the waveforms, either from the raw data directly, or from the _phy_spikes* files.
         data = self.model.get_waveforms(spike_ids, channel_ids)
-        if data is not None:
+        if data is not None and data.size:
+            assert data.ndim == 3  # n_spikes, n_samples, n_channels
             data = data - np.median(data, axis=1)[:, np.newaxis, :]
-        assert data.ndim == 3  # n_spikes, n_samples, n_channels
-
-        # Filter the waveforms.
-        if data is not None:
             data = self.raw_data_filter.apply(data, axis=1)
+            # Keep each displayed spike and its channels together, including for previews.
+            finite = np.isfinite(data).all(axis=(1, 2))
+            if not finite.all():
+                logger.warning(
+                    'Skipping %d spikes with nonfinite waveform samples in cluster %s.',
+                    int((~finite).sum()),
+                    cluster_id,
+                )
+                data = data[finite]
+                spike_ids = np.asarray(spike_ids)[finite]
         return Bunch(
             data=data,
             # Keep the identity of individual waveform traces.  This is used
@@ -398,7 +405,7 @@ class WaveformMixin:
     def _get_mean_waveforms(self, cluster_id, current_filter=None):
         """Get the mean waveform of a cluster on its best channels."""
         b = self._get_waveforms(cluster_id)
-        if b.data is not None:
+        if b.data is not None and b.data.size:
             b.data = b.data.mean(axis=0)[np.newaxis, ...]
         # The mean is one trace synthesized from many spikes, so it has no
         # one-to-one spike identity.

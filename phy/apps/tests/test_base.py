@@ -631,6 +631,61 @@ def test_sparse_waveform_selection_filters_small_exported_pool(tempdir):
     controller.close()
 
 
+def test_waveforms_skip_nonfinite_spike_rows(tempdir):
+    controller = _mock_controller(tempdir, MyControllerW)
+    n_samples = 82
+    requested = []
+    produced = []
+
+    def get_waveforms(spike_ids, channel_ids):
+        spike_ids = np.asarray(spike_ids)
+        requested.append(spike_ids.copy())
+        rng = np.random.RandomState(0)
+        data = rng.normal(size=(len(spike_ids), n_samples, len(channel_ids)))
+        if len(spike_ids) > 1:
+            data[1, n_samples // 2, 0] = np.nan
+        produced.append(data)
+        return data
+
+    controller.model.get_waveforms = get_waveforms
+    bunch = controller._get_waveforms(0)
+    spike_ids = requested[-1]
+    assert len(spike_ids) >= 2
+    keep = np.ones(len(spike_ids), dtype=bool)
+    keep[1] = False
+    assert bunch.data.shape[0] == len(spike_ids) - 1
+    assert np.isfinite(bunch.data).all()
+    np.testing.assert_array_equal(np.asarray(bunch.spike_ids), spike_ids[keep])
+    # The provider output is not modified or imputed.
+    assert np.isnan(produced[-1][1]).any()
+    mean = controller._get_mean_waveforms(0)
+    np.testing.assert_allclose(mean.data, bunch.data.mean(axis=0, keepdims=True))
+    assert 'spike_ids' not in mean
+    controller.close()
+
+
+def test_mean_waveforms_handle_none_and_empty(tempdir):
+    controller = _mock_controller(tempdir, MyControllerW)
+
+    controller._get_waveforms = lambda cluster_id, *args, **kwargs: Bunch(
+        data=None, spike_ids=np.array([1, 2])
+    )
+    bunch = controller._get_mean_waveforms(0)
+    assert bunch.data is None
+    assert 'spike_ids' not in bunch
+
+    controller.model.get_waveforms = lambda ids, channels: np.full(
+        (len(ids), 82, len(channels)), np.nan
+    )
+    empty = controller._get_waveforms_with_n_spikes(1, 3)
+    assert empty.data.shape[0] == len(empty.spike_ids) == 0
+    controller._get_waveforms = lambda cluster_id: empty
+    bunch = controller._get_mean_waveforms(1)
+    assert bunch.data.shape[0] == 0
+    assert 'spike_ids' not in bunch
+    controller.close()
+
+
 def test_mean_waveforms_do_not_expose_individual_spike_ids(tempdir):
     controller = _mock_controller(tempdir, MyControllerW)
     bunch = controller._get_mean_waveforms(0)
