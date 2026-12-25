@@ -407,10 +407,20 @@ and shows the number of units complete and estimated time remaining. **Cancel**
 keeps completed results. You can still select new units and compute their
 correlograms online.
 
-The command uses the standalone builder's automatic resource settings.
-With indexed timestamps, workers can process independent groups of pairs.
-With only the source recording, one worker batches pairs to minimize repeated
-scans. Preparing timestamp rows beforehand helps when working across many edits.
+The command first checks which pairs are already available. On recordings
+with at least 100,000 spikes and the required source files, it verifies the
+source files and then counts all missing pairs in one chronological pass.
+Each worker process handles a different range and reads a short overlap to
+count pairs that cross its left boundary. The command uses the standalone
+builder’s automatic worker, memory and temporary disk budgets. It reduces
+the worker count if the histograms would exceed those budgets.
+
+During counting, progress tracks the recording rows processed. A pair is
+complete only after all ranges have contributed. Cancelling during counting
+discards temporary counts. Cancelling while saving keeps each complete pair
+already written to the cache. Running the command again skips those pairs.
+Small recordings and packages with only indexed timestamps use the existing
+batched computation when the required data are available.
 
 Both online and precomputed full results can be reused after reopening the
 same package. The disposable `.phy/correlogram-cache` stores checked counts

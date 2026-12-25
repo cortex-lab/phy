@@ -437,7 +437,11 @@ def main():
     config = receive(sys.stdin.buffer, 16 * 1024**2)
     receive_task = lambda: receive(sys.stdin.buffer, config['frame_bytes'])
     emit = lambda value: send(sys.stdout.buffer, value)
-    if config['phase'] == 'rp':
+    if config['phase'] == 'curated':
+        from _phy_preparation.curated_counter import count
+
+        count(config, emit)
+    elif config['phase'] == 'rp':
         _rp(config, receive_task, emit)
     else:
         _ccg(config, receive_task, emit)

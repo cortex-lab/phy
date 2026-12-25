@@ -2,7 +2,7 @@
 
 Qt-free: the GUI captures an immutable plan (memberships at the current state,
 saved or not, and each unit's correlogram partners), then workers resolve it
-through the same engine and cache keys as the online path. Products land in the
+using the same cache keys as the online path. Products land in the
 round's persistent correlogram cache, so later selections and later sessions
 reuse them while each unit's membership is unchanged. Online computation of
 units created afterwards is unaffected.
@@ -25,6 +25,8 @@ MAX_PAIRS = 100000
 POLICY = {'exclude_auto': False, 'exclude_cross': False, 'exclusion_ms': 0.3}
 # Generous on-disk bytes per product beside its count vectors (header, digest).
 ENTRY_OVERHEAD = 2048
+# Below one source batch, avoid process startup for small interactive jobs.
+_SWEEP_ROWS = 100000
 _RESULT_BYTES = 8 * 1024**2
 
 
@@ -215,6 +217,7 @@ def run_precompute(
     source_dir=None,
     workers=1,
     memory_bytes=512 * 1024**2,
+    temp_bytes=8 * 1024**3,
     cancel=None,
     status=None,
     lease=None,
@@ -223,14 +226,15 @@ def run_precompute(
     """Resolve the plan into ``cache``; returns the final status snapshot.
 
     Pairs already in the persistent cache or composable from prepared
-    histograms are never recomputed. The rest run in memory-bounded chunks on
-    up to ``workers`` threads, each with its own reader. Without an attached
-    timestamp store every chunk sweeps the original source, so a single worker
-    with the largest chunks minimizes recording reads. Cancellation keeps the
-    chunks already published; nothing partial is stored.
+    histograms are never recomputed. Large plans count all missing pairs in
+    one source sweep in bounded worker processes. Small recordings and packages
+    with only indexed timestamps retain the online fallback. Cancellation
+    preserves complete cache entries, never partial time ranges.
     """
     from phy.gui.tasks import heavy_io
 
+    from .correlogram_sweep import available as sweep_available
+    from .correlogram_sweep import sweep
     from .parent_history import TOKENS
     from .summary_store import SummaryStore, summary_store_reference
 
@@ -259,27 +263,6 @@ def run_precompute(
         pending = _missing(engine, plan, grid, memory_bytes, cancel, status, policy)
         entry_bytes = (grid.n_bins + grid.near_bins) * 8 + ENTRY_OVERHEAD
         cache.reserve(len(pending) * entry_bytes)
-        # A summary attachment can lack timestamps or an attribute needed
-        # by a split. Never multiply a whole-recording fallback across lanes.
-        indexed = False
-        if pending and summary_store_reference(package, allow_invalid=True) is not None:
-            try:
-                with SummaryStore(source) as store:
-                    available = {'amplitudes.npy'}
-                    if store.parent_tokens:
-                        available.add(TOKENS)
-                    indexed = store.timestamps and all(
-                        source._required(expr) <= available for expr in plan.expressions.values()
-                    )
-            except (OSError, ValueError, KeyError, TypeError):
-                indexed = False
-        parallel = (
-            min(workers, max(1, len(pending)), memory_bytes // (64 * 1024**2)) if indexed else 1
-        )
-        budget = (memory_bytes // parallel) // 3
-        chunks = _chunks(plan, pending, grid, budget)
-        if indexed:
-            chunks = _even(chunks, parallel)
         remaining = {anchor: set() for anchor in plan.anchors}
         for pair in pending:
             for unit in pair:
@@ -290,23 +273,66 @@ def run_precompute(
             status.fraction = 0.0 if pending else 1.0
             status.started = time.monotonic()
             status.stage = 'Computing'
-        if chunks:
-            _execute(
-                package,
-                source,
+        if (
+            pending
+            and source.manifest['num_spikes'] >= _SWEEP_ROWS
+            and sweep_available(source, plan, pending)
+        ):
+            sweep(
+                engine,
                 plan,
+                pending,
                 grid,
-                cache,
-                chunks,
-                remaining,
-                len(pending),
-                parallel,
-                memory_bytes // parallel,
-                source_dir,
+                policy,
+                workers,
+                memory_bytes,
+                temp_bytes,
                 cancel,
                 status,
-                policy,
+                remaining,
             )
+        elif pending:
+            # A summary attachment can lack timestamps or an attribute needed
+            # by a split. Never multiply a whole-recording fallback across lanes.
+            indexed = False
+            if summary_store_reference(package, allow_invalid=True) is not None:
+                try:
+                    with SummaryStore(source) as store:
+                        available = {'amplitudes.npy'}
+                        if store.parent_tokens:
+                            available.add(TOKENS)
+                        indexed = store.timestamps and all(
+                            source._required(expr) <= available
+                            for expr in plan.expressions.values()
+                        )
+                except (OSError, ValueError, KeyError, TypeError):
+                    indexed = False
+            parallel = (
+                min(workers, max(1, len(pending)), memory_bytes // (64 * 1024**2))
+                if indexed
+                else 1
+            )
+            budget = (memory_bytes // parallel) // 3
+            chunks = _chunks(plan, pending, grid, budget)
+            if indexed:
+                chunks = _even(chunks, parallel)
+            if chunks:
+                _execute(
+                    package,
+                    source,
+                    plan,
+                    grid,
+                    cache,
+                    chunks,
+                    remaining,
+                    len(pending),
+                    parallel,
+                    memory_bytes // parallel,
+                    source_dir,
+                    cancel,
+                    status,
+                    policy,
+                )
     with status.lock:
         status.fraction = 1.0
         status.stage = 'Done'

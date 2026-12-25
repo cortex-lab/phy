@@ -590,3 +590,209 @@ def test_mixed_custom_then_both_default_reuses_richer_counts(tmp_path, monkeypat
     for policy in (both, custom):
         assert run(package, plan, policy=policy)['pairs_reused'] == len(plan.pairs)
     assert not calls
+
+
+@pytest.mark.parametrize(
+    'policy',
+    [
+        {},
+        {'exclude_auto': True, 'exclude_cross': True},
+        {'exclude_auto': True, 'exclusion_ms': 0.1},
+        {'exclude_cross': True, 'exclusion_ms': 0.1},
+    ],
+)
+def test_process_sweep_matches_online_and_reopens(tmp_path, monkeypatch, policy):
+    from phy.apps.large_recording import correlogram_sweep as sweep
+    from phy.apps.large_recording.summary_store import build_summary_store
+
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        session.record_threshold_split(100, [103, 104], SPLIT)
+        session.record_merge([104, 101], 105)
+        plan = plan_precompute(session, ranking(session))
+    with LiveSummaryEngine(package) as reader:
+        expected = CorrelogramEngine(reader).resolve(
+            plan.expressions, pairs=plan.pairs, dedup=False, **policy
+        )
+    build_summary_store(package, tmp_path / 'indexed', timestamps=True)
+    monkeypatch.setattr(module, '_SWEEP_ROWS', 1)
+    monkeypatch.setattr(sweep, '_BATCH', 2)
+    workers = []
+    original = sweep._Worker
+
+    def track(config, cancel):
+        worker = original(config, cancel)
+        workers.append((config['start'], config['stop'], worker.process))
+        return worker
+
+    monkeypatch.setattr(sweep, '_Worker', track)
+    calls = demand_cells(monkeypatch)
+    result = run(package, plan, workers=4, policy=policy)
+    assert result['pairs_computed'] == len(plan.pairs)
+    assert result['units_ready'] == len(plan.anchors)
+    assert [(a, b) for a, b, _ in workers] == [(0, 3), (3, 6), (6, 9), (9, 12)]
+    assert len({p.pid for _, _, p in workers}) == 4
+    assert all(p.poll() is not None for _, _, p in workers)
+    with LiveSummaryEngine(package) as reader:
+        engine = CorrelogramEngine(reader)
+        engine.persistent_cache = PersistentEvidenceCache(package)
+        actual = engine.resolve(
+            plan.expressions, pairs=plan.pairs, dedup=False, prepared_only=True, **policy
+        )
+        for pair in plan.pairs:
+            assert actual[pair]['status'] == 'full'
+            np.testing.assert_array_equal(actual[pair]['counts'], expected[pair]['counts'])
+            assert actual[pair]['populations'] == expected[pair]['populations']
+            assert actual[pair]['firing_rate'] == expected[pair]['firing_rate']
+    assert run(package, plan, workers=4, policy=policy)['pairs_reused'] == len(plan.pairs)
+    assert len(workers) == 4 and not calls
+
+
+def test_process_sweep_inherited(tmp_path, monkeypatch):
+    from phy.apps.large_recording.tests.test_parent_history import (
+        first_round,
+        prepare_with_history,
+    )
+
+    _, full, _, _ = first_round(tmp_path)
+    package = prepare_with_history(full / 'params.py', tmp_path / 'second')
+    with BoundedSession(package) as s:
+        s.record_restore_parents(103, [104, 105])
+        s.record_restore_parents(104, [106, 107])
+        plan = plan_precompute(s, ranking(s))
+    with LiveSummaryEngine(package) as reader:
+        expected = CorrelogramEngine(reader).resolve(
+            plan.expressions, pairs=plan.pairs, dedup=False
+        )
+    monkeypatch.setattr(module, '_SWEEP_ROWS', 1)
+    run(package, plan, workers=2)
+    actual = resolve_cached(package, plan)
+    for pair in plan.pairs:
+        np.testing.assert_array_equal(actual[pair]['counts'], expected[pair]['counts'])
+
+
+def test_process_sweep_cancel_resume_and_budget(tmp_path, monkeypatch):
+    from phy.apps.large_recording import correlogram_sweep as sweep
+
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        plan = plan_precompute(session, ranking(session))
+    monkeypatch.setattr(module, '_SWEEP_ROWS', 1)
+    with pytest.raises(ValueError, match='temporary disk'):
+        run(package, plan, temp_bytes=1)
+    status = PrecomputeStatus()
+    with pytest.raises(CancelledError):
+        run(package, plan, status=status, workers=2, cancel=lambda: status.fraction > 0.1)
+    assert not files(package)
+    assert not list((package / '.phy').glob('.curated-*'))
+    status = PrecomputeStatus()
+    with pytest.raises(CancelledError):
+        run(package, plan, status=status, workers=2, cancel=lambda: status.pairs_computed >= 2)
+    assert len(files(package)) == 2
+    result = run(package, plan, workers=2)
+    assert result['pairs_reused'] == 2
+    assert result['pairs_computed'] == len(plan.pairs) - 2
+    assert result['units_ready'] == len(plan.anchors)
+    assert not list((package / '.phy').glob('.curated-*'))
+
+
+def test_curated_labels_sparse_and_nonfinite():
+    from phy.apps.large_recording.curated_labels import CuratedLabels
+
+    raw = {'kind': 'source', 'unit': 2**40}
+    predicate = dict(SPLIT)
+
+    def split(selected):
+        return {'kind': 'split', 'parent': raw, 'selected': selected, 'predicate': predicate}
+
+    batch = {
+        'spike_times.npy': np.arange(5),
+        'spike_clusters.npy': np.array([2**40, 1, 2**40, 2**40, 2**40 - 1]),
+        'amplitudes.npy': np.array([np.nan, np.nan, -1, 0, 3]),
+    }
+    labels = CuratedLabels([split(True), split(False), {'kind': 'source', 'unit': 1}])
+    np.testing.assert_array_equal(labels(batch), [1, 2, 1, 0, -1])
+    with pytest.raises(ValueError, match='distinct'):
+        CuratedLabels([raw, split(True)])(batch)
+    predicate['nonfinite'] = 'reject'
+    with pytest.raises(ValueError, match='Nonfinite'):
+        CuratedLabels([split(True)])(batch)
+
+
+def test_process_sweep_offline_split_attribute_uses_index(tmp_path, monkeypatch):
+    from phy.apps.large_recording.summary_store import build_summary_store
+
+    source, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        plan = plan_precompute(session, ranking(session))
+    build_summary_store(package, tmp_path / 'indexed', timestamps=True)
+    monkeypatch.setattr(module, '_SWEEP_ROWS', 1)
+    (source / 'amplitudes.npy').rename(source / 'offline.npy')
+    assert run(package, plan, workers=2)['pairs_computed'] == len(plan.pairs)
+
+
+def test_process_sweep_corrupt_source_rejected(tmp_path, monkeypatch):
+    from phy.apps.large_recording.summary_store import build_summary_store
+
+    source, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        plan = plan_precompute(session, ranking(session))
+    build_summary_store(package, tmp_path / 'indexed', timestamps=True)
+    monkeypatch.setattr(module, '_SWEEP_ROWS', 1)
+    np.save(source / 'amplitudes.npy', np.zeros(12))
+    with pytest.raises(ValueError, match='hash mismatch'):
+        run(package, plan, workers=2)
+    assert not files(package)
+
+
+def test_process_sweep_rejects_bad_receipt(tmp_path, monkeypatch):
+    from phy.apps.large_recording import correlogram_sweep as sweep
+
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        plan = plan_precompute(session, ranking(session))
+    monkeypatch.setattr(module, '_SWEEP_ROWS', 1)
+    monkeypatch.setattr(sweep, 'digest_file', lambda *args: 'bad digest')
+    with pytest.raises(ValueError, match='worker histogram'):
+        run(package, plan, workers=2)
+    assert not files(package)
+    assert not list((package / '.phy').glob('.curated-*'))
+
+
+def test_process_sweep_ties_and_inclusive_left_boundary(tmp_path, monkeypatch):
+    from phy.apps.large_recording import correlogram_sweep as sweep
+
+    _, package = make_package(tmp_path)
+    with BoundedSession(package) as session:
+        curated(session)
+        plan = plan_precompute(session, ranking(session))
+    # At 30 kHz a 0.4 ms window has a six-sample half-width. A process
+    # boundary splits the tie at tick 1 and another starts at tick 10.
+    grid = CorrelogramGrid(30000, 0.0001, 0.0004)
+    monkeypatch.setattr(module, '_SWEEP_ROWS', 1)
+    monkeypatch.setattr(sweep, '_BATCH', 1)
+    cache = PersistentEvidenceCache(package)
+    run_precompute(
+        package,
+        plan,
+        cache,
+        bin_size=grid.bin_size,
+        window_size=grid.window_size,
+        lease=nullcontext,
+        workers=6,
+    )
+    with LiveSummaryEngine(package) as reader:
+        engine = CorrelogramEngine(reader)
+        expected = engine.resolve(plan.expressions, grid, pairs=plan.pairs, dedup=False)
+        fresh = CorrelogramEngine(reader)
+        fresh.persistent_cache = cache
+        actual = fresh.resolve(
+            plan.expressions, grid, pairs=plan.pairs, dedup=False, prepared_only=True
+        )
+        for pair in plan.pairs:
+            np.testing.assert_array_equal(actual[pair]['counts'], expected[pair]['counts'])

@@ -99,6 +99,8 @@ class PrecomputeDialog(QDialog):
             lines.append('Cancelling… computed correlograms are kept.')
         elif stage is not None:
             lines.append(stage)
+        elif s['stage'].startswith('Counting in') or s['stage'] == 'Saving correlograms':
+            lines.append(f'{s["stage"]} · {s["fraction"]:.0%} · {format_time_left(s["eta"])}')
         elif s['stage'] == 'Computing':
             lines.append(
                 f'{s["units_done"]:,} / {s["units_total"]:,} units done · '
@@ -171,8 +173,8 @@ def precompute_full_correlograms(controller, gui=None, *, dialog_factory=Precomp
     """Compute and keep full correlograms of this round's curated units at once.
 
     Uses the correlogram view's grid and its service's persistent cache (so the
-    results appear immediately when selected), and the automatic workers and
-    memory budget of ``phy build-correlogram-summaries``.
+    results appear immediately when selected), and the automatic worker,
+    memory and temporary disk budgets of ``phy build-correlogram-summaries``.
     """
     from .automatic_preparation import for_package
     from .correlogram_session_cache import PersistentEvidenceCache
@@ -223,6 +225,7 @@ def precompute_full_correlograms(controller, gui=None, *, dialog_factory=Precomp
                 },
                 workers=settings['workers'],
                 memory_bytes=settings['memory_bytes'],
+                temp_bytes=settings['temp_bytes'],
                 cancel=cancel.is_set,
                 status=status,
             )
@@ -235,7 +238,7 @@ def precompute_full_correlograms(controller, gui=None, *, dialog_factory=Precomp
             'units fully available.',
         )
         return None
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RuntimeError, OverflowError) as error:
         _message(gui, f'Correlogram precompute failed: {error}')
         return None
     finally:
