@@ -116,6 +116,52 @@ def test_waveform_view(qtbot, tempdir, gui):
     _stop_and_close(qtbot, v)
 
 
+def test_waveform_view_hides_stale_visuals_on_empty_selection(qtbot, gui):
+    n_spikes, n_channels, n_samples = 3, 2, 10
+    state = {'empty': True}
+
+    def get_waveforms(cluster_id):
+        data = artificial_waveforms(n_spikes, n_samples, n_channels)
+        spike_ids = np.array([10, 11, 12])
+        if state['empty']:
+            data, spike_ids = data[:0], spike_ids[:0]
+        return Bunch(
+            data=data,
+            spike_ids=spike_ids,
+            channel_ids=np.arange(n_channels),
+            channel_positions=staggered_positions(n_channels),
+        )
+
+    v = WaveformView(
+        waveforms={'waveforms': get_waveforms, 'mean_waveforms': get_waveforms},
+        sample_rate=10000.0,
+    )
+    with qtbot.waitExposed(v.canvas):
+        v.show()
+    v.attach(gui)
+
+    visuals = (
+        v.waveform_visual,
+        v.waveform_agg_visual,
+        v.line_visual,
+        v.tick_visual,
+        v.text_visual,
+    )
+    v.on_select(cluster_ids=[0])
+    assert v.data_bounds is None
+    for cluster_id in (1, 2, 3):
+        state['empty'] = cluster_id == 2
+        v.on_select(cluster_ids=[cluster_id])
+        if state['empty']:
+            assert all(visual.n_vertices == 0 for visual in visuals)
+        else:
+            assert np.isfinite(v.data_bounds).all()
+            assert v._current_visual.n_vertices > 0
+            assert v.line_visual.n_vertices > 0
+
+    _stop_and_close(qtbot, v)
+
+
 def test_waveform_view_highlights_displayed_spike_ids_without_reloading(qtbot, gui):
     n_spikes, n_channels, n_samples = 3, 2, 10
     calls = []
