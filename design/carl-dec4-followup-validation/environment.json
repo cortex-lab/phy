@@ -1,0 +1,12 @@
+{
+  "python": "3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]",
+  "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.39",
+  "numpy": "2.4.3",
+  "phylib": "2.7.1",
+  "phylib_path": "/home/cyrille/GIT/IBL/phy/.venv/lib/python3.12/site-packages/phylib/__init__.py",
+  "uv": "uv 0.12.0 (x86_64-unknown-linux-gnu)",
+  "cpu": "Intel(R) Core(TM) i9-14900K",
+  "logical_cpus": 32,
+  "runtime_commit": "3a467f8797e990e5a867609db4ce9d764f7af4f0",
+  "native_scope": "Xvfb/XCB, LIBGL_ALWAYS_SOFTWARE=1; not physical display latency"
+}

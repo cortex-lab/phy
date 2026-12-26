@@ -1,0 +1,67 @@
+{
+  "scope": "Full-unit raw positive-lag ACG baseline on existing v2 timestamp rows using existing int64 NumPy shift kernel; not proposed new-grid/dedup/full-CCG implementation. Original source access explicitly forbidden. Unit hashes verified by consuming all batches before counting. Uncontrolled page cache; not cold-disk measurement.",
+  "source_revision": "e670a9a701fd881255e66f12d1572a3d4251a12b",
+  "package": "/tmp/phy-carl-rp-real-pkysoday/bounded",
+  "store": "/tmp/phy-carl-rp-real-pkysoday/store",
+  "python": "3.12.3",
+  "source_open_forbidden": true,
+  "grid": "legacy .25ms floors to7 ticks at30kHz, positive201bins",
+  "runs": [
+    {
+      "unit": 682,
+      "spikes": 5906,
+      "repeat": 0,
+      "verified_timestamp_read_seconds": 0.0005407979479059577,
+      "integer_legacy_grid_kernel_seconds": 0.00017045496497303247,
+      "timestamp_bytes": 53154,
+      "result_sha256": "da001daf113e6e21de9d22a8e334353d4ece561b03fea6ab7ea2d0a555b9808d"
+    },
+    {
+      "unit": 682,
+      "spikes": 5906,
+      "repeat": 1,
+      "verified_timestamp_read_seconds": 0.00017288397066295147,
+      "integer_legacy_grid_kernel_seconds": 0.00010020006448030472,
+      "timestamp_bytes": 53154,
+      "result_sha256": "da001daf113e6e21de9d22a8e334353d4ece561b03fea6ab7ea2d0a555b9808d"
+    },
+    {
+      "unit": 691,
+      "spikes": 183645,
+      "repeat": 0,
+      "verified_timestamp_read_seconds": 0.005588646978139877,
+      "integer_legacy_grid_kernel_seconds": 0.004073393065482378,
+      "timestamp_bytes": 1652805,
+      "result_sha256": "3cf845d6d2d2364f7e3814264ace90dbad2854fb4ce3374f9496c9d53b9a7a0c"
+    },
+    {
+      "unit": 691,
+      "spikes": 183645,
+      "repeat": 1,
+      "verified_timestamp_read_seconds": 0.003821320948190987,
+      "integer_legacy_grid_kernel_seconds": 0.002986947074532509,
+      "timestamp_bytes": 1652805,
+      "result_sha256": "3cf845d6d2d2364f7e3814264ace90dbad2854fb4ce3374f9496c9d53b9a7a0c"
+    },
+    {
+      "unit": 550,
+      "spikes": 6049498,
+      "repeat": 0,
+      "verified_timestamp_read_seconds": 0.16880305297672749,
+      "integer_legacy_grid_kernel_seconds": 0.609902760013938,
+      "timestamp_bytes": 54445482,
+      "result_sha256": "9b6e774bd300a6ed13497d8efbbe87bfcad705cc82476fd895b42dd4cfe38659"
+    },
+    {
+      "unit": 550,
+      "spikes": 6049498,
+      "repeat": 1,
+      "verified_timestamp_read_seconds": 0.11575568502303213,
+      "integer_legacy_grid_kernel_seconds": 0.5940040169516578,
+      "timestamp_bytes": 54445482,
+      "result_sha256": "9b6e774bd300a6ed13497d8efbbe87bfcad705cc82476fd895b42dd4cfe38659"
+    }
+  ],
+  "store_stats_unchanged": true,
+  "peak_rss_bytes": 700796928
+}

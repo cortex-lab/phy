@@ -1,0 +1,116 @@
+{
+  "dataset": "/tmp/phy-carl-dec1-benchmark-20m/source",
+  "units": 705,
+  "spikes": 20000000,
+  "initial_peak_rss_bytes": 1334448128,
+  "runs": [
+    {
+      "mode": "baseline",
+      "seeds": [
+        0
+      ],
+      "seconds": 0.24728766595944762,
+      "scans": 706,
+      "cache_bytes": 0,
+      "peak_rss_bytes": 1334448128,
+      "rows": 99,
+      "sha256": "b1c8aa2a5eec6a1018a0dbc2eb2a1917070e3ef8f368e840283cee47c173af44"
+    },
+    {
+      "mode": "cold",
+      "seeds": [
+        0
+      ],
+      "seconds": 0.2009234440047294,
+      "scans": 705,
+      "cache_bytes": 5640,
+      "peak_rss_bytes": 1334448128,
+      "rows": 99,
+      "sha256": "b1c8aa2a5eec6a1018a0dbc2eb2a1917070e3ef8f368e840283cee47c173af44"
+    },
+    {
+      "mode": "warm",
+      "seeds": [
+        0
+      ],
+      "seconds": 0.00048158096615225077,
+      "scans": 0,
+      "cache_bytes": 5640,
+      "peak_rss_bytes": 1334448128,
+      "rows": 99,
+      "sha256": "b1c8aa2a5eec6a1018a0dbc2eb2a1917070e3ef8f368e840283cee47c173af44"
+    },
+    {
+      "mode": "baseline",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "seconds": 3.72733133204747,
+      "scans": 10452,
+      "cache_bytes": 0,
+      "peak_rss_bytes": 1334448128,
+      "rows": 97,
+      "sha256": "1010b57b31fc3e48cbe20738d367030fe7602d044346953d93420e6583bca2af"
+    },
+    {
+      "mode": "cold",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "seconds": 0.20208098995499313,
+      "scans": 705,
+      "cache_bytes": 5640,
+      "peak_rss_bytes": 1334448128,
+      "rows": 97,
+      "sha256": "1010b57b31fc3e48cbe20738d367030fe7602d044346953d93420e6583bca2af"
+    },
+    {
+      "mode": "warm",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "seconds": 0.0018286800477653742,
+      "scans": 0,
+      "cache_bytes": 5640,
+      "peak_rss_bytes": 1334448128,
+      "rows": 97,
+      "sha256": "1010b57b31fc3e48cbe20738d367030fe7602d044346953d93420e6583bca2af"
+    }
+  ]
+}

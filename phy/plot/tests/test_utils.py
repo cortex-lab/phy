@@ -54,3 +54,13 @@ def test_in_polygon():
     )[0]
     idx = np.nonzero(_in_polygon(points, polygon))[0]
     ae(idx, idx_expected)
+
+
+def test_grid_indices_share_storage_until_upload():
+    from phylib.utils import Bunch
+
+    batch = BatchAccumulator()
+    for pair in [(1, 2), (3, 4)]:
+        batch.add(Bunch(), n_items=1, n_vertices=42, box_index=pair)
+    assert batch.items['box_index'][0].strides[0] == 0
+    np.testing.assert_array_equal(batch.box_index, np.repeat([[1, 2], [3, 4]], 42, axis=0))

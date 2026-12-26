@@ -1,0 +1,14 @@
+{
+  "kind": "metadata-only 9B geometry with actual five-round 1055-unit migration catalog; no spike scan or payload authentication",
+  "rows": 8963543371,
+  "units": 1055,
+  "checkpoint_rows": 2097152,
+  "history_catalog_sha256": "5e2d3c3c6a39a72e3f0456befab9553e8aebedf8049bc8737edc578fd1ab2d09",
+  "wire_bytes": 3095422,
+  "retained_bytes": 7808901,
+  "replay_cursor_bytes": 51855360,
+  "replay_minimum_scratch_bytes": 540160,
+  "limit_bytes": 67108864,
+  "decode_admitted": true,
+  "replay_fixed_admitted": true
+}

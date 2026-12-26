@@ -1,0 +1,30 @@
+{
+  "test_revision": "5b25b6838d09e2c1c5ec84e1301d8da82449e79f",
+  "production_changed": false,
+  "production_tracked_tree_sha256": "e61ffad6b89b93e281aeaffdf2baca941f688d9ca865c8bcd54a0fd9cb858ce9",
+  "root_cause": "Synthetic QTest click left keyboard focus on GUIWindow while canvas.isActive was already true. Native shortcut fallback correctly refused a key without canvas keyboard focus.",
+  "fix": "Native test requests activation and waits for QApplication.focusWindow() == canvas. Scope assertions test each typed key separately, including custom X, so two accidental toggles cannot cancel out.",
+  "offscreen_passed": 18,
+  "native_combined_passed": 18,
+  "native_reversed_order_passed": 2,
+  "real_x11_click_passed": 2,
+  "real_input_evidence": [
+    "test_shortcuts_are_dock_scoped_and_independent[68]: real XTest click established native canvas focus without requestActivate",
+    "test_shortcuts_are_dock_scoped_and_independent[88]: real XTest click established native canvas focus without requestActivate"
+  ],
+  "real_input_scope": "XTest sends actual server-side mouse clicks on the owned :1 Xvfb display. Probe waits for native canvas keyboard focus before the test calls requestActivate; both D and X cases pass.",
+  "logs": {
+    "phy-dec2-shortcut-style-final.log": "d23690ae42bf31a369d53702bac26f1fc0cf4c54df6609b17a9e95b03551a3c7",
+    "phy-dec2-shortcut-offscreen-final.log": "1a862494c11f813b65d2b1ac0192060abeabd23834b86c0591b87c4c3fbde443",
+    "phy-dec2-shortcut-native-final.log": "18f71c075a421ead4873cf0a11ff752409cc9db44ff99cc67e4401f53eb88e75",
+    "phy-dec2-shortcut-reversed-final.log": "ea31942a6db0634ac905cfd5ffd1598d4be691e9d6d68fddb86fc035a77f6733",
+    "phy-dec2-real-click.log": "9cd65c5d5099472e7c4b20f2da5cb0f0bdf58498a293ec49acc3e537d20b8c95"
+  },
+  "pre_fix_event_trace_sha256": "c83cf40582aa4ed010b09ae9049ffed10c9882615267e985a705b3397aa6f3ae",
+  "pre_fix_probe_sha256": "98c0c10708b70f2bb385b1d30b90dc4f116b8ae7270d9b269fa23efd5528f734",
+  "focus_helper_used_sha256": "0fc0b9cd8e1e8b5cde040e406be94feb4070bf5b29fc851cb18e9f0208ecc56d",
+  "real_click_helper_used_sha256": "6b65dc9a4fe7bf10f62e272f810df57d11dd34610e466bf2517bfa1a2cb92b22",
+  "gate_scope": "Test-only follow-up: lint, format check and focused tests. Historical 2193/30 full gate remains pinned to 0cdf5f77; no full-suite rerun is claimed for this test revision. Application production tree is byte-identical.",
+  "retained_real_click_helper_sha256": "77f37fd261a42644764bf99177a3e158f5e8a4409363fbfc4e2f052bfd81e730",
+  "retained_helper_note": "Retained helper is formatting-normalized; real_click_helper_used_sha256 identifies the exact temporary probe used."
+}

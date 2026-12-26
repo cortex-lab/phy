@@ -1,0 +1,14 @@
+[
+  {
+    "units": 16,
+    "different_rgba_bytes": 0,
+    "before_sha256": "c3226e0c2d4a49b9b80754bff42cb492cf8df48ee70eb173772ac87eb7841ea3",
+    "after_sha256": "c3226e0c2d4a49b9b80754bff42cb492cf8df48ee70eb173772ac87eb7841ea3"
+  },
+  {
+    "units": 32,
+    "different_rgba_bytes": 0,
+    "before_sha256": "14208de7ce9452bdee7ceaf0fab2846d2ebb7e5617e17ea58766fdd17ab6a92c",
+    "after_sha256": "14208de7ce9452bdee7ceaf0fab2846d2ebb7e5617e17ea58766fdd17ab6a92c"
+  }
+]

@@ -1,0 +1,35 @@
+{
+  "source_commit": "52212ceabae43e7ae4b46d46ccf4af66777cde64",
+  "focused_regressions": "116 passed, 1 skipped",
+  "core_gate": "762 passed, 14 skipped",
+  "application_gate": "1400 passed, 16 skipped; normal exit",
+  "doc_check": "passed; xcb API generation and temporary mkdocs site",
+  "native_package_build": "source distribution and native wheel passed",
+  "compiler_free": {
+    "wheel_sha256": "24b9744b464b7467b337646f3dbfb7b02ef08c29ccb7d8f73086dec57dfc6d31",
+    "wheel": "phy-2.2.0.dev0-cp312-cp312-linux_x86_64.whl",
+    "native_libraries": [],
+    "package_origin": "extracted compiler-free wheel; repository test support helpers supplied separately because wheel omits tests",
+    "python": "3.12.3",
+    "result": "69 passed, 48 skipped",
+    "compiler": "deliberately nonexistent; optional extension unavailable"
+  },
+  "native_binary_sha256": "1e1cc484f683fca38fe5286aa1f5522c69bf22ea34347ccc9d69afed71e370af",
+  "full_gate": {
+    "command": "QT_QPA_PLATFORM=offscreen QT_OPENGL=software LIBGL_ALWAYS_SOFTWARE=1 QTWEBENGINE_DISABLE_SANDBOX=1 make test-full UV_RUN='uv run --no-sync'",
+    "exit_code": 0,
+    "passed": 2162,
+    "skipped": 30,
+    "core_seconds": 151.84,
+    "application_seconds": 887.46,
+    "includes": [
+      "lint",
+      "format-check",
+      "core tests",
+      "application tests",
+      "coverage report"
+    ],
+    "log_sha256": "4e439ff57a1fe1cf15f7da20f7289297145adeaffac678490ad7941b380b5235"
+  },
+  "source_state": "Exact numerical source 52212ceabae43e7ae4b46d46ccf4af66777cde64; later handoff commit changes design reports only"
+}

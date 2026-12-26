@@ -1,0 +1,42 @@
+{
+  "runtime_commit": "c97445bc78fabab7a7d20a91bfee1e9a8132c705",
+  "production_source_and_native_unchanged": true,
+  "all_original_pins_except_listed_tests_match": true,
+  "test_changes": {
+    "phy/apps/large_recording/tests/test_correlogram_populations.py": {
+      "full_gate_sha256": "fce807687b93ab50e2d2f6f38ab47817e90f657917392f1fddcd66e606ead251",
+      "followup_sha256": "9a69f667a1f77558c0897a54167d6574c0de7c6d7737567288a7e4d9460dec09"
+    },
+    "phy/apps/large_recording/tests/test_history_memory.py": {
+      "full_gate_sha256": "98142991def648beb25a07fa856c08f8dfb5365be5f253f29c43a5a3db00940b",
+      "followup_sha256": "aaebf0aff14c258b3ab8887eda89e4c9fe19259a2e92233d9a8ffc546628e42a"
+    },
+    "phy/apps/large_recording/tests/test_prepare.py": {
+      "full_gate_sha256": "ca8b15cd170452c6c03b9336710d3dd2665ce99e23f3205008f7abc22af5f5a8",
+      "followup_sha256": "523721233c18bd6b5a1e7e65ae3d186c70fde05cb23797ddd82f68911f3a922e"
+    }
+  },
+  "scanner_case_data_and_assertions_unchanged": true,
+  "first_windows_failure": "https://github.com/cortex-lab/phy/actions/runs/47341865161/job/145071504540",
+  "diagnosis": [
+    "pytest_current_test_environment_value_exceeded_windows_limit",
+    "open_source_handles_prevented_directory_rename",
+    "same_size_write_retained_coarse_timestamp",
+    "native_text_crlf_exceeded_lf_fixture_size_expectation"
+  ],
+  "focused_validation": {
+    "passed": 67,
+    "exit_code": 0,
+    "log": "/tmp/phy-dec4-portability-followup.log",
+    "files": [
+      "phy/apps/large_recording/tests/test_correlogram_populations.py",
+      "phy/apps/large_recording/tests/test_history_memory.py",
+      "phy/apps/large_recording/tests/test_prepare.py"
+    ]
+  },
+  "style": {
+    "lint": 0,
+    "format_check": 0,
+    "log": "/tmp/phy-dec4-portability-style.log"
+  }
+}

@@ -200,11 +200,15 @@ class WaveformView(ScalingMixin, ManualClusteringView):
         if self.waveforms_type not in self.waveforms:
             return
         bunchs = [self.waveforms_types.get()(cluster_id) for cluster_id in self.cluster_ids]
+        return self._layout_bunchs(bunchs, self.cluster_ids)
+
+    def _layout_bunchs(self, bunchs, cluster_ids):
+        """Assign display offsets and colors to provider bunches, in selection order."""
         clu_offsets = _get_clu_offsets(bunchs)
         n_clu = max(clu_offsets) + 1
         # Offset depending on the overlap.
         for i, (bunch, offset) in enumerate(zip(bunchs, clu_offsets)):
-            color_index = self.cluster_color_index(self.cluster_ids[i], i)
+            color_index = self.cluster_color_index(cluster_ids[i], i)
             bunch.index = i
             bunch.offset = offset
             bunch.n_clu = n_clu
@@ -277,6 +281,11 @@ class WaveformView(ScalingMixin, ManualClusteringView):
 
         self._plot_labels(self.channel_ids, len(self.cluster_ids), self._channel_labels)
 
+        # Restore the layers a cleared frame hid (no-op for an ordinary redraw).
+        self.line_visual.show()
+        self.tick_visual.show()
+        if self.do_show_labels:
+            self.text_visual.show()
         # Only show the current waveform visual.
         if self._current_visual == self.waveform_visual:
             self.waveform_visual.show()
@@ -413,7 +422,10 @@ class WaveformView(ScalingMixin, ManualClusteringView):
         """Update the view with the current cluster selection."""
         if not self.cluster_ids:
             return
-        bunchs = self.get_clusters_data()
+        self._plot_bunchs(self.get_clusters_data())
+
+    def _plot_bunchs(self, bunchs):
+        """Display bunches already laid out by ``_layout_bunchs`` (GUI thread)."""
         if not bunchs:
             return
         self._displayed_bunchs = bunchs
@@ -449,6 +461,26 @@ class WaveformView(ScalingMixin, ManualClusteringView):
         self._highlighted_spike_ids = np.array([], dtype=np.int64)
         self._displayed_bunchs = ()
         super().on_select(cluster_ids=cluster_ids, **kwargs)
+
+    def clear_frame(self):
+        """Hide every visual layer and forget the displayed channel mapping.
+
+        Used while a frame for a new request is pending, or after it failed: the
+        previous traces, axes, channel labels, and box-to-channel mapping must
+        neither stay visible nor accept channel clicks. The next successful
+        `_plot_bunchs()` restores all layers.
+        """
+        self._displayed_bunchs = ()
+        self.channel_ids = None
+        for visual in (
+            self.waveform_visual,
+            self.waveform_agg_visual,
+            self.line_visual,
+            self.tick_visual,
+            self.text_visual,
+        ):
+            visual.hide()
+        self.canvas.update()
 
     def attach(self, gui):
         """Attach the view to the GUI."""
@@ -561,7 +593,13 @@ class WaveformView(ScalingMixin, ManualClusteringView):
     def toggle_show_labels(self, checked):
         """Whether to show the channel ids or not."""
         self.do_show_labels = checked
-        self.text_visual.show() if checked else self.text_visual.hide()
+        # Labels are not drawn while hidden: draw the displayed channels' labels
+        # now. A cleared frame has no channel mapping: never reveal old labels.
+        if checked and self.channel_ids:
+            self._plot_labels(self.channel_ids, len(self.cluster_ids), self._channel_labels)
+            self.text_visual.show()
+        else:
+            self.text_visual.hide()
         self.canvas.update()
 
     def on_mouse_click(self, e):
@@ -569,10 +607,16 @@ class WaveformView(ScalingMixin, ManualClusteringView):
         b = e.button
         nums = tuple(f'{i}' for i in range(10))
         if 'Control' in e.modifiers or e.key in nums:
+            channel_ids = self.channel_ids
+            if not channel_ids:
+                # No displayed frame (pending or failed load): nothing to select.
+                return
             key = int(e.key) if e.key in nums else None
             # Get mouse position in NDC.
             channel_idx, _ = self.canvas.boxed.box_map(e.pos)
-            channel_id = self.channel_ids[channel_idx]
+            if not 0 <= channel_idx < len(channel_ids):
+                return
+            channel_id = channel_ids[channel_idx]
             logger.debug('Click on channel_id %d with key %s and button %s.', channel_id, key, b)
             emit('select_channel', self, channel_id=channel_id, key=key, button=b)
 

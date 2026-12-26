@@ -1,0 +1,38 @@
+{
+  "scope": "Test readiness only; runtime, native module, other test and benchmark pins remain equal to the accepted full gate. Original test body/assertions are AST-identical after removing the new focus/waitSignal preconditions and corresponding Qt imports.",
+  "original_head": "3612eeba587a17cd182f21d4c5753f1cad21661e",
+  "allowed_changed_files": {
+    "phy/apps/large_recording/tests/test_graphical_split.py": {
+      "before_sha256": "421f33783b2da55e442f1e3b8448bc6d2a28f21ab777591dcc6753a65959878f",
+      "after_sha256": "7a3b16940432425dfccdd75bc2cd6081b6acc120a2fc8911b2a134c94780f0ff"
+    }
+  },
+  "original_semantic_test_body_preserved": true,
+  "checks": {
+    "offscreen": {
+      "passed": 9,
+      "log": "/tmp/phy-followup-graphical-focus-offscreen.log"
+    },
+    "native_xcb": {
+      "passed": 9,
+      "log": "/tmp/phy-followup-graphical-focus-native.log"
+    },
+    "lint_format": {
+      "passed": true,
+      "log": "/tmp/phy-followup-focus-style.log"
+    }
+  },
+  "initial_ci_failures": [
+    {
+      "platform": "macos-latest",
+      "python": "3.11",
+      "job": "https://github.com/cortex-lab/phy/actions/runs/47449795268/job/145448369709"
+    },
+    {
+      "platform": "macos-latest",
+      "python": "3.12",
+      "job": "https://github.com/cortex-lab/phy/actions/runs/47449795268/job/145448369613"
+    }
+  ],
+  "reason": "Preview/action eligibility passed but no split action was delivered by K. Synthetic drag did not establish top-level activation. Focus readiness and a triggered-signal assertion now distinguish event delivery from semantic failures."
+}

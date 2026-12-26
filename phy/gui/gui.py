@@ -569,6 +569,8 @@ class GUI(QMainWindow):
     ------
 
     close(gui)
+    close_accepted(gui)  # Capture state after all vetoes, before state.save().
+    closed(gui)  # Emitted only after closure is accepted.
     show(gui)
     close_view(view, gui)
 
@@ -752,9 +754,12 @@ class GUI(QMainWindow):
         if False in res:  # pragma: no cover
             e.ignore()
             return
+        # State capture and teardown must not run until every close veto has
+        # been considered. Capture state before its on-disk save below.
+        self._cancel_dock_state()
+        emit('close_accepted', self)
         super().closeEvent(e)
         self._closed = True
-
         # Save the state to disk when closing the GUI.
         logger.debug('Save the geometry state.')
         try:
@@ -1011,9 +1016,80 @@ class GUI(QMainWindow):
         This function can be called in `on_show()`.
 
         """
+        self._cancel_dock_state()
         if not gs:
             return
         if gs.get('geometry', None):
             self.restoreGeometry(gs['geometry'])
         if gs.get('state', None):
             self.restoreState(gs['state'])
+            if self.isMaximized() or self.isFullScreen():
+                self._settle_dock_state(gs['state'])
+
+    # A maximized window reaches its final size only after the window manager has mapped it, i.e.
+    # after on_show: dock sizes restored before then are stretched by that growth. The saved dock
+    # state is applied again once the window's size settles (each resize restarts a short timer),
+    # for a short while after showing.
+    _DOCK_SETTLE_MS = 2000
+    _DOCK_QUIET_MS = 150
+
+    def _cancel_dock_state(self):
+        for name in ('_dock_quiet_timer', '_dock_deadline_timer'):
+            timer = getattr(self, name, None)
+            if timer is not None:
+                timer.stop()
+                timer.deleteLater()
+                setattr(self, name, None)
+        self._dock_state_pending = None
+
+    def _settle_dock_state(self, state):
+        from .qt import QTimer
+
+        self._cancel_dock_state()
+        self._dock_state_pending = state
+        quiet = QTimer(self)
+        quiet.setSingleShot(True)
+        quiet.setInterval(self._DOCK_QUIET_MS)
+        quiet.timeout.connect(self._apply_pending_dock_state)
+        self._dock_quiet_timer = quiet
+        deadline = QTimer(self)
+        deadline.setSingleShot(True)
+        deadline.timeout.connect(self._finish_dock_state)
+        self._dock_deadline_timer = deadline
+        if not self.isMinimized():
+            deadline.start(self._DOCK_SETTLE_MS)
+            quiet.start()
+
+    def _apply_pending_dock_state(self):
+        state = getattr(self, '_dock_state_pending', None)
+        if state is not None and not self._closed and not self.isMinimized():
+            self.restoreState(state)
+
+    def _finish_dock_state(self):
+        self._apply_pending_dock_state()
+        self._cancel_dock_state()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        quiet = getattr(self, '_dock_quiet_timer', None)
+        if (
+            quiet is not None
+            and getattr(self, '_dock_state_pending', None) is not None
+            and not self.isMinimized()
+        ):
+            quiet.start()
+
+    def changeEvent(self, e):
+        from .qt import QEvent
+
+        super().changeEvent(e)
+        if e.type() != QEvent.WindowStateChange:
+            return
+        deadline = getattr(self, '_dock_deadline_timer', None)
+        if deadline is not None:
+            if self.isMinimized():
+                deadline.stop()
+                self._dock_quiet_timer.stop()
+            elif not deadline.isActive():
+                deadline.start(self._DOCK_SETTLE_MS)
+                self._dock_quiet_timer.start()

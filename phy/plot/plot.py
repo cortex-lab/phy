@@ -278,6 +278,7 @@ class PlotCanvasMpl:
     gui = None
     _shown = False
     axes = None
+    legacy_navigation = True
 
     def __init__(self, *args, **kwargs):
         plt.style.use('dark_background')
@@ -335,7 +336,8 @@ class PlotCanvasMpl:
             _zoom_fun(ax, event)
             self.show()
 
-        self.canvas.mpl_connect('scroll_event', on_zoom)
+        if self.legacy_navigation:
+            self.canvas.mpl_connect('scroll_event', on_zoom)
 
     def __getitem__(self, box_index):
         self._current_box_index = _as_tuple(box_index)
@@ -434,7 +436,8 @@ class PlotCanvasMpl:
     def attach(self, gui):
         self.gui = gui
         self.nav = NavigationToolbar(self.canvas, gui, coordinates=False)
-        self.nav.pan()
+        if self.legacy_navigation:
+            self.nav.pan()
 
     def clear(self):
         for ax in self.iter_ax():
@@ -442,7 +445,7 @@ class PlotCanvasMpl:
 
     def show(self):
         self.canvas.draw()
-        if not self.gui and not self._shown:
+        if self.legacy_navigation and not self.gui and not self._shown:
             self.nav = NavigationToolbar(self.canvas, None, coordinates=False)
             self.nav.pan()
         self._shown = True

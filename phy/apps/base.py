@@ -257,13 +257,26 @@ class RawDataFilter(RotatingProperty):
     def apply(self, arr, axis=None, name=None):
         """Filter raw data."""
         self.set(name or self.current)
-        fun = self.get()
-        if fun:
-            logger.log(5, 'Applying filter `%s` to raw data.', self.current)
-            arrf = fun(arr, axis=axis)
-            assert arrf.shape == arr.shape
-            arr = arrf
-        return arr
+        return self.function()(arr, axis=axis)
+
+    def function(self, name=None):
+        """Return a pure callable applying a filter, fixed to its name now.
+
+        The callable reads no rotating state, so it may run off the GUI thread
+        even when the current filter is changed meanwhile.
+        """
+        name = name or self.current
+        fun = self.get(name)
+
+        def apply(arr, axis=None):
+            if fun:
+                logger.log(5, 'Applying filter `%s` to raw data.', name)
+                arrf = fun(arr, axis=axis)
+                assert arrf.shape == arr.shape
+                arr = arrf
+            return arr
+
+        return apply
 
 
 # ------------------------------------------------------------------------------
@@ -331,6 +344,15 @@ class WaveformMixin:
 
     def _get_waveforms_with_n_spikes(self, cluster_id, n_spikes_waveforms, current_filter=None):
         # HACK: we pass self.raw_data_filter.current_filter so that it is cached properly.
+        return self._prepare_waveforms_with_n_spikes(cluster_id, n_spikes_waveforms)()
+
+    def _prepare_waveforms_with_n_spikes(self, cluster_id, n_spikes_waveforms):
+        """Select spikes and channels now; return a callable that loads and filters.
+
+        Selection reads live assignments and must run on the GUI thread. The
+        returned callable only uses the captured spike/channel IDs, the model's
+        waveform reader and the filter chosen now, so it may run in a worker.
+        """
         pos = self.model.channel_positions
 
         # Only keep spikes from the spike waveforms selection.
@@ -350,32 +372,40 @@ class WaveformMixin:
         channel_ids = self.get_best_channels(cluster_id)
         channel_labels = self._get_channel_labels(channel_ids)
 
-        # Load the waveforms, either from the raw data directly, or from the _phy_spikes* files.
-        data = self.model.get_waveforms(spike_ids, channel_ids)
-        if data is not None and data.size:
-            assert data.ndim == 3  # n_spikes, n_samples, n_channels
-            data = data - np.median(data, axis=1)[:, np.newaxis, :]
-            data = self.raw_data_filter.apply(data, axis=1)
-            # Keep each displayed spike and its channels together, including for previews.
-            finite = np.isfinite(data).all(axis=(1, 2))
-            if not finite.all():
-                logger.warning(
-                    'Skipping %d spikes with nonfinite waveform samples in cluster %s.',
-                    int((~finite).sum()),
-                    cluster_id,
-                )
-                data = data[finite]
-                spike_ids = np.asarray(spike_ids)[finite]
-        return Bunch(
-            data=data,
-            # Keep the identity of individual waveform traces.  This is used
-            # for transient cross-view highlighting; it is deliberately not
-            # propagated to aggregate waveform providers.
-            spike_ids=spike_ids,
-            channel_ids=channel_ids,
-            channel_labels=channel_labels,
-            channel_positions=pos[channel_ids],
-        )
+        channel_positions = pos[channel_ids]
+        get_waveforms = self.model.get_waveforms
+        apply_filter = self.raw_data_filter.function()
+
+        def load():
+            display_ids = spike_ids
+            # Load the waveforms, either from the raw data directly, or from the _phy_spikes* files.
+            data = get_waveforms(spike_ids, channel_ids)
+            if data is not None and data.size:
+                assert data.ndim == 3  # n_spikes, n_samples, n_channels
+                data = data - np.median(data, axis=1)[:, np.newaxis, :]
+                data = apply_filter(data, axis=1)
+                # Keep each displayed spike and its channels together, including for previews.
+                finite = np.isfinite(data).all(axis=(1, 2))
+                if not finite.all():
+                    logger.warning(
+                        'Skipping %d spikes with nonfinite waveform samples in cluster %s.',
+                        int((~finite).sum()),
+                        cluster_id,
+                    )
+                    data = data[finite]
+                    display_ids = np.asarray(spike_ids)[finite]
+            return Bunch(
+                data=data,
+                # Keep the identity of individual waveform traces.  This is used
+                # for transient cross-view highlighting; it is deliberately not
+                # propagated to aggregate waveform providers.
+                spike_ids=display_ids,
+                channel_ids=channel_ids,
+                channel_labels=channel_labels,
+                channel_positions=channel_positions,
+            )
+
+        return load
 
     def _get_waveforms(self, cluster_id):
         """Return a selection of waveforms for a cluster."""
@@ -1252,6 +1282,10 @@ class BaseController:
         # Set up the Selector instance, responsible for selecting the spikes for display.
         self._set_selector()
 
+        from ._parent_review import ParentInspection
+
+        self.parent_inspection = ParentInspection(self)
+
         emit('controller_ready', self)
 
     def close(self, close_model=True):
@@ -1260,6 +1294,7 @@ class BaseController:
         Closing a GUI does not necessarily end a controller's lifetime: callers may
         recreate a GUI around the same model. Resource cleanup is therefore explicit.
         """
+        self.parent_inspection.close()
         self._trace_prefetch.close()
         if close_model and not self._model_closed:
             _close_trace_reader(getattr(self.model, 'traces', None))
@@ -2467,7 +2502,11 @@ class BaseController:
             subtitle=str(self.dir_path),
             config_dir=self.config_dir,
             local_path=self.cache_dir / 'state.json',
-            default_state_path=Path(inspect.getfile(self.__class__)).parent / 'static/state.json',
+            default_state_path=getattr(
+                self,
+                'default_state_path',
+                Path(inspect.getfile(self.__class__)).parent / 'static/state.json',
+            ),
             view_creator=self.view_creator,
             default_views=default_views,
             enable_threading=self._enable_threading,
@@ -2516,6 +2555,7 @@ class BaseController:
         gui.set_default_actions()
         self.create_misc_actions(gui)
         gui.create_views()
+        self.parent_inspection.attach(gui)
 
         # Bind the `select_more` event to add clusters to the existing selection.
         @connect
@@ -2529,9 +2569,6 @@ class BaseController:
         # Prompt save.
         @connect(sender=gui)
         def on_close(sender):
-            unconnect(on_view_attached, self)
-            unconnect(on_select_more, self)
-            unconnect(on_request_select, self)
             # Show save prompt if an action was done.
             do_prompt_save = kwargs.get('do_prompt_save', True)
             if do_prompt_save and self.supervisor.is_dirty():  # pragma: no cover
@@ -2547,6 +2584,8 @@ class BaseController:
         handler = StatusBarHandler(gui)
         handler.setLevel(logging.INFO)
         logging.getLogger('phy').addHandler(handler)
+        # Embedders may destroy the GUI without sending an accepted close.
+        gui.destroyed.connect(lambda: logging.getLogger('phy').removeHandler(handler))
 
         # Save the memcache when closing the GUI.
         @connect(sender=gui)  # noqa
@@ -2570,8 +2609,15 @@ class BaseController:
             gui.state['GUI_VERSION'] = self.gui_version
             self.context.save_memcache()
 
-            # Remove the status bar handler when closing the GUI.
+        @connect(event='closed', sender=gui)
+        def on_closed(sender):
+            # Close callbacks may veto an attempt. Keep live selection hooks
+            # and logging until the GUI has actually accepted closure.
+            unconnect(on_view_attached, self)
+            unconnect(on_select_more, self)
+            unconnect(on_request_select, self)
             logging.getLogger('phy').removeHandler(handler)
+            unconnect(on_closed)
 
         try:
             emit('gui_ready', self, gui)

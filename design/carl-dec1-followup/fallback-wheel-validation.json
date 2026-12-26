@@ -1,0 +1,12 @@
+{
+  "source_revision": "f828730d957fd0b3165b8ded0762068c28182d8f",
+  "compiler": "deliberately nonexistent /tmp/phy-carl-no-such-compiler",
+  "native_objects_in_wheel": 0,
+  "imported_from_wheel": true,
+  "native_backend": false,
+  "observed_pair_contributions": 6,
+  "expected_pair_contributions": 6,
+  "large_checkpoint_roundtrip_rows": 65537,
+  "checkpoint_limit": 2097152,
+  "installed_into_shared_environment": false
+}

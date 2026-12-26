@@ -1,0 +1,10 @@
+{
+  "/tmp/phy-carl-dec1-benchmark-5m/source/spike_times.npy": "deece3663e752b751080b7344e39e58d5429b1c535ff2e42b47d791dbbeee664",
+  "/tmp/phy-carl-dec1-benchmark-5m/source/spike_clusters.npy": "c5fd6a2c5fec41d810564398140e32c505b0b9f60012676185d677f1823f05c9",
+  "/tmp/phy-carl-dec1-benchmark-5m/source/spike_templates.npy": "c5fd6a2c5fec41d810564398140e32c505b0b9f60012676185d677f1823f05c9",
+  "/tmp/phy-carl-dec1-benchmark-5m/source/amplitudes.npy": "4205a8f8a02f33f59952f45dc3d83174ba7b87fb3dc071e8147466668d53f23b",
+  "/tmp/phy-carl-dec1-benchmark-20m/source/spike_times.npy": "f6823f38d9858cf3b679b0931edf1ddfb23de3f8c35dcfeed7f4bca71bdb6704",
+  "/tmp/phy-carl-dec1-benchmark-20m/source/spike_clusters.npy": "d7bbf01add556c228b800dd407a4b5eec72f587024d8fd7aa21bf6cb59a1146a",
+  "/tmp/phy-carl-dec1-benchmark-20m/source/spike_templates.npy": "d7bbf01add556c228b800dd407a4b5eec72f587024d8fd7aa21bf6cb59a1146a",
+  "/tmp/phy-carl-dec1-benchmark-20m/source/amplitudes.npy": "ddae4bc95dcd96c5ce5a7f1b4d052cb941aa7bb824cf8ecf7e57288f9b23b961"
+}

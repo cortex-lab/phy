@@ -1,0 +1,18 @@
+{
+  "scope": "Pure independent oracle for selected proposed centered-grid algebra; does not test a production kernel, threading, store, or GUI.",
+  "cases": 200,
+  "sample_rates": [
+    20000,
+    25000,
+    30000,
+    32000,
+    44100
+  ],
+  "checks": [
+    "raw merge central/noncentral algebra equals direct all-pairs",
+    "canonical cross reversal",
+    "rational nearest-center edges and outward ties",
+    "inclusive +-50ms endpoints"
+  ],
+  "result": "passed"
+}

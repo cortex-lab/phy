@@ -1602,7 +1602,7 @@ requires-dist = [
     { name = "joblib" },
     { name = "klusta", marker = "extra == 'kwik'" },
     { name = "klustakwik2", marker = "extra == 'kwik'" },
-    { name = "matplotlib" },
+    { name = "matplotlib", specifier = ">=3.6" },
     { name = "memory-profiler", marker = "extra == 'dev'" },
     { name = "mkdocs", marker = "extra == 'dev'" },
     { name = "mtscomp" },

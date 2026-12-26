@@ -6,7 +6,7 @@
 # ------------------------------------------------------------------------------
 
 import logging
-from operator import itemgetter
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +15,7 @@ from phylib.io.traces import MtscompEphysReader
 from phylib.utils import Bunch, connect
 
 from phy._provenance import _add_log_file, _software_info
+from phy.cluster.similarity import ranked_template_similarity, template_similarity_scores
 from phy.cluster.views import ScatterView
 from phy.gui import create_app, run_app
 
@@ -82,6 +83,14 @@ class TemplateController(WaveformMixin, FeatureMixin, TemplateMixin, TraceMixin,
     # Internal methods
     # -------------------------------------------------------------------------
 
+    def __new__(cls, dir_path=None, *args, **kwargs):
+        if cls is TemplateController and dir_path is not None:
+            if (Path(dir_path) / '_phy_curation_manifest.json').exists():
+                from ..large_recording.adapter import BoundedTemplateController
+
+                return object.__new__(BoundedTemplateController)
+        return object.__new__(cls)
+
     def _get_waveforms_dict(self):
         waveforms_dict = super()._get_waveforms_dict()
         # Remove waveforms and mean_waveforms if there is no raw data file.
@@ -110,7 +119,13 @@ class TemplateController(WaveformMixin, FeatureMixin, TemplateMixin, TraceMixin,
 
     def _set_similarity_functions(self):
         super()._set_similarity_functions()
-        self.similarity_functions['template'] = self.template_similarity
+        provider = partial(self.template_similarity)
+        if (
+            getattr(self.template_similarity, '__func__', None)
+            is TemplateController.template_similarity
+        ):
+            provider.score_candidates = self.template_similarity_scores
+        self.similarity_functions['template'] = provider
         self.similarity = 'template'
 
     def _get_template_features(self, cluster_ids, load_all=False):
@@ -143,6 +158,7 @@ class TemplateController(WaveformMixin, FeatureMixin, TemplateMixin, TraceMixin,
     def _set_view_creator(self):
         super()._set_view_creator()
         self.view_creator['TemplateFeatureView'] = self.create_template_feature_view
+        self.view_creator['UnitStabilityView'] = self.create_unit_stability_view
 
     # Public methods
     # -------------------------------------------------------------------------
@@ -230,18 +246,21 @@ class TemplateController(WaveformMixin, FeatureMixin, TemplateMixin, TraceMixin,
 
     def template_similarity(self, cluster_id):
         """Return the list of similar clusters to a given cluster."""
-        # Templates of the cluster.
-        temp_i = np.nonzero(self.get_template_counts(cluster_id))[0]
-        # The similarity of the cluster with each template.
-        sims = np.max(self.model.similar_templates[temp_i, :], axis=0)
+        return ranked_template_similarity(
+            self.model.similar_templates,
+            lambda cluster: np.nonzero(self.get_template_counts(cluster))[0],
+            self.supervisor.clustering.cluster_ids,
+            cluster_id,
+        )
 
-        def _sim_ij(cj):
-            temp_j = np.nonzero(self.get_template_counts(cj))[0]
-            return float(np.max(sims[temp_j]))
-
-        out = [(cj, _sim_ij(cj)) for cj in self.supervisor.clustering.cluster_ids]
-        # NOTE: hard-limit to 100 for performance reasons.
-        return sorted(out, key=itemgetter(1), reverse=True)[:100]
+    def template_similarity_scores(self, cluster_id, candidates):
+        """Rescore a bounded candidate union using the current bounded evidence."""
+        return template_similarity_scores(
+            self.model.similar_templates,
+            lambda cluster: np.nonzero(self.get_template_counts(cluster))[0],
+            cluster_id,
+            candidates,
+        )
 
     def get_template_amplitude(self, template_id):
         """Return the maximum amplitude of a template's waveforms across all channels."""
@@ -255,6 +274,12 @@ class TemplateController(WaveformMixin, FeatureMixin, TemplateMixin, TraceMixin,
         if self.model.template_features is None:
             return
         return TemplateFeatureView(coords=self._get_template_features)
+
+    def create_unit_stability_view(self):
+        """Optionally inspect selected-unit activity over the loaded recording."""
+        from ..large_recording.stability import UnitStabilityView
+
+        return UnitStabilityView(self)
 
 
 # ------------------------------------------------------------------------------
@@ -270,11 +295,20 @@ def template_gui(params_path, *, allow_python_execution=False, **kwargs):  # pra
     handler = _add_log_file(dir_path / 'phy.log')
     try:
         logger.info('Starting Template GUI: %s', _software_info())
-        model = load_model(
-            params_path, **_config_execution_kwargs(load_model, allow_python_execution)
+        bounded = (dir_path / '_phy_curation_manifest.json').exists()
+        model = (
+            None
+            if bounded
+            else load_model(
+                params_path, **_config_execution_kwargs(load_model, allow_python_execution)
+            )
         )
         # Automatically export spike waveforms when using compressed raw ephys.
-        if model.spike_waveforms is None and isinstance(model.traces, MtscompEphysReader):
+        if (
+            model is not None
+            and model.spike_waveforms is None
+            and isinstance(model.traces, MtscompEphysReader)
+        ):
             # TODO: customizable values below.
             model.save_spikes_subset_waveforms(max_n_spikes_per_template=500, max_n_channels=16)
     finally:
@@ -292,6 +326,22 @@ def template_gui(params_path, *, allow_python_execution=False, **kwargs):  # pra
 
 def template_describe(params_path, *, allow_python_execution=False):
     """Describe a template dataset."""
+    if (Path(params_path).parent / '_phy_curation_manifest.json').exists():
+        from ..large_recording.curation import BoundedSession
+
+        session = BoundedSession(Path(params_path).parent)
+        try:
+            print(f'Bounded evidence: {len(session.assignments):,} spikes')
+            print(
+                f'Complete source: {session.manifest["num_spikes"]:,} spikes, {len(session.unit_ids):,} units'
+            )
+            print(
+                f'Duration: {session.manifest["num_samples"] / session.manifest["sample_rate"]:.3f} s'
+            )
+            print(f'Committed curation: {len(session.events)} semantic operations')
+        finally:
+            session.close()
+        return
     model = load_model(params_path, **_config_execution_kwargs(load_model, allow_python_execution))
     model.describe()
     model.close()

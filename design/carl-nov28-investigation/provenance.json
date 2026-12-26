@@ -1,0 +1,31 @@
+{
+  "investigation_date": "2026-12-01",
+  "target_pr": 1428,
+  "source_revision": "e670a9a701fd881255e66f12d1572a3d4251a12b",
+  "read_only_runtime_and_data": true,
+  "environment_note": "Existing uv environment with --no-sync; no dependency mutation; source imported from pinned managed checkout.",
+  "test_command": "PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/tmp/phy-carl-nov28-investigation QT_QPA_PLATFORM=offscreen UV_PROJECT_ENVIRONMENT=/home/cyrille/GIT/IBL/phy/.venv uv run --no-sync pytest -q -p no:cacheprovider phy/apps/large_recording/tests/test_statistics.py phy/apps/large_recording/tests/test_refractory.py phy/apps/large_recording/tests/test_refractory_engine.py phy/apps/large_recording/tests/test_summary_store.py",
+  "test_result": "62 passed in 20.95s",
+  "benchmark_limits": "Legacy-grid raw ACG baselines only; not full new feature, not isolated/cold-cache throughput, no biological validation. Indexed benchmark measures reading/hash and kernel separately, excluding reconstruction/concatenation and setup overhead.",
+  "audit": {
+    "requested_model": "gpt-6.1-sol",
+    "reasoning_effort": "high",
+    "profile": "adikia-ai",
+    "service_tier": "default",
+    "sandbox": "read-only",
+    "status": "complete",
+    "initial_verdict": "Initial draft not ready: six material contract issues.",
+    "final_verdict": "Suitable as a gated implementation roadmap with two clarifications; both incorporated by the owner.",
+    "runtime_verified_model": "gpt-6.1-sol",
+    "runtime_verified_effort": "high",
+    "review_scope": "Two read-only passes; not implementation correctness/performance/scientific acceptance."
+  },
+  "oracle_result": "200 independent centered-grid/merge-algebra cases passed across five sample rates",
+  "managed_checkout": {
+    "revision": "e670a9a701fd881255e66f12d1572a3d4251a12b",
+    "path": "/tmp/phy-carl-nov28-investigation",
+    "status": "removed through workbench-worktrees after all readers completed",
+    "ignored_coverage_archive": "/tmp/phy-carl-investigation-ignored/worktree-e670a9a701fd-aeb972be2b314f4cac9ebd14533f330a.tar.gz"
+  },
+  "deliverable_scope": "Design plan and retained investigation evidence only; no runtime source/data edits, commits, pushes or GitHub writes by this investigation."
+}
