@@ -44,6 +44,7 @@ jobs:
     - name: Install phylib from upstream master
       run: uv pip install --python .venv "phylib @ git+https://github.com/cortex-lab/phylib.git@master"
 
+    - uses: ./.github/actions/phy-fixtures
     - name: Test with pytest
       run: uv run --no-sync pytest phy
       env:
