@@ -1,0 +1,11 @@
+name: Prepare phy test data
+description: Restore the pinned archive and verify fixture hashes before each test run
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/phy-fixtures/data.tar.gz
+        key: phy-data-${{ runner.os }}-${{ hashFiles('scripts/ci_fixtures.json') }}
+    - shell: bash
+      run: uv run --no-sync python scripts/ci_fixtures.py

@@ -1,5 +1,5 @@
 UV_RUN ?= uv run
-CHECK_PATHS := phy scripts/diagnose_graphics.py scripts/tests
+CHECK_PATHS := phy scripts/ci_fixtures.py scripts/diagnose_graphics.py scripts/tests
 
 clean-build:
 	rm -fr build/

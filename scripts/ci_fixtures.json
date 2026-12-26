@@ -1,0 +1,30 @@
+{
+  "revision": "804635aa76987a8900f3468cb08acf53139743a1",
+  "files": {
+    "kwik/hybrid_10sec.dat": "8232864e9917817fab6f84e51ef997a061564b4d4554c5b65da80a4e355037d4",
+    "kwik/hybrid_10sec.kwik": "cf4e354d0ef38b6f9cb501231ec69d37e466ec9bfd68d897106e5d8314c8317d",
+    "kwik/hybrid_10sec.kwx": "9153e58a4ecfed30274f5704761c15c09c02d0ae21c8983167ce276bb8ecadca",
+    "kwik/hybrid_10sec.prm": "eaaeba37bdb624b51c0097d109df584b58abee342bb834e042f9a17c45e613d5",
+    "template/amplitudes.npy": "644dc8b8126ce08e4935dbe916040a9735ecae007efd8d9e6ba35ba4c291ce6b",
+    "template/channel_map.npy": "0f55293abb505081af550d963a38caf683500763c229f61f5c3d9a72ca820d96",
+    "template/channel_positions.npy": "82e2c2d9869f35c454f8bce39c31f88fd7d85b8590e1834d0051a94167f8cc85",
+    "template/channel_shanks.npy": "02e41bf486532838ce67569e5d5e45206ffc5c126b0c4de713fe9ddd1f782d2a",
+    "template/cluster_group.tsv": "e17f851c62d66f352bddb8236c89eb649b00379c6480e21f6e0d65042868e4d7",
+    "template/params.py": "47df8899dc383dbf41c83913066700454f63df014221a57ac90d563ebf4ddda7",
+    "template/pc_feature_ind.npy": "90a24a07a3a4de26013eaee4d4f7ffff9a4e3668da53b1bd9eb37bf8abb40c19",
+    "template/pc_feature_spike_ids.npy": "e5edb8e482335413b29a263ffacfe48667c0e6f24fb1c9b94613d0ecf8ac91f8",
+    "template/pc_features.npy": "ff46ddfba694b5365cb712994fe66812fdebab3c32577f03fa1977d847c26ddc",
+    "template/sim_binary.dat": "03c63df61fe0bd02f6392deaa471f2858bbd4542769bbf93f44364c8086d615a",
+    "template/similar_templates.npy": "023f0e6b38aaa8f31049b281a8e658e60131bc43a0fde727ab934d98a8729729",
+    "template/spike_clusters.npy": "90e748993b5abe7a2e5df6bc5f1d4e63579cdf64028aa021fa2beb7a61f494a9",
+    "template/spike_templates.npy": "90e748993b5abe7a2e5df6bc5f1d4e63579cdf64028aa021fa2beb7a61f494a9",
+    "template/spike_times.npy": "b8d1f0935d28b287e243c1ad9a671f879000d662ec17245e89c8882276bda87c",
+    "template/template_feature_ind.npy": "328a700e90606dc8e7480497daf81df8ffa1a3e42fa2ad172cfa71f03a592b37",
+    "template/template_feature_spike_ids.npy": "e5edb8e482335413b29a263ffacfe48667c0e6f24fb1c9b94613d0ecf8ac91f8",
+    "template/template_features.npy": "d1ceecdd1d8ee6ba16c93a4185dd2c06c7e3d510c4f3f448159ec8677f75f948",
+    "template/template_ind.npy": "793ffda9943a09e10ae44d9e8ac5f78a0a6ba3ce9a9b35ad396e553c4e46365e",
+    "template/templates.npy": "d31adeccb34cd13b94de65766e6ff465e48060b6211d52a356e8772c6d4dc53f",
+    "template/whitening_mat.npy": "f845a7dfc1b8503ca9f4cb37b07bb3f980bddfda7826293eb2b0feba3adb309f",
+    "template/whitening_mat_inv.npy": "f9c2652593b517061382a4cb6bddfef72c052a57aca533d79ba63ac388bb52e7"
+  }
+}
