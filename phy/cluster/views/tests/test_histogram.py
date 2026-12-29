@@ -6,6 +6,7 @@
 
 import numpy as np
 from phylib.utils import Bunch
+from pytest import mark
 
 from ..histogram import FiringRateView, HistogramView, ISIView, _compute_histogram
 from . import _stop_and_close
@@ -20,6 +21,45 @@ def test_compute_histogram_n_bins():
         np.array([0.5, 1.5, 2.5, 3.5]), x_min=0, x_max=4, n_bins=4, normalize=False
     )
     np.testing.assert_array_equal(histogram, np.ones(4))
+
+
+@mark.parametrize('dtype', [np.float32, np.float64, np.int64])
+@mark.parametrize('ignore_zeros', [False, True])
+def test_compute_histogram_same_as_with_edges(dtype, ignore_zeros):
+    """Values on and next to the edges must fall in the same bins as with explicit edges."""
+    x_min, x_max, n_bins = -3.3, 17.9, 73
+    bins = np.linspace(x_min, x_max, n_bins + 1)
+    data = np.random.default_rng(0).uniform(-5, 20, size=1000)
+    data = np.concatenate((data, bins, np.nextafter(bins, -100), np.nextafter(bins, 100), [0]))
+    data = data.astype(dtype)
+
+    histogram = _compute_histogram(
+        data, x_min=x_min, x_max=x_max, n_bins=n_bins, normalize=False, ignore_zeros=ignore_zeros
+    )
+    expected, _ = np.histogram(data[data != 0] if ignore_zeros else data, bins=bins)
+    np.testing.assert_array_equal(histogram, expected)
+
+
+@mark.parametrize('dtype', [np.float32, np.float64, np.int64])
+def test_compute_histogram_sorted_values(dtype):
+    x_min, x_max, n_bins = 0, 17.9, 73
+    bins = np.linspace(x_min, x_max, n_bins + 1)
+    data = np.random.default_rng(0).uniform(-5, 20, size=1000)
+    data = np.sort(np.concatenate((data, bins, bins, [x_max] * 5)).astype(dtype))
+
+    histogram = _compute_histogram(data, x_min=x_min, x_max=x_max, n_bins=n_bins, normalize=False)
+    np.testing.assert_array_equal(histogram, np.histogram(data, bins=bins)[0])
+
+
+@mark.parametrize('n_steps', [0, 1, 4, 100, 10**6])
+@mark.parametrize('x_min', [1.0, -1e6, 1e300])
+def test_compute_histogram_narrow_range(n_steps, x_min):
+    """Edges may be repeated when the range only has a few representable numbers."""
+    x_max = x_min + n_steps * abs(np.spacing(x_min))
+    bins = np.linspace(x_min, x_max, 11)
+    data = np.random.default_rng(0).permutation(np.concatenate((bins, bins, [x_min, x_max])))
+    histogram = _compute_histogram(data, x_min=x_min, x_max=x_max, n_bins=10, normalize=False)
+    np.testing.assert_array_equal(histogram, np.histogram(data, bins=bins)[0])
 
 
 def test_histogram_view_0(qtbot, gui):
@@ -151,3 +191,11 @@ def test_histogram_view_settings(qtbot, gui, monkeypatch):
     assert v.n_bins == 20
     assert set(v.local_state_attrs) == {'n_bins', 'x_min', 'x_max'}
     _stop_and_close(qtbot, v)
+
+
+def test_compute_histogram_extended_precision():
+    """The counts must not depend on the order of the values."""
+    center = np.longdouble(0.5)
+    data = np.array([center, np.nextafter(center, np.longdouble(0)), np.longdouble(0)])
+    histogram = _compute_histogram(data, x_min=0, x_max=1, n_bins=2, normalize=False)
+    np.testing.assert_array_equal(histogram, np.histogram(data, bins=[0.0, 0.5, 1.0])[0])

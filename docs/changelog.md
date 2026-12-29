@@ -215,6 +215,9 @@ behavior they verify rather than listed separately.
 
 ### Changed
 
+- Faster selection in datasets with many spikes or clusters: the Trace View,
+  histograms and cluster tables do less repeated work.
+
 - Remove `pip` and `setuptools` from runtime dependencies; the embedded console
   continues to receive `ipykernel` through `qtconsole`.
 
