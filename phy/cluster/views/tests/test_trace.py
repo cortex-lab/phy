@@ -152,6 +152,79 @@ def test_iter_spike_waveforms():
         assert w
 
 
+def test_iter_spike_waveforms_best_channels_once():
+    """The best channels are requested once per cluster, whatever the number of spikes."""
+    requested = []
+
+    def get_best_channels(cluster_id):
+        requested.append(cluster_id)
+        return [cluster_id], np.ones(1)
+
+    waveforms = list(
+        _iter_spike_waveforms(
+            interval=[0.0, 1.0],
+            traces_interval=np.tile(np.arange(3), (1000, 1)),
+            model=Bunch(
+                spike_times=np.linspace(0.1, 0.9, 30),
+                spike_clusters=np.arange(30) % 3,
+                sample_rate=1000.0,
+            ),
+            supervisor=Bunch(selected=[1]),
+            n_samples_waveforms=10,
+            show_all_spikes=True,
+            get_best_channels=get_best_channels,
+        )
+    )
+    assert len(waveforms) == 30
+    assert sorted(requested) == [0, 1, 2]
+    assert all(np.all(w.data == w.spike_cluster) for w in waveforms)
+
+
+def test_trace_view_spike_batch(qtbot):
+    """All spikes are sent to the visual at once, each with its own position, box and color."""
+    nc = 4
+    view = TraceView(
+        traces=lambda interval: Bunch(data=np.zeros((10, nc)), waveforms=[]),
+        n_channels=nc,
+        sample_rate=100.0,
+        duration=1.0,
+        channel_positions=linear_positions(nc),
+    )
+    batches = []
+    try:
+        view.waveform_visual.add_batch_data = lambda **kwargs: batches.append(kwargs)
+        rng = np.random.default_rng(0)
+        # The spikes may have different numbers of channels and samples.
+        spikes = [
+            Bunch(
+                data=rng.normal(size=(n_samples, len(channel_ids))),
+                start_time=start,
+                channel_ids=np.array(channel_ids),
+                spike_cluster=cluster_id,
+                select_index=index,
+            )
+            for n_samples, channel_ids, start, cluster_id, index in (
+                (5, [2, 0], 0.1, 3, None),
+                (5, [1], 0.2, 7, 0),
+                (6, [3, 1, 0], 0.3, 3, None),
+            )
+        ]
+        view._add_spikes(spikes)
+    finally:
+        _stop_and_close(qtbot, view)
+
+    (batch,) = batches
+    lines = [(spike, i) for spike in spikes for i in range(len(spike.channel_ids))]
+    assert len(batch['x']) == len(batch['y']) == len(batch['color']) == len(lines)
+    box_index = []
+    for (spike, i), x, y, color in zip(lines, batch['x'], batch['y'], batch['color']):
+        ac(x, spike.start_time + np.arange(len(y)) / 100.0)
+        ac(y, spike.data[:, i])
+        ac(color, view._spike_color(spike.spike_cluster, spike.select_index))
+        box_index.extend([view.channel_y_ranks[spike.channel_ids[i]]] * len(y))
+    ac(batch['box_index'][:, 0], box_index)
+
+
 def test_trace_view_1(qtbot, tempdir, gui):
     nc = 5
     ns = 20

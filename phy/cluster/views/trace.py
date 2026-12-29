@@ -86,6 +86,8 @@ def _iter_spike_waveforms(
     s0, s1 = int(round(interval[0] * sr)), int(round(interval[1] * sr))
     ns = n_samples_waveforms
     k = ns // 2
+    # The same clusters come back for many spikes of the interval.
+    best_channels = {}
     for show_selected in (False, True):
         for i in range(a, b):
             t = m.spike_times[i]
@@ -98,7 +100,9 @@ def _iter_spike_waveforms(
             if not show_all_spikes and c not in supervisor.selected:
                 continue
             # cg = p.cluster_meta.get('group', c)
-            channel_ids, channel_amps = get_best_channels(c)
+            if c not in best_channels:
+                best_channels[c] = get_best_channels(c)
+            channel_ids, channel_amps = best_channels[c]
             s = int(round(t * sr)) - s0
             # Skip partial spikes.
             if s - k < 0 or s + k >= (s1 - s0):  # pragma: no cover
@@ -325,42 +329,49 @@ class TraceView(ScalingMixin, BaseColorView, ManualClusteringView):
             box_index=box_index.ravel(),
         )
 
-    def _plot_spike(self, bunch):
-        # The spike time corresponds to the first sample of the waveform.
-        n_samples, n_channels = bunch.data.shape
-        assert len(bunch.channel_ids) == n_channels
-
-        # Generate the x coordinates of the waveform.
-        t = bunch.start_time + self.dt * np.arange(n_samples)
-        t = np.tile(t, (n_channels, 1))  # (n_unmasked_channels, n_samples)
-
-        # Determine the spike color.
-        i = bunch.select_index
-        c = bunch.spike_cluster
+    def _spike_color(self, cluster_id, select_index):
+        """Return the color of the waveforms of a cluster."""
         cs = self.color_schemes.get()
-        color_index = self.cluster_color_index(c, i) if i is not None else None
-        color = (
+        color_index = (
+            self.cluster_color_index(cluster_id, select_index)
+            if select_index is not None
+            else None
+        )
+        return (
             selected_cluster_color(color_index, alpha=1)
             if color_index is not None
-            else cs.get(c, alpha=1)
+            else cs.get(cluster_id, alpha=1)
         )
 
-        # We could tweak the color of each spike waveform depending on the template amplitude
-        # on each of its best channels.
-        # channel_amps = bunch.get('channel_amps', None)
-        # if channel_amps is not None:
-        #     color = np.tile(color, (n_channels, 1))
-        #     assert color.shape == (n_channels, 4)
-        #     color[:, 3] = channel_amps
+    def _add_spikes(self, waveforms):
+        """Add the waveforms of all spikes to the visual in a single batch."""
+        x, y, color, box_index = [], [], [], []
+        colors = {}
+        for bunch in waveforms:
+            n_samples, n_channels = bunch.data.shape
+            assert len(bunch.channel_ids) == n_channels
 
-        # The box index depends on the channel.
-        box_index = self.channel_y_ranks[bunch.channel_ids]
-        box_index = np.repeat(box_index[:, np.newaxis], n_samples, axis=0)
+            # The spike time corresponds to the first sample of the waveform.
+            t = bunch.start_time + self.dt * np.arange(n_samples)
+            x.extend([t] * n_channels)
+            y.extend(bunch.data.T)
+
+            # Determine the spike color.
+            key = (bunch.spike_cluster, bunch.select_index)
+            if key not in colors:
+                colors[key] = np.asarray(self._spike_color(*key), dtype=np.float32)
+            color.append(np.tile(colors[key], (n_channels, 1)))
+            # We could tweak the color of each spike waveform depending on the template amplitude
+            # on each of its best channels: color[-1][:, 3] = bunch.channel_amps
+
+            # The box index depends on the channel.
+            box_index.append(np.repeat(self.channel_y_ranks[bunch.channel_ids], n_samples))
+
         self.waveform_visual.add_batch_data(
-            box_index=box_index,
-            x=t,
-            y=bunch.data.T,
-            color=color,
+            box_index=np.concatenate(box_index)[:, np.newaxis],
+            x=x,
+            y=y,
+            color=np.concatenate(color),
             data_bounds=self.data_bounds,
         )
 
@@ -371,8 +382,8 @@ class TraceView(ScalingMixin, BaseColorView, ManualClusteringView):
         if waveforms:
             self.waveform_visual.show()
             self.waveform_visual.reset_batch()
+            self._add_spikes(waveforms)
             for w in waveforms:
-                self._plot_spike(w)
                 self._waveform_times.append(
                     (
                         w.start_time,

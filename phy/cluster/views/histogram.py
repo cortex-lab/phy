@@ -24,6 +24,12 @@ logger = logging.getLogger(__name__)
 # -----------------------------------------------------------------------------
 
 
+def _are_regular_bins(x_min, x_max, n_bins):
+    """Whether the bins are much wider than the rounding errors of the edges."""
+    width = (x_max - x_min) / n_bins
+    return np.isfinite(width) and width > 1e-9 * max(abs(x_min), abs(x_max))
+
+
 def _compute_histogram(
     data, x_max=None, x_min=None, n_bins=None, normalize=True, ignore_zeros=False
 ):
@@ -31,10 +37,23 @@ def _compute_histogram(
     assert x_min <= x_max
     assert n_bins >= 0
     n_bins = _clip(n_bins, 2, 1000000)
-    bins = np.linspace(float(x_min), float(x_max), int(n_bins) + 1)
+    x_min, x_max, n_bins = float(x_min), float(x_max), int(n_bins)
+    bins = np.linspace(x_min, x_max, n_bins + 1)
+    data = np.asarray(data).ravel()
     if ignore_zeros:
         data = data[data != 0]
-    histogram, _ = np.histogram(data, bins=bins)
+    # The counts are the same in all cases, but NumPy sorts the values when it gets the edges.
+    if len(data) > n_bins and np.all(data[1:] >= data[:-1]):
+        # The values are sorted already, for example spike times.
+        ends = np.searchsorted(data, bins, side='left')
+        ends[-1] = np.searchsorted(data, bins[-1], side='right')
+        histogram = np.diff(ends)
+    elif _are_regular_bins(x_min, x_max, n_bins) and np.can_cast(data.dtype, np.float64):
+        histogram, _ = np.histogram(
+            data.astype(np.float64, copy=False), bins=n_bins, range=(x_min, x_max)
+        )
+    else:
+        histogram, _ = np.histogram(data, bins=bins)
     if not normalize:  # pragma: no cover
         return histogram
     # Normalize by the integral of the histogram.

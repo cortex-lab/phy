@@ -439,6 +439,38 @@ def test_table_mutation_retains_filtered_selected_ids(table):
     unconnect(on_select)
 
 
+def test_table_visible_ids_follow_changes(table):
+    """The displayed order is looked up once, and again after every change of the rows."""
+    ids = list(range(10))
+    assert table._visible_ids() == ids
+
+    # The returned list is a copy.
+    table._visible_ids().clear()
+    assert table._visible_ids() == ids
+
+    lookups = []
+    visible_row_ids = table._visible_row_ids
+    table._visible_row_ids = lambda: lookups.append(1) or visible_row_ids()
+    table._visible_ids()
+    assert not lookups
+
+    table.sort_by('count', 'asc')
+    assert table._visible_ids() == ids[::-1]
+    table.filter('id > 6')
+    assert table._visible_ids() == [9, 8, 7]
+    table.change([{'id': 8, 'count': 1000}])
+    assert table._visible_ids() == [9, 7, 8]
+    table.add([{'id': 20, 'count': 5}])
+    assert table._visible_ids() == visible_row_ids()
+    assert 20 in table._visible_ids()
+    table.remove([9])
+    assert table._visible_ids() == visible_row_ids()
+    assert 9 not in table._visible_ids()
+    table.filter('')
+    assert table._visible_ids() == visible_row_ids()
+    assert lookups
+
+
 def test_table_batch_update_fits_once(table):
     fit_calls = []
     table._fit_columns = lambda: fit_calls.append(True)
