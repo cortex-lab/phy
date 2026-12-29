@@ -822,6 +822,21 @@ class Table(QWidget):
 
         self._model = _TableModel(self)
         self._proxy = _TableProxyModel(self)
+        # The displayed order of the rows is kept until the proxy model signals a change.
+        self._cached_visible_ids = None
+        for signal in (
+            self._proxy.modelAboutToBeReset,
+            self._proxy.modelReset,
+            self._proxy.layoutAboutToBeChanged,
+            self._proxy.layoutChanged,
+            self._proxy.rowsAboutToBeInserted,
+            self._proxy.rowsInserted,
+            self._proxy.rowsAboutToBeRemoved,
+            self._proxy.rowsRemoved,
+            self._proxy.rowsMoved,
+            self._proxy.dataChanged,
+        ):
+            signal.connect(self._forget_visible_ids)
         self._proxy.setSourceModel(self._model)
         self.table_view.setModel(self._proxy)
         self.table_view.setItemDelegate(_TableItemDelegate(self))
@@ -1163,13 +1178,13 @@ class Table(QWidget):
                 self._fit_columns_pending = False
                 self._fit_columns()
 
+    def _forget_visible_ids(self, *args):
+        self._cached_visible_ids = None
+
     def _visible_ids(self):
-        ids = []
-        for row in range(self._proxy.rowCount()):
-            proxy_index = self._proxy.index(row, 0)
-            source_index = self._proxy.mapToSource(proxy_index)
-            ids.append(self._model._rows[source_index.row()]['id'])
-        return ids
+        if self._cached_visible_ids is None:
+            self._cached_visible_ids = self._visible_row_ids()
+        return list(self._cached_visible_ids)
 
     def _visible_row_ids(self):
         out = []
