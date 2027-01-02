@@ -143,7 +143,8 @@ class Context:
         def memcached(*args, **kwargs):
             """Cache the function in memory."""
             # The arguments need to be hashable. Much faster than using hash().
-            h = args
+            # Keep the key of calls without keyword arguments, which may be saved on disk.
+            h = (args, tuple(sorted(kwargs.items()))) if kwargs else args
             out = cache.get(h, None)
             if out is None:
                 out = f(*args, **kwargs)

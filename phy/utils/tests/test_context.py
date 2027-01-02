@@ -116,6 +116,25 @@ def test_context_cache_method(tempdir, context):
     assert not a._l
 
 
+def test_context_memcache_keyword_arguments(context):
+    _res = []
+
+    @context.memcache
+    def f(x, y=1, z=0):
+        _res.append(x)
+        return x * y + z
+
+    assert f(2) == 2
+    assert f(2, y=5) == 10
+    assert f(2, y=7, z=1) == 15
+    assert len(_res) == 3
+
+    # The order of the keyword arguments does not matter.
+    assert f(2, z=1, y=7) == 15
+    assert f(2, y=5) == 10
+    assert len(_res) == 3
+
+
 def test_context_memcache(tempdir, context):
     _res = []
 
