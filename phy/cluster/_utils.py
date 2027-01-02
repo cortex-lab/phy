@@ -264,6 +264,9 @@ class ClusterMeta:
             for new in new_clusters:
                 if self.get(field, new) == default:
                     self.set(field, new, new_value, add_to_stack=False)
+                    # NOTE: this value is not in the undo stack, so add it to the base data,
+                    # otherwise undoing any other metadata change would discard it.
+                    self._data_base.setdefault(new, {})[field] = new_value
 
     def undo(self):
         """Undo the last metadata change.
