@@ -134,6 +134,9 @@ behavior they verify rather than listed separately.
 
 ### Fixed
 
+- Keep the group and labels that merged or split clusters inherit when undoing
+  the group or label change of another cluster.
+
 - Skip spikes with nonfinite waveform samples in the Waveform View and its
   mean. Clear the previous traces when no usable waveforms remain (#1450).
 

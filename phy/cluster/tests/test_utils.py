@@ -228,6 +228,29 @@ def test_metadata_descendants():
     assert meta.group(2) == 2
 
 
+def test_metadata_descendants_undo():
+    """Inherited values are kept when undoing the change of another cluster."""
+
+    meta = ClusterMeta()
+    meta.add_field('group')
+    meta.from_dict({1: {'group': 'good'}, 2: {'group': 'good'}, 3: {'group': None}})
+
+    meta.set_from_descendants([(1, 4), (2, 4)])
+    assert meta.group(4) == 'good'
+
+    meta.set('group', 3, 'mua')
+    meta.undo()
+    assert meta.group([3, 4]) == [None, 'good']
+
+    meta.redo()
+    assert meta.group([3, 4]) == ['mua', 'good']
+
+    # Changing the inherited value itself can be undone too.
+    meta.set('group', 4, 'noise')
+    meta.undo()
+    assert meta.group([3, 4]) == ['mua', 'good']
+
+
 def test_update_cluster_selection():
     clusters = [1, 2, 3]
     up = UpdateInfo(deleted=[2], added=[4, 0])

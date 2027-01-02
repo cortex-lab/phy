@@ -2560,6 +2560,23 @@ def test_supervisor_label_cluster_3(supervisor):
     assert supervisor.get_labels('my_field')[up.added[0]] == 3.14
 
 
+def test_supervisor_undo_move_keeps_group_of_merged_cluster(supervisor):
+    supervisor.move('good', [20, 30])
+    supervisor.block()
+
+    new = supervisor.merge([20, 30]).added[0]
+    supervisor.block()
+    assert supervisor.cluster_meta.get('group', new) == 'good'
+
+    supervisor.move('noise', [10])
+    supervisor.block()
+
+    supervisor.actions.undo()
+    supervisor.block()
+    assert supervisor.cluster_meta.get('group', 10) != 'noise'
+    assert supervisor.cluster_meta.get('group', new) == 'good'
+
+
 def test_supervisor_move_1(supervisor):
     _select(supervisor, [20])
     _assert_selected(supervisor, [20])
